@@ -1,0 +1,10 @@
+
+plugins {
+    kotlin("jvm")
+    kotlin("plugin.spring")
+}
+dependencies {
+    implementation(project(":arb-core"))
+    implementation(project(":arb-monitor"))
+    implementation("org.springframework.boot:spring-boot-starter")
+}

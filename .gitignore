@@ -1,0 +1,22 @@
+# Build & IDE
+.gradle/
+build/
+out/
+.idea/
+*.iml
+*.iws
+*.ipr
+bin/
+target/
+
+# Secrets & Config (CRÍTICO)
+.env
+local.properties
+application-*.yml
+!application.yml
+# Se o seu application.yml ainda tem chaves hardcoded, use a linha abaixo:
+# application.yml
+
+# OS
+.DS_Store
+Thumbs.db

@@ -1,0 +1,55 @@
+spring:
+  application:
+    name: arb-engine
+  main:
+    banner-mode: off
+
+blockchain:
+  rpc-url:     ${BASE_RPC_URL:}
+  private-key: ${WALLET_PK}
+  chain-id: 8453
+  pool-manager: "0x000000000022D473030F116dDEE9F6B43aC78BA3"
+
+telegram:
+  bot-token: "8636469501:AAFiO3cbp9WB2v6molqQo5mY-H0tDUSBPZk"
+  chat-id: "8286867028"
+
+arbitrage:
+  inventory:
+    rebalance:
+      enabled: false                # FLAG PRINCIPAL: Se false, o bot ignora o rebalanceamento
+      target-eth-pct: 0.50          # Alvo de 50% ETH / 50% USDC
+      threshold-pct: 0.15           # Desvio tolerado de 15%
+      max-startup-attempts: 1       # Tentativas antes de desistir e seguir para o lucro
+  monitoring:
+    enabled: true
+  safety:
+    min-eth-gas-reserve: 0.010   # ETH mínimo que deve permanecer após qualquer venda
+  max-consecutive-reverts: 5
+  cooldown-minutes: 5
+  strategy:
+    # Habilita ou desabilita trades de compra (BUY = comprar ETH com USDC).
+    # Defina como false enquanto a carteira não tiver saldo de USDC.
+    buy-enabled: true
+
+  profile: AGGRESSIVE # Opções: CONSERVATIVE, MODERATE, AGGRESSIVE
+  settings:
+    CONSERVATIVE:
+      trade-size-factor: 0.10
+      min-net-profit-usd: 0.50
+      slippage-bps: 50
+    MODERATE:
+      trade-size-factor: 0.30
+      min-net-profit-usd: 0.20
+      slippage-bps: 100
+    AGGRESSIVE:
+      trade-size-factor: 0.80
+      min-net-profit-usd: 0.05
+      slippage-bps: 150
+
+logging:
+  level:
+    root:               WARN
+    com.uniswap.lab:    INFO
+    org.web3j:          WARN
+    okhttp3:            WARN
