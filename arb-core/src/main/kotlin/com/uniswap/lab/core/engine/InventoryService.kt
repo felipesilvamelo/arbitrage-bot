@@ -1,5 +1,6 @@
 package com.uniswap.lab.core.engine
 
+import com.uniswap.lab.core.blockchain.WalletManager
 import com.uniswap.lab.core.config.ArbitrageProfileConfig
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
 import com.uniswap.lab.core.monitor.PriceFeed
@@ -7,11 +8,6 @@ import org.slf4j.LoggerFactory
 import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.stereotype.Service
-import org.web3j.crypto.Credentials
-import org.web3j.crypto.Hash
-import org.web3j.protocol.Web3j
-import org.web3j.protocol.core.DefaultBlockParameterName
-import org.web3j.protocol.core.methods.request.Transaction
 import java.math.BigDecimal
 import java.math.BigInteger
 import java.math.RoundingMode
@@ -55,8 +51,7 @@ data class RebalanceAction(
 
 @Service
 class InventoryService(
-    private val web3j:         Web3j,
-    private val credentials:   Credentials,
+    private val wallet:        WalletManager,
     private val priceFeed:     PriceFeed,
     private val metrics:       ArbitrageMetrics,
     private val profileConfig: ArbitrageProfileConfig,
@@ -169,23 +164,13 @@ class InventoryService(
     }
 
     fun getEthBalance(): BigDecimal {
-        val wei = web3j.ethGetBalance(credentials.address, DefaultBlockParameterName.LATEST)
-            .send().balance
+        val wei = wallet.getEthBalanceRaw(wallet.walletAddress)
         return BigDecimal(wei).divide(WEI_PER_ETH, 18, RoundingMode.HALF_UP)
     }
 
-    fun getUsdcBalance(): BigDecimal =
-        getErc20Balance(USDC_ADDRESS, USDC_DIVISOR, scale = 6)
-
-    private fun getErc20Balance(tokenAddress: String, divisor: BigDecimal, scale: Int): BigDecimal {
-        val selector = Hash.sha3("balanceOf(address)".toByteArray()).copyOf(4)
-        val addrPad  = credentials.address.removePrefix("0x").lowercase().padStart(64, '0')
-        val calldata = "0x" + selector.joinToString("") { "%02x".format(it) } + addrPad
-        val tx       = Transaction.createEthCallTransaction(null, tokenAddress, calldata)
-        val resp     = web3j.ethCall(tx, DefaultBlockParameterName.LATEST).send()
-        if (resp.hasError()) return BigDecimal.ZERO
-        val raw = resp.value?.removePrefix("0x")?.takeIf { it.isNotEmpty() } ?: return BigDecimal.ZERO
-        return BigDecimal(BigInteger(raw, 16)).divide(divisor, scale, RoundingMode.HALF_UP)
+    fun getUsdcBalance(): BigDecimal {
+        val raw = wallet.getErc20BalanceRaw(USDC_ADDRESS, wallet.walletAddress)
+        return BigDecimal(raw).divide(USDC_DIVISOR, 6, RoundingMode.HALF_UP)
     }
 
     /**
