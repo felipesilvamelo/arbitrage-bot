@@ -29,10 +29,11 @@ import java.math.RoundingMode
  *
  * Responsável por:
  *  - Infraestrutura Web3j (simulação, envio, polling de recibo)
- *  - Construção de calldata ABI (PoolKey, SwapParams)
  *  - Leitura de preço DEX via StateView.getSlot0()
  *  - Verificação de saldo pré-trade ([checkTradeBalance])
  *  - Resiliência RPC ([withRetry])
+ *
+ * Construção de calldata ABI delegada a [TransactionFactory].
  *
  * Travas de segurança preservadas e imutáveis:
  *  - [MIN_GAS_RESERVE] = 0.01 ETH — reserva absoluta de gás
@@ -50,6 +51,7 @@ class ExecutionService(
     private val profileConfig: ArbitrageProfileConfig,
     private val objectMapper:  ObjectMapper,
     private val routerV2Address: String,
+    private val txFactory:     TransactionFactory,
 ) {
     private val log = LoggerFactory.getLogger(ExecutionService::class.java)
 
@@ -85,10 +87,6 @@ class ExecutionService(
         private val USDC_DECIMALS     = BigDecimal("1000000")         // 10^6
         private val TWO_POW_96        = BigDecimal("79228162514264337593543950336")
         private val DECIMAL_ADJUSTMENT = BigDecimal("1000000000000") // 10^12 (18−6 decimais)
-
-        // ── TickMath boundaries ────────────────────────────────────────────────
-        private val MIN_SQRT_RATIO_PLUS_ONE  = BigInteger("4295128740")
-        private val MAX_SQRT_RATIO_MINUS_ONE = BigInteger("1461446703485210103287273052203988822378723970341")
 
         // ── Gas Safety Net (absoluto, imutável) ────────────────────────────────
         // Piso de segurança gravado em código — independente da config YAML.
@@ -136,7 +134,8 @@ class ExecutionService(
      * Retorna null se a pool não estiver inicializada (sem retry).
      */
     fun fetchDexPrice(): BigDecimal? {
-        val poolId   = computePoolId(PRICE_FEE, PRICE_TICK_SPACING, PRICE_HOOKS)
+        val (c0, c1) = sortedTokens()
+        val poolId   = txFactory.computePoolId(c0, c1, PRICE_FEE, PRICE_TICK_SPACING, PRICE_HOOKS)
         val selector = Hash.sha3("getSlot0(bytes32)".toByteArray()).copyOf(4)
         val calldata = "0x" + (selector + poolId).joinToString("") { "%02x".format(it) }
         val tx       = Transaction.createEthCallTransaction(null, STATE_VIEW_ADDRESS, calldata)
@@ -222,27 +221,14 @@ class ExecutionService(
             return false
         }
 
-        // ── sqrtPriceLimit com slippage configurável (bps) ────────────────────
+        // ── Calldata: delegado à TransactionFactory ────────────────────────────
         val slippageBps = slippageOverrideBps ?: strategySettings.slippageBps
-        val sqrtFactor  = computeSqrtSlippageFactor(slippageBps, zeroForOne)
-        val sqrtLimit   = if (zeroForOne)
-            BigDecimal(execSqrtPrice).multiply(sqrtFactor)
-                .setScale(0, RoundingMode.FLOOR).toBigInteger()
-                .coerceAtLeast(MIN_SQRT_RATIO_PLUS_ONE)
-        else
-            BigDecimal(execSqrtPrice).multiply(sqrtFactor)
-                .setScale(0, RoundingMode.CEILING).toBigInteger()
-                .coerceAtMost(MAX_SQRT_RATIO_MINUS_ONE)
-
-        // ── ABI: executeArbi((address,address,uint24,int24,address),(bool,int256,uint160)) ─
-        val selector         = Hash.sha3(
-            "executeArbi((address,address,uint24,int24,address),(bool,int256,uint160))".toByteArray()
-        ).copyOf(4)
-        val execPoolKeyBytes = buildPoolKeyBytes(currency0, currency1, EXEC_FEE, EXEC_TICK_SPACING, EXEC_HOOKS)
-        val calldata         = "0x" + (selector
-            + execPoolKeyBytes                                        // 160 bytes
-            + buildSwapParamBytes(zeroForOne, amountSpec, sqrtLimit) //  96 bytes
-        ).joinToString("") { "%02x".format(it) }
+        val encoded     = txFactory.encodeSwapArgs(
+            currency0, currency1, EXEC_FEE, EXEC_TICK_SPACING, EXEC_HOOKS,
+            zeroForOne, amountSpec, execSqrtPrice, slippageBps
+        )
+        val calldata  = encoded.calldata
+        val sqrtLimit = encoded.sqrtLimit
 
         // SELL: ETH enviado como `value` para que o Router liquide a dívida com o PoolManager
         // BUY: nenhum ETH nativo — dívida USDC liquidada via ERC-20
@@ -264,9 +250,9 @@ class ExecutionService(
             routerV2Address, txValue, calldata
         )
         val simResult = web3j.ethCall(simTx, DefaultBlockParameterName.LATEST).send()
-        if (simResult.hasError() || isRevertData(simResult.value)) {
+        if (simResult.hasError() || txFactory.isRevertData(simResult.value)) {
             val reason = if (simResult.hasError()) simResult.error.message
-                         else decodeRevertReason(simResult.value)
+                         else txFactory.decodeRevertReason(simResult.value)
 
             val revertEvent = TradeEvent(
                 event = "TRADE_REVERT",
@@ -287,7 +273,7 @@ class ExecutionService(
                 ),
                 error = TradeError(
                     reason = reason,
-                    rawData = if (isRevertData(simResult.value)) simResult.value else null
+                    rawData = if (txFactory.isRevertData(simResult.value)) simResult.value else null
                 )
             )
 
@@ -861,92 +847,16 @@ class ExecutionService(
         return allApproved
     }
 
-    // ─── ABI / encoding helpers ───────────────────────────────────────────────
-
-    private fun computePoolId(fee: Int, tickSpacing: Int, hooksAddress: String): ByteArray {
-        val (c0, c1) = sortedTokens()
-        return Hash.sha3(buildPoolKeyBytes(c0, c1, fee, tickSpacing, hooksAddress))
-    }
+    // ─── Token ordering ───────────────────────────────────────────────────────
 
     private fun sortedTokens(): Pair<String, String> =
         if (WETH_ADDRESS.lowercase() < USDC_ADDRESS.lowercase()) WETH_ADDRESS to USDC_ADDRESS
         else USDC_ADDRESS to WETH_ADDRESS
 
-    /**
-     * ABI-encodes PoolKey como 160 bytes (5 slots de 32 bytes cada).
-     * Cada campo é right-aligned conforme o padrão ABI do Solidity.
-     */
-    private fun buildPoolKeyBytes(
-        currency0:    String,
-        currency1:    String,
-        fee:          Int,
-        tickSpacing:  Int,
-        hooksAddress: String,
-    ): ByteArray {
-        val buf = ByteArray(160)
-        fun writeAddress(hex: String, offset: Int) {
-            hex.removePrefix("0x").lowercase().padStart(40, '0')
-                .chunked(2).map { it.toInt(16).toByte() }.toByteArray()
-                .copyInto(buf, offset + 12)  // 20-byte address right-aligned em slot de 32
-        }
-        fun writeUint(value: Long, offset: Int) {
-            var v = value
-            for (i in 31 downTo 0) {
-                buf[offset + i] = (v and 0xFF).toByte()
-                v = v ushr 8
-                if (v == 0L) break
-            }
-        }
-        writeAddress(currency0,          0)
-        writeAddress(currency1,         32)
-        writeUint(fee.toLong(),          64)
-        writeUint(tickSpacing.toLong(),  96)
-        writeAddress(hooksAddress,      128)
-        return buf
-    }
-
-    /**
-     * ABI-encodes SwapParams como 96 bytes:
-     *   slot 0 (bytes  0–31): bool zeroForOne
-     *   slot 1 (bytes 32–63): int256 amountSpecified (two's complement, sign-extended)
-     *   slot 2 (bytes 64–95): uint160 sqrtPriceLimitX96
-     */
-    private fun buildSwapParamBytes(
-        zeroForOne:      Boolean,
-        amountSpecified: BigInteger,
-        sqrtPriceLimit:  BigInteger,
-    ): ByteArray {
-        val buf = ByteArray(96)
-        buf[31] = if (zeroForOne) 1 else 0
-        val amtRaw   = amountSpecified.toByteArray()
-        val signFill = if (amountSpecified.signum() < 0) 0xFF.toByte() else 0.toByte()
-        for (i in 32 until 64) buf[i] = signFill
-        val amtLen = minOf(amtRaw.size, 32)
-        amtRaw.copyInto(buf, 64 - amtLen, maxOf(0, amtRaw.size - 32), amtRaw.size)
-        val limRaw = sqrtPriceLimit.toByteArray()
-            .let { if (it.size > 1 && it[0] == 0.toByte()) it.copyOfRange(1, it.size) else it }
-        val limLen = minOf(limRaw.size, 20)
-        limRaw.copyInto(buf, 96 - limLen, limRaw.size - limLen, limRaw.size)
-        return buf
-    }
-
-    /**
-     * Constrói o fator de ajuste de sqrtPriceX96 a partir de um valor de slippage
-     * em basis points (bps). Para SELL (zeroForOne=true) aplica (1 − s) e para
-     * BUY (zeroForOne=false) aplica (1 + s), onde s = bps / 10_000, aproximando
-     * a raiz quadrada via Double.
-     */
-    private fun computeSqrtSlippageFactor(slippageBps: Int, zeroForOne: Boolean): BigDecimal {
-        if (slippageBps <= 0) return BigDecimal.ONE
-        val s      = slippageBps.toDouble() / 10_000.0
-        val factor = if (zeroForOne) 1.0 - s else 1.0 + s
-        val sqrt   = kotlin.math.sqrt(factor)
-        return BigDecimal.valueOf(sqrt)
-    }
-
     private fun fetchExecPoolSqrtPrice(): BigInteger? {
         return try {
-            val poolId   = computePoolId(EXEC_FEE, EXEC_TICK_SPACING, EXEC_HOOKS)
+            val (c0, c1) = sortedTokens()
+            val poolId   = txFactory.computePoolId(c0, c1, EXEC_FEE, EXEC_TICK_SPACING, EXEC_HOOKS)
             val selector = Hash.sha3("getSlot0(bytes32)".toByteArray()).copyOf(4)
             val calldata = "0x" + (selector + poolId).joinToString("") { "%02x".format(it) }
             val tx       = Transaction.createEthCallTransaction(null, STATE_VIEW_ADDRESS, calldata)
@@ -976,7 +886,7 @@ class ExecutionService(
         }
     }
 
-    // ─── Revert reason helpers ────────────────────────────────────────────────
+    // ─── Revert helpers ───────────────────────────────────────────────────────
 
     private fun fetchRevertReason(txHash: String): String {
         return try {
@@ -986,49 +896,11 @@ class ExecutionService(
             val resp   = web3j.ethCall(callTx, DefaultBlockParameterName.LATEST).send()
             when {
                 resp.hasError()          -> resp.error?.message ?: "(erro RPC sem mensagem)"
-                isRevertData(resp.value) -> decodeRevertReason(resp.value)
+                txFactory.isRevertData(resp.value) -> txFactory.decodeRevertReason(resp.value)
                 else                     -> "(sem dados de revert — talvez revert() sem mensagem)"
             }
         } catch (ex: Exception) {
             "(erro ao buscar motivo: ${ex.message})"
-        }
-    }
-
-    private fun isRevertData(hex: String?): Boolean {
-        val data = (hex ?: "").removePrefix("0x")
-        return data.startsWith("08c379a0") || data.startsWith("4e487b71")
-    }
-
-    /**
-     * Decodifica dados de revert ABI-codificados:
-     *   Error(string)  → selector 0x08c379a0
-     *   Panic(uint256) → selector 0x4e487b71
-     */
-    private fun decodeRevertReason(hex: String?): String {
-        val data = (hex ?: "").removePrefix("0x")
-        return when {
-            data.startsWith("08c379a0") -> {
-                if (data.length < 8 + 64 + 64) return "Error(dados incompletos)"
-                try {
-                    val strLen = data.substring(8 + 64, 8 + 128).toLong(16).toInt()
-                    val strHex = data.substring(8 + 128, minOf(8 + 128 + strLen * 2, data.length))
-                    val msg    = strHex.chunked(2).map { it.toInt(16).toChar() }.joinToString("")
-                    "Error(\"$msg\")"
-                } catch (e: Exception) { "Error(decode falhou)" }
-            }
-            data.startsWith("4e487b71") -> {
-                if (data.length < 72) return "Panic(código desconhecido)"
-                "Panic(0x${data.substring(8, 72).toLong(16).toString(16)})"
-            }
-            else -> {
-                if (data.isEmpty()) return "(sem dados)"
-                try {
-                    // Try to interpret as plain hex string just in case RPC returned raw bytes of a string
-                    val str = data.chunked(2).map { it.toInt(16).toChar() }.joinToString("").filter { !it.isISOControl() }
-                    if (str.isNotBlank()) return "Unknown/RawString(\"$str\")"
-                } catch (e: Exception) {}
-                "0x${data.take(64)}…"
-            }
         }
     }
 
