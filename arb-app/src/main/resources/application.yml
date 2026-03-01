@@ -9,7 +9,7 @@ blockchain:
   private-key: ${WALLET_PK}
   chain-id: 8453
   pool-manager: "0x000000000022D473030F116dDEE9F6B43aC78BA3"
-  router-address: "0x30F47344b73Ab7f18aB58a3B9631F48d38C01f3b"
+  router-address: "0xB7516ECE622a2317C6389c976B02B4d9F9bA02af"
 
 telegram:
   bot-token: "8636469501:AAFiO3cbp9WB2v6molqQo5mY-H0tDUSBPZk"
