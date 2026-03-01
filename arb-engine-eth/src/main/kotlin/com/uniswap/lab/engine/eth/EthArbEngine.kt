@@ -1,5 +1,9 @@
 package com.uniswap.lab.engine.eth
 
+import com.fasterxml.jackson.databind.ObjectMapper
+import com.uniswap.lab.core.models.TradeEvent
+import com.uniswap.lab.core.models.TradeMetrics
+import com.uniswap.lab.core.models.TradeContext
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
 import com.uniswap.lab.core.engine.InventoryService
 import com.uniswap.lab.core.engine.ExecutionService
@@ -34,6 +38,7 @@ class EthArbEngine(
     private val execution: ExecutionService,
     private val priceFeed: CoinbasePriceFeed,
     private val metrics:   ArbitrageMetrics,
+    private val objectMapper: ObjectMapper,
     @Value("\${arbitrage.inventory.rebalance.enabled:false}")
     private val rebalanceEnabled: Boolean,
     @Value("\${arbitrage.strategy.buy-enabled:true}")
@@ -301,6 +306,11 @@ class EthArbEngine(
         val totalCostUsd    = gasCostMin.add(poolFeeUsd)
 
         // ── 8. Proteção de Margem (safety-net pós-spread) ─────────────────────
+        if (netProfitUsd <= BigDecimal.ZERO) {
+            log.warn("SKIP[MARGIN] Operação abortada (netProfitUsd={})", netProfitUsd)
+            return
+        }
+
         if (profitUsd <= totalCostUsd) {
             if (inRefuelMode && side == "BUY") {
                 log.warn(
@@ -350,24 +360,37 @@ class EthArbEngine(
         }
 
         metrics.recordTrade(latencyMs)
-        log.info(
-            "ARBI  cex={} dex={} spread={}%  bruto=\${} slip≈\${} líq≈\${}  " +
-            "gás=\${} pool=\${}  bias={}%  side={} size={} ETH  latency={}ms",
-            cexPrice.toPlainString(),
-            dexPrice.toPlainString(),
-            spread.multiply(HUNDRED).setScale(4, RoundingMode.HALF_UP).toPlainString(),
-            profitUsd.toPlainString(),
-            slippageCostUsd.toPlainString(),
-            netProfitUsd.toPlainString(),
-            gasCostUsd.toPlainString(),
-            poolFeeUsd.toPlainString(),
-            effectiveMinSpread.multiply(HUNDRED).setScale(2, RoundingMode.HALF_UP).toPlainString(),
-            side,
-            tradeSizeEth.setScale(6, RoundingMode.HALF_UP).toPlainString(),
-            latencyMs,
+        
+        val arbiLogEvent = TradeEvent(
+            event = "EVALUATION_SUCCESS",
+            stage = "STRATEGY",
+            pair = "ETH/USDC",
+            side = side,
+            sizeEth = tradeSizeEth.setScale(6, RoundingMode.HALF_UP).toPlainString(),
+            metrics = TradeMetrics(
+                grossProfitUsd = profitUsd.toPlainString(),
+                gasCostUsd = gasCostUsd.toPlainString(),
+                netProfitUsd = netProfitUsd.toPlainString(),
+                latencyMs = latencyMs
+            ),
+            context = TradeContext(
+                wallet = "Bot", // Omitted here since engine doesn't have wallet addr readily available
+                ethBalanceBefore = ethBalance.toPlainString(),
+                usdcBalanceBefore = walletUsdc.toPlainString(),
+                usdcAllowance = "N/A",
+                dexPrice = dexPrice.toPlainString(),
+                poolFee = 3000,
+                poolTickSpacing = 60
+            )
         )
+        log.info(objectMapper.writeValueAsString(arbiLogEvent))
 
         // ── 11. Validação de saldo pré-trade → execução ───────────────────────
+        if (side == "BUY") {
+            val requiredUsdc = tradeSizeEth.multiply(dexPrice).multiply(java.math.BigDecimal("1.01")).setScale(2, RoundingMode.UP)
+            log.debug("[DEBUG] Saldo USDC lido da carteira: {} | Necessário estimado para o trade: {}", walletUsdc.setScale(6, RoundingMode.HALF_UP).toPlainString(), requiredUsdc.toPlainString())
+        }
+        
         // Passa saldos já lidos para evitar RPCs redundantes em checkTradeBalance.
         if (!execution.checkTradeBalance(
                 side          = side,
@@ -381,15 +404,33 @@ class EthArbEngine(
         // Marca cooldown ANTES do envio — evita spam mesmo em caso de falha
         lastTradeTime = System.currentTimeMillis()
 
+        val expectedMetrics = TradeMetrics(
+            grossProfitUsd = profitUsd.toPlainString(),
+            gasCostUsd = gasCostUsd.toPlainString(),
+            netProfitUsd = netProfitUsd.toPlainString(),
+            latencyMs = latencyMs
+        )
+
         val success = try {
             execution.executeTrade(
                 side             = side,
                 amount           = tradeSizeEth,
                 dexPrice         = dexPrice,
                 preTradeSnapshot = preTradeSnapshot,
+                expectedMetrics  = expectedMetrics
             )
         } catch (e: Exception) {
-            log.error("Falha ao executar trade side={}: {}", side, e.message)
+            val errorEvent = TradeEvent(
+                event = "TRADE_REVERT",
+                stage = "DISPATCH",
+                pair = "ETH/USDC",
+                side = side,
+                sizeEth = tradeSizeEth.toPlainString(),
+                error = com.uniswap.lab.core.models.TradeError(
+                    reason = e.message ?: "Unknown Error"
+                )
+            )
+            log.error(objectMapper.writeValueAsString(errorEvent))
             false
         }
 

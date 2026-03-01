@@ -1,6 +1,11 @@
 package com.uniswap.lab.core.engine
 
+import com.uniswap.lab.core.models.TradeEvent
+import com.uniswap.lab.core.models.TradeMetrics
+import com.uniswap.lab.core.models.TradeContext
+import com.uniswap.lab.core.models.TradeError
 import com.uniswap.lab.core.config.ArbitrageProfileConfig
+import com.fasterxml.jackson.databind.ObjectMapper
 import com.uniswap.lab.core.dashboard.DashboardTUI
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
 import com.uniswap.lab.core.monitor.PriceFeed
@@ -43,6 +48,8 @@ class ExecutionService(
     private val dashboard:     DashboardTUI,
     private val telegram:      TelegramService,
     private val profileConfig: ArbitrageProfileConfig,
+    private val objectMapper:  ObjectMapper,
+    private val routerV2Address: String,
 ) {
     private val log = LoggerFactory.getLogger(ExecutionService::class.java)
 
@@ -53,10 +60,6 @@ class ExecutionService(
         // V1 — mantido apenas para diagnóstico (rescueClaims do V1 é impossível via V2,
         // ver comentário em emergencyWithdraw()). NÃO usar em execução.
         private const val ROUTER_V1_ADDRESS = "0x034C97ff2E83165af87b25dEBaD040e917B0964E"
-
-        // V2 — ArbitrageRouterV2.sol. Deployado na Base mainnet em 2026-02-26.
-        // TxHash: 0xb358b067bdebc7022b4fe97be3af8e7cc24a4ab9a0a9300482c50853140309d1
-        private const val ROUTER_V2_ADDRESS = "0x56f0041e924AE0E73FAF2417441267f41048EF7d"
 
         // ── Tokens (Base mainnet) ───────────────────────────────────────────────
         private const val WETH_ADDRESS = "0x0000000000000000000000000000000000000000"
@@ -75,7 +78,7 @@ class ExecutionService(
         // ── Network ────────────────────────────────────────────────────────────
         private const val BASE_CHAIN_ID = 8453L
         val GAS_PRICE = BigInteger.valueOf(100_000_000L)   // 0.1 gwei
-        val GAS_LIMIT = BigInteger.valueOf(1_000_000L)
+        val GAS_LIMIT = BigInteger.valueOf(2_000_000L)
 
         // ── Constants ──────────────────────────────────────────────────────────
         private val WEI_PER_ETH       = BigDecimal("1e18")
@@ -178,6 +181,7 @@ class ExecutionService(
         dexPrice:         BigDecimal,
         preTradeSnapshot: InventorySnapshot? = null,
         slippageOverrideBps: Int? = null,
+        expectedMetrics:  TradeMetrics? = null,
     ): Boolean {
         val strategySettings = profileConfig.current()
 
@@ -251,52 +255,109 @@ class ExecutionService(
         val gasProvider = StaticGasProvider(GAS_PRICE, GAS_LIMIT)
 
         // ── Simulação local (eth_call) ─────────────────────────────────────────
+        log.info("[SIMULATION] amountSpec absoluto: {} wei (side={})", amountSpec.abs(), side)
+
         // Inclui o value correto: sem o ETH, o PoolManager rejeitaria o settle e a sim reverteria.
         val simTx     = Transaction.createFunctionCallTransaction(
             credentials.address, null,
             gasProvider.gasPrice, gasProvider.gasLimit,
-            ROUTER_V2_ADDRESS, txValue, calldata
+            routerV2Address, txValue, calldata
         )
         val simResult = web3j.ethCall(simTx, DefaultBlockParameterName.LATEST).send()
         if (simResult.hasError() || isRevertData(simResult.value)) {
             val reason = if (simResult.hasError()) simResult.error.message
                          else decodeRevertReason(simResult.value)
-            log.warn(
-                "TRADE SIMULAÇÃO REVERTEU — abortando envio.\n" +
-                "  Motivo    : {}\n" +
-                "  PoolKey   : currency0={}  currency1={}  fee={}  tickSpacing={}  hooks={}\n" +
-                "  SwapParams: zeroForOne={}  amountSpec={} wei  sqrtLimit={}\n" +
-                "  Wallet    : {}",
-                reason,
-                currency0, currency1, EXEC_FEE, EXEC_TICK_SPACING, EXEC_HOOKS,
-                zeroForOne, amountSpec, sqrtLimit,
-                credentials.address
+
+            val revertEvent = TradeEvent(
+                event = "TRADE_REVERT",
+                stage = "SIMULATION",
+                pair = "ETH/USDC",
+                side = side,
+                sizeEth = amount.toPlainString(),
+                context = TradeContext(
+                    wallet = credentials.address,
+                    ethBalanceBefore = inventory.cachedEthBalance.toPlainString(),
+                    usdcBalanceBefore = inventory.cachedUsdcBalance.toPlainString(),
+                    usdcAllowance = getTokenAllowance(USDC_ADDRESS, routerV2Address).toString(),
+                    dexPrice = dexPrice.toPlainString(),
+                    sqrtPriceX96 = execSqrtPrice.toString(),
+                    sqrtLimit = sqrtLimit.toString(),
+                    poolFee = EXEC_FEE,
+                    poolTickSpacing = EXEC_TICK_SPACING
+                ),
+                error = TradeError(
+                    reason = reason,
+                    rawData = if (isRevertData(simResult.value)) simResult.value else null
+                )
             )
+
+            log.warn(objectMapper.writeValueAsString(revertEvent))
             return false
         }
 
         val response = txManager.sendTransaction(
             gasProvider.gasPrice, gasProvider.gasLimit,
-            ROUTER_V2_ADDRESS, calldata, txValue
+            routerV2Address, calldata, txValue
         )
         val txHash = response.transactionHash
         if (txHash == null) {
-            log.error("TRADE FALHOU — sem txHash: {}", response.error?.message)
+            val failEvent = TradeEvent(
+                event = "TRADE_REVERT",
+                stage = "DISPATCH",
+                pair = "ETH/USDC",
+                side = side,
+                sizeEth = amount.toPlainString(),
+                error = TradeError(reason = response.error?.message ?: "No txHash")
+            )
+            log.error(objectMapper.writeValueAsString(failEvent))
             return false
         }
 
-        log.info("TRADE ENVIADO  side={} amount={} ETH  txHash={}", side, amount.toPlainString(), txHash)
+        val dispatchEvent = TradeEvent(
+            event = "TRADE_DISPATCHED",
+            stage = "EXECUTION",
+            pair = "ETH/USDC",
+            side = side,
+            sizeEth = amount.toPlainString(),
+            metrics = expectedMetrics?.copy(txHash = txHash)
+        )
+        log.info(objectMapper.writeValueAsString(dispatchEvent))
 
         // ── Polling de recibo: aguarda até 30 s (15 tentativas × 2 s) ──────────
         val receipt: TransactionReceipt? = pollReceipt(txHash)
 
         if (receipt != null) {
             if (receipt.status == "0x0") {
-                log.error("TRADE REVERTEU  txHash={}  motivo={}", txHash, fetchRevertReason(txHash))
+                val revertReason = fetchRevertReason(txHash)
+                val revertEvent = TradeEvent(
+                    event = "TRADE_REVERT",
+                    stage = "EXECUTION",
+                    pair = "ETH/USDC",
+                    side = side,
+                    sizeEth = amount.toPlainString(),
+                    metrics = expectedMetrics?.copy(txHash = txHash) ?: TradeMetrics(
+                        grossProfitUsd = "0", gasCostUsd = "0", netProfitUsd = "0", latencyMs = 0,
+                        txHash = txHash
+                    ),
+                    context = TradeContext(
+                        wallet = credentials.address,
+                        ethBalanceBefore = inventory.cachedEthBalance.toPlainString(),
+                        usdcBalanceBefore = inventory.cachedUsdcBalance.toPlainString(),
+                        usdcAllowance = getTokenAllowance(USDC_ADDRESS, routerV2Address).toString(),
+                        dexPrice = dexPrice.toPlainString(),
+                        sqrtPriceX96 = execSqrtPrice.toString(),
+                        sqrtLimit = sqrtLimit.toString(),
+                        poolFee = EXEC_FEE,
+                        poolTickSpacing = EXEC_TICK_SPACING
+                    ),
+                    error = TradeError(
+                        reason = revertReason,
+                        gasUsed = receipt.gasUsed.toLong()
+                    )
+                )
+                log.error(objectMapper.writeValueAsString(revertEvent))
                 return false
             } else {
-                log.info("TRADE CONFIRMADO  txHash={}  bloco={}", txHash, receipt.blockNumber)
-
                 // ── Force Refresh: lê ETH + USDC do mesmo ciclo RPC e popula o cache ──
                 // O Dashboard.render() que vem a seguir lê desse cache, garantindo que
                 // Patrimônio Atual = ETH_novo + (USDC_novo / CEX_price) sejam consistentes.
@@ -313,14 +374,14 @@ class ExecutionService(
                 // ── Guarda de capital retido: snapshots consideram apenas a EOA ──────
                 // Se houver USDC preso no Router, o patrimônio calculado abaixo estará
                 // subestimado. O aviso indica ao operador que deve chamar requestEmergencyWithdraw().
-                val routerUsdcWei = getErc20Balance(USDC_ADDRESS, ROUTER_V2_ADDRESS)
+                val routerUsdcWei = getErc20Balance(USDC_ADDRESS, routerV2Address)
                 if (routerUsdcWei > BigInteger.ZERO) {
                     val stuck = BigDecimal(routerUsdcWei).divide(USDC_DECIMALS, 2, RoundingMode.HALF_UP)
                     log.warn(
                         "[ROUTER TRAP] {} USDC retidos no Router V2 ({}) após o trade {}. " +
                         "Patrimônio pós-trade pode estar subestimado. " +
                         "Chame emergencyWithdraw() para recuperar.",
-                        stuck.toPlainString(), ROUTER_V2_ADDRESS, txHash,
+                        stuck.toPlainString(), routerV2Address, txHash,
                     )
                 }
 
@@ -332,13 +393,35 @@ class ExecutionService(
                             .add(usdcBal.divide(priceNow, 8, RoundingMode.HALF_UP))
                             .setScale(8, RoundingMode.HALF_UP)
                         val delta = totalEthAfter.subtract(totalEthBefore).setScale(8, RoundingMode.HALF_UP)
-                        val sign  = if (delta >= BigDecimal.ZERO) "+" else ""
-                        log.info("Trade executado com sucesso. Delta Real: {}{} ETH", sign, delta.toPlainString())
                         delta to totalEthAfter
                     } else {
-                        log.info("Trade executado com sucesso. Saldo pós-trade: {} ETH | {} USDC", ethBal, usdcBal)
                         BigDecimal.ZERO to ethBal
                     }
+
+                val successEvent = TradeEvent(
+                    event = "TRADE_SUCCESS",
+                    stage = "EXECUTION",
+                    pair = "ETH/USDC",
+                    side = side,
+                    sizeEth = amount.toPlainString(),
+                    metrics = expectedMetrics?.copy(txHash = txHash) ?: TradeMetrics(
+                        grossProfitUsd = "0",
+                        gasCostUsd = "0",
+                        netProfitUsd = "0",
+                        latencyMs = 0,
+                        txHash = txHash
+                    ),
+                    context = TradeContext(
+                        wallet = credentials.address,
+                        ethBalanceBefore = ethBal.toPlainString(), // actually after
+                        usdcBalanceBefore = usdcBal.toPlainString(), // actually after
+                        usdcAllowance = "0",
+                        dexPrice = priceNow?.toPlainString() ?: dexPrice.toPlainString(),
+                        poolFee = EXEC_FEE,
+                        poolTickSpacing = EXEC_TICK_SPACING
+                    )
+                )
+                log.info(objectMapper.writeValueAsString(successEvent))
 
                 // render() lê inventory.cachedEthBalance / cachedUsdcBalance → já atualizados acima
                 dashboard.render()
@@ -443,7 +526,7 @@ class ExecutionService(
                     )
                     return false
                 }
-                val allowance = getTokenAllowance(USDC_ADDRESS, ROUTER_V2_ADDRESS)
+                val allowance = getTokenAllowance(USDC_ADDRESS, routerV2Address)
                 if (allowance < requiredUsdcRaw) {
                     log.warn(
                         "SKIP  USDC sem aprovação para o Router V2.\n" +
@@ -451,7 +534,7 @@ class ExecutionService(
                         "  Execute: cast send {} 'approve(address,uint256)' {} {} --rpc-url \$RPC",
                         BigDecimal(allowance).divide(USDC_DECIMALS, 2, RoundingMode.HALF_UP),
                         requiredUsdc.toPlainString(),
-                        USDC_ADDRESS, ROUTER_V2_ADDRESS, MAX_UINT256
+                        USDC_ADDRESS, routerV2Address, MAX_UINT256
                     )
                     return false
                 }
@@ -502,16 +585,16 @@ class ExecutionService(
         val threshold  = maxUint256.divide(BigInteger.TWO)
         val txManager  = RawTransactionManager(web3j, credentials, BASE_CHAIN_ID)
 
-        log.info("[APPROVALS] Verificando allowances → Router V2 ({})", ROUTER_V2_ADDRESS)
+        log.info("[APPROVALS] Verificando allowances → Router V2 ({})", routerV2Address)
 
         // ABI: approve(address spender, uint256 amount) selector
         val approveSel  = Hash.sha3("approve(address,uint256)".toByteArray()).copyOf(4)
-        val spenderPad  = ROUTER_V2_ADDRESS.removePrefix("0x").lowercase().padStart(64, '0')
+        val spenderPad  = routerV2Address.removePrefix("0x").lowercase().padStart(64, '0')
         val amountPad   = maxUint256.toString(16).padStart(64, '0')
         val approveData = "0x" + approveSel.joinToString("") { "%02x".format(it) } + spenderPad + amountPad
 
         for (token in tokens) {
-            val allowance = getTokenAllowance(token.address, ROUTER_V2_ADDRESS)
+            val allowance = getTokenAllowance(token.address, routerV2Address)
             if (allowance >= threshold) {
                 log.info("[APPROVALS] {} OK — allowance={}", token.name, allowance)
                 continue
@@ -520,7 +603,7 @@ class ExecutionService(
             log.warn(
                 "[APPROVALS] {} allowance insuficiente ({} wei) — enviando approve(MAX_UINT256)...\n" +
                 "  Equivalente manual: cast send {} 'approve(address,uint256)' {} {} --rpc-url \$RPC",
-                token.name, allowance, token.address, ROUTER_V2_ADDRESS, MAX_UINT256,
+                token.name, allowance, token.address, routerV2Address, MAX_UINT256,
             )
 
             val resp = txManager.sendTransaction(GAS_PRICE, GAS_LIMIT, token.address, approveData, BigInteger.ZERO)
@@ -542,7 +625,7 @@ class ExecutionService(
      * Para resgate completo (USDC + ETH) prefira [emergencyWithdraw].
      */
     fun requestEmergencyWithdraw(tokenAddress: String) {
-        val routerBalance = getErc20Balance(tokenAddress, ROUTER_V2_ADDRESS)
+        val routerBalance = getErc20Balance(tokenAddress, routerV2Address)
         if (routerBalance == BigInteger.ZERO) {
             log.info("[EMERGENCY] Router V2 sem saldo retido para {} — nada a resgatar.", tokenAddress)
             return
@@ -558,7 +641,7 @@ class ExecutionService(
         val calldata  = "0x" + selector.joinToString("") { "%02x".format(it) } + tokenPad + amountPad
 
         val txManager = RawTransactionManager(web3j, credentials, BASE_CHAIN_ID)
-        val response  = txManager.sendTransaction(GAS_PRICE, GAS_LIMIT, ROUTER_V2_ADDRESS, calldata, BigInteger.ZERO)
+        val response  = txManager.sendTransaction(GAS_PRICE, GAS_LIMIT, routerV2Address, calldata, BigInteger.ZERO)
         if (response.transactionHash != null) {
             log.info("[EMERGENCY] withdrawERC20 enviado: txHash={} | raw={} | token={}",
                 response.transactionHash, routerBalance.toString(), tokenAddress)
@@ -584,7 +667,7 @@ class ExecutionService(
         val txManager = RawTransactionManager(web3j, credentials, BASE_CHAIN_ID)
 
         // ── USDC ──────────────────────────────────────────────────────────────
-        val usdcBalance = getErc20Balance(USDC_ADDRESS, ROUTER_V2_ADDRESS)
+        val usdcBalance = getErc20Balance(USDC_ADDRESS, routerV2Address)
         if (usdcBalance > BigInteger.ZERO) {
             val human = BigDecimal(usdcBalance).divide(USDC_DECIMALS, 2, RoundingMode.HALF_UP)
             log.warn("[EMERGENCY] Resgatando {} USDC do Router V2...", human.toPlainString())
@@ -592,7 +675,7 @@ class ExecutionService(
             val tokPad   = USDC_ADDRESS.removePrefix("0x").lowercase().padStart(64, '0')
             val amtPad   = usdcBalance.toString(16).padStart(64, '0')
             val calldata = "0x" + sel.joinToString("") { "%02x".format(it) } + tokPad + amtPad
-            val resp     = txManager.sendTransaction(GAS_PRICE, GAS_LIMIT, ROUTER_V2_ADDRESS, calldata, BigInteger.ZERO)
+            val resp     = txManager.sendTransaction(GAS_PRICE, GAS_LIMIT, routerV2Address, calldata, BigInteger.ZERO)
             if (resp.transactionHash != null)
                 log.info("[EMERGENCY] withdrawERC20(USDC) txHash={}", resp.transactionHash)
             else
@@ -602,14 +685,14 @@ class ExecutionService(
         }
 
         // ── ETH nativo ────────────────────────────────────────────────────────
-        val ethBalanceWei = web3j.ethGetBalance(ROUTER_V2_ADDRESS, DefaultBlockParameterName.LATEST)
+        val ethBalanceWei = web3j.ethGetBalance(routerV2Address, DefaultBlockParameterName.LATEST)
             .send().balance
         if (ethBalanceWei > BigInteger.ZERO) {
             val human = BigDecimal(ethBalanceWei).divide(WEI_PER_ETH, 6, RoundingMode.HALF_UP)
             log.warn("[EMERGENCY] Resgatando {} ETH do Router V2...", human.toPlainString())
             val sel      = Hash.sha3("withdrawETH()".toByteArray()).copyOf(4)
             val calldata = "0x" + sel.joinToString("") { "%02x".format(it) }
-            val resp     = txManager.sendTransaction(GAS_PRICE, GAS_LIMIT, ROUTER_V2_ADDRESS, calldata, BigInteger.ZERO)
+            val resp     = txManager.sendTransaction(GAS_PRICE, GAS_LIMIT, routerV2Address, calldata, BigInteger.ZERO)
             if (resp.transactionHash != null)
                 log.info("[EMERGENCY] withdrawETH() txHash={}", resp.transactionHash)
             else
@@ -625,10 +708,10 @@ class ExecutionService(
      * Rotina de inicialização executada no startup, antes do loop de arbitragem.
      *
      * Fase 1 — Auto-Approve: para cada token em [watchlistTokens] + USDC, verifica a allowance
-     * do ROUTER_V2_ADDRESS. Se for menor que metade do MAX_UINT256, envia approve(MAX_UINT256)
+     * do routerV2Address. Se for menor que metade do MAX_UINT256, envia approve(MAX_UINT256)
      * e aguarda confirmação on-chain (até 30 s de polling).
      *
-     * Fase 2 — Auto-Rescue: lê o saldo de USDC e ETH no endereço do ROUTER_V2_ADDRESS.
+     * Fase 2 — Auto-Rescue: lê o saldo de USDC e ETH no endereço do routerV2Address.
      * Se maior que zero, executa withdrawERC20(USDC) e/ou withdrawETH() com polling de recibo.
      *
      * @param watchlistTokens Lista de (ticker, endereço ERC-20) vinda do [WatchlistMonitor.WATCHLIST].
@@ -652,7 +735,7 @@ class ExecutionService(
 
         // ABI: approve(address spender, uint256 amount)
         val approveSel  = Hash.sha3("approve(address,uint256)".toByteArray()).copyOf(4)
-        val spenderPad  = ROUTER_V2_ADDRESS.removePrefix("0x").lowercase().padStart(64, '0')
+        val spenderPad  = routerV2Address.removePrefix("0x").lowercase().padStart(64, '0')
         val amountPad   = maxUint256.toString(16).padStart(64, '0')
         val approveData = "0x" + approveSel.joinToString("") { "%02x".format(it) } + spenderPad + amountPad
 
@@ -663,7 +746,7 @@ class ExecutionService(
 
         for ((name, address) in tokens) {
             val allowance = try {
-                getTokenAllowance(address, ROUTER_V2_ADDRESS)
+                getTokenAllowance(address, routerV2Address)
             } catch (ex: Exception) {
                 log.error("[STARTUP] Erro ao verificar allowance de {}: {}", name, ex.message)
                 allApproved = false
@@ -704,11 +787,11 @@ class ExecutionService(
         }
 
         // ── Fase 2: Auto-Rescue ────────────────────────────────────────────────
-        log.info("[STARTUP] Fase 2/2 — Verificando fundos retidos no Router V2 ({})...", ROUTER_V2_ADDRESS)
+        log.info("[STARTUP] Fase 2/2 — Verificando fundos retidos no Router V2 ({})...", routerV2Address)
 
         // USDC retido no Router
         val routerUsdcWei = try {
-            getErc20Balance(USDC_ADDRESS, ROUTER_V2_ADDRESS)
+            getErc20Balance(USDC_ADDRESS, routerV2Address)
         } catch (ex: Exception) {
             log.warn("[STARTUP] Erro ao verificar saldo USDC no Router V2: {}", ex.message)
             BigInteger.ZERO
@@ -723,7 +806,7 @@ class ExecutionService(
             val tokPad   = USDC_ADDRESS.removePrefix("0x").lowercase().padStart(64, '0')
             val amtPad   = routerUsdcWei.toString(16).padStart(64, '0')
             val calldata = "0x" + sel.joinToString("") { "%02x".format(it) } + tokPad + amtPad
-            val resp     = txManager.sendTransaction(GAS_PRICE, GAS_LIMIT, ROUTER_V2_ADDRESS, calldata, BigInteger.ZERO)
+            val resp     = txManager.sendTransaction(GAS_PRICE, GAS_LIMIT, routerV2Address, calldata, BigInteger.ZERO)
             val txHash   = resp.transactionHash
             if (txHash != null) {
                 val receipt = pollReceipt(txHash)
@@ -743,7 +826,7 @@ class ExecutionService(
 
         // ETH nativo retido no Router
         val routerEthWei = try {
-            web3j.ethGetBalance(ROUTER_V2_ADDRESS, DefaultBlockParameterName.LATEST).send().balance
+            web3j.ethGetBalance(routerV2Address, DefaultBlockParameterName.LATEST).send().balance
         } catch (ex: Exception) {
             log.warn("[STARTUP] Erro ao verificar saldo ETH no Router V2: {}", ex.message)
             BigInteger.ZERO
@@ -754,7 +837,7 @@ class ExecutionService(
             log.warn("[STARTUP] {} ETH retidos no Router V2 — iniciando resgate...", humanEth)
             val sel      = Hash.sha3("withdrawETH()".toByteArray()).copyOf(4)
             val calldata = "0x" + sel.joinToString("") { "%02x".format(it) }
-            val resp     = txManager.sendTransaction(GAS_PRICE, GAS_LIMIT, ROUTER_V2_ADDRESS, calldata, BigInteger.ZERO)
+            val resp     = txManager.sendTransaction(GAS_PRICE, GAS_LIMIT, routerV2Address, calldata, BigInteger.ZERO)
             val txHash   = resp.transactionHash
             if (txHash != null) {
                 val receipt = pollReceipt(txHash)
@@ -937,7 +1020,15 @@ class ExecutionService(
                 if (data.length < 72) return "Panic(código desconhecido)"
                 "Panic(0x${data.substring(8, 72).toLong(16).toString(16)})"
             }
-            else -> if (data.isEmpty()) "(sem dados)" else "0x${data.take(64)}…"
+            else -> {
+                if (data.isEmpty()) return "(sem dados)"
+                try {
+                    // Try to interpret as plain hex string just in case RPC returned raw bytes of a string
+                    val str = data.chunked(2).map { it.toInt(16).toChar() }.joinToString("").filter { !it.isISOControl() }
+                    if (str.isNotBlank()) return "Unknown/RawString(\"$str\")"
+                } catch (e: Exception) {}
+                "0x${data.take(64)}…"
+            }
         }
     }
 

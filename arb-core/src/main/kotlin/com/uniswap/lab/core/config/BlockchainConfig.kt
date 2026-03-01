@@ -18,9 +18,14 @@ class BlockchainConfig {
     @org.springframework.beans.factory.annotation.Value("\${blockchain.private-key}")
     private lateinit var privateKey: String
 
+    @org.springframework.beans.factory.annotation.Value("\${blockchain.router-address}")
+    private lateinit var routerV2Address: String
+
 
     private val log = LoggerFactory.getLogger(BlockchainConfig::class.java)
 
+    @Bean
+    fun routerV2Address(): String = routerV2Address
     
 
     @Bean

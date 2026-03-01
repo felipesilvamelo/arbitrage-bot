@@ -1,0 +1,42 @@
+package com.uniswap.lab.core.models
+
+import java.math.BigDecimal
+import java.math.BigInteger
+
+data class TradeEvent(
+    val event: String,
+    val stage: String,
+    val timestamp: Long = System.currentTimeMillis(),
+    val pair: String,
+    val side: String,
+    val sizeEth: String,
+    val metrics: TradeMetrics? = null,
+    val context: TradeContext? = null,
+    val error: TradeError? = null
+)
+
+data class TradeMetrics(
+    val grossProfitUsd: String,
+    val gasCostUsd: String,
+    val netProfitUsd: String,
+    val latencyMs: Long,
+    val txHash: String? = null
+)
+
+data class TradeContext(
+    val wallet: String,
+    val ethBalanceBefore: String,
+    val usdcBalanceBefore: String,
+    val usdcAllowance: String,
+    val dexPrice: String,
+    val sqrtPriceX96: String? = null,
+    val sqrtLimit: String? = null,
+    val poolFee: Int,
+    val poolTickSpacing: Int
+)
+
+data class TradeError(
+    val reason: String,
+    val rawData: String? = null,
+    val gasUsed: Long? = null
+)

@@ -7,4 +7,5 @@ dependencies {
     implementation(project(":arb-core"))
     implementation(project(":arb-monitor"))
     implementation("org.springframework.boot:spring-boot-starter")
+    implementation("com.fasterxml.jackson.core:jackson-databind")
 }
