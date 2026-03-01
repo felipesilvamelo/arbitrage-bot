@@ -3,6 +3,8 @@
 build/
 out/
 .idea/
+.claude/
+.kotlin/
 *.iml
 *.iws
 *.ipr
