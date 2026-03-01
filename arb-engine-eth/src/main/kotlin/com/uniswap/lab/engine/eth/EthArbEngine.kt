@@ -1,9 +1,10 @@
 package com.uniswap.lab.engine.eth
 
 import com.fasterxml.jackson.databind.ObjectMapper
-import com.uniswap.lab.core.models.TradeEvent
-import com.uniswap.lab.core.models.TradeMetrics
-import com.uniswap.lab.core.models.TradeContext
+import com.uniswap.lab.domain.models.TradeEvent
+import com.uniswap.lab.domain.models.TradeMetrics
+import com.uniswap.lab.domain.models.TradeContext
+import com.uniswap.lab.domain.models.TradeError
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
 import com.uniswap.lab.core.engine.InventoryService
 import com.uniswap.lab.core.engine.ExecutionService
@@ -426,7 +427,7 @@ class EthArbEngine(
                 pair = "ETH/USDC",
                 side = side,
                 sizeEth = tradeSizeEth.toPlainString(),
-                error = com.uniswap.lab.core.models.TradeError(
+                error = TradeError(
                     reason = e.message ?: "Unknown Error"
                 )
             )

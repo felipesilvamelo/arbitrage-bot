@@ -3,6 +3,7 @@ plugins {
     kotlin("plugin.spring")
 }
 dependencies {
+    implementation(project(":arb-domain"))
     implementation("org.springframework.boot:spring-boot-starter")
     implementation("org.springframework.boot:spring-boot-starter-web")
     implementation("org.web3j:core:4.10.3")

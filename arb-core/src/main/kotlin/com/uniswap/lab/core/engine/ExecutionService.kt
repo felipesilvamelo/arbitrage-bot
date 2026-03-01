@@ -1,9 +1,9 @@
 package com.uniswap.lab.core.engine
 
-import com.uniswap.lab.core.models.TradeEvent
-import com.uniswap.lab.core.models.TradeMetrics
-import com.uniswap.lab.core.models.TradeContext
-import com.uniswap.lab.core.models.TradeError
+import com.uniswap.lab.domain.models.TradeEvent
+import com.uniswap.lab.domain.models.TradeMetrics
+import com.uniswap.lab.domain.models.TradeContext
+import com.uniswap.lab.domain.models.TradeError
 import com.uniswap.lab.core.config.ArbitrageProfileConfig
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.uniswap.lab.core.dashboard.DashboardTUI

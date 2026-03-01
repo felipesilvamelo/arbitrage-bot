@@ -1,7 +1,4 @@
-package com.uniswap.lab.core.models
-
-import java.math.BigDecimal
-import java.math.BigInteger
+package com.uniswap.lab.domain.models
 
 data class TradeEvent(
     val event: String,
