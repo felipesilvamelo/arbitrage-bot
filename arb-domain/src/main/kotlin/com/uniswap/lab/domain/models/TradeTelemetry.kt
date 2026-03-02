@@ -24,6 +24,8 @@ data class TradeContext(
     val wallet: String,
     val ethBalanceBefore: String,
     val usdcBalanceBefore: String,
+    val ethBalanceAfter:  String? = null,
+    val usdcBalanceAfter: String? = null,
     val usdcAllowance: String,
     val dexPrice: String,
     val sqrtPriceX96: String? = null,

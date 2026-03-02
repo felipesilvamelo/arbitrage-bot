@@ -82,11 +82,10 @@ class EthArbEngine(
         private val GAS_RESERVE_CRITICAL     = BigDecimal("0.010")  // ETH — alinhado com MIN_GAS_RESERVE
         private val GAS_RESERVE_SELL_MASSIVE = BigDecimal("10")     // lucro necessário para SELL crítico
 
-        // ── Estimativa de slippage para filtro de P&L ────────────────────────
-        // Representa o custo real de execução na DEX além do pool fee.
-        // Alinhado com POOL_FEE_PCT (0.3%) — o pool fee é o principal custo de slippage
-        // embutido na execução. O sqrtPriceLimit real usa slippageBps do perfil.
-        private val SLIPPAGE_ESTIMATE_PCT = BigDecimal("0.0030")  // 0.30% (30 bps)
+        // ── Estimativa de impacto de preço para filtro de P&L ───────────────
+        // Custo adicional de execução além do pool fee (0.3%) já contabilizado.
+        // O sqrtPriceLimit real usa slippageBps do perfil.
+        private val PRICE_IMPACT_EST_PCT = BigDecimal("0.0005")  // 0.05% (5 bps) price impact estimate
 
         // ── Throttles ────────────────────────────────────────────────────────
         private const val COOLDOWN_MS            = 10_000L   // 10 s após qualquer trade
@@ -305,32 +304,30 @@ class EthArbEngine(
             }
         }
 
-        val profitUsd       = spread.multiply(cexPrice).multiply(tradeSizeEth)
+        val profitUsd      = spread.multiply(cexPrice).multiply(tradeSizeEth)
             .setScale(4, RoundingMode.HALF_UP)
-        val slippageCostUsd = tradeSizeEth.multiply(dexPrice).multiply(SLIPPAGE_ESTIMATE_PCT)
+        val priceImpactUsd = PRICE_IMPACT_EST_PCT.multiply(tradeSizeUsd)
             .setScale(4, RoundingMode.HALF_UP)
-        val netProfitUsd    = profitUsd.subtract(slippageCostUsd).setScale(4, RoundingMode.HALF_UP)
-        val totalCostUsd    = gasCostMin.add(poolFeeUsd)
+        val netProfitUsd   = profitUsd
+            .subtract(poolFeeUsd)
+            .subtract(gasCostUsd)
+            .subtract(priceImpactUsd)
+            .setScale(4, RoundingMode.HALF_UP)
+        val minNetProfitUsd = strategySettings.minNetProfitUsd
 
-        // ── 8. Proteção de Margem (safety-net pós-spread) ─────────────────────
-        if (netProfitUsd <= BigDecimal.ZERO) {
-            log.warn("SKIP[MARGIN] Operação abortada (netProfitUsd={})", netProfitUsd)
-            return
-        }
-
-        if (profitUsd <= totalCostUsd) {
+        // ── 8. Filtro de lucro líquido unificado (pool fee + gás + impacto de preço) ─
+        if (netProfitUsd < minNetProfitUsd) {
             if (inRefuelMode && side == "BUY") {
                 log.warn(
-                    "[REFUEL] BUY abaixo da margem mínima — ETH crítico ({} ETH)  " +
-                    "spread={}%  bruto=\${}  gás=\${}  pool=\${}",
+                    "[REFUEL] BUY abaixo do lucro mínimo — ETH crítico ({} ETH)  " +
+                    "spread={}%  bruto=\${}  líq=\${}  pool=\${}  gás=\${}",
                     ethBalance.setScale(6, RoundingMode.HALF_UP),
                     spread.multiply(HUNDRED).setScale(4, RoundingMode.HALF_UP),
-                    profitUsd, gasCostUsd, poolFeeUsd,
+                    profitUsd, netProfitUsd, poolFeeUsd, gasCostUsd,
                 )
-                // não retorna — REFUEL tem soberania sobre a margem mínima
             } else {
-                logSkipMargin(side, spread, profitUsd, totalCostUsd, netProfitUsd,
-                    slippageCostUsd, tradeSizeEth, ethBalance, walletUsdc, dexPrice, cexPrice)
+                logSkipMargin(side, spread, profitUsd, poolFeeUsd.add(gasCostUsd), netProfitUsd,
+                    priceImpactUsd, tradeSizeEth, ethBalance, walletUsdc, dexPrice, cexPrice)
                 return
             }
         }
@@ -408,6 +405,26 @@ class EthArbEngine(
             )
         ) return
 
+        // ── 12. Re-validação de spread com preço DEX fresco (Guard pré-assinatura) ──
+        val freshDexPrice = execution.withRetry("fetchDexPrice.guard") { execution.fetchDexPrice() }
+        if (freshDexPrice == null) {
+            log.warn("[GUARD] Re-validação cancelada — DEX price indisponível.")
+            return
+        }
+        val freshSpread = cexPrice.subtract(freshDexPrice).abs()
+            .divide(cexPrice, 8, RoundingMode.HALF_UP)
+        val freshSide = if (cexPrice > freshDexPrice) "BUY" else "SELL"
+        if (freshSide != side || freshSpread <= effectiveMinSpread) {
+            log.warn(
+                "[GUARD] Spread expirou: eval={}% → fresh={}% (min={}%)  dexEval={} dexFresh={}",
+                spread.multiply(HUNDRED).setScale(4, RoundingMode.HALF_UP),
+                freshSpread.multiply(HUNDRED).setScale(4, RoundingMode.HALF_UP),
+                effectiveMinSpread.multiply(HUNDRED).setScale(4, RoundingMode.HALF_UP),
+                dexPrice.toPlainString(), freshDexPrice.toPlainString()
+            )
+            return
+        }
+
         // Marca cooldown ANTES do envio — evita spam mesmo em caso de falha
         lastTradeTime = System.currentTimeMillis()
 
@@ -422,7 +439,7 @@ class EthArbEngine(
             execution.executeTrade(
                 side             = side,
                 amount           = tradeSizeEth,
-                dexPrice         = dexPrice,
+                dexPrice         = freshDexPrice,
                 preTradeSnapshot = preTradeSnapshot,
                 expectedMetrics  = expectedMetrics
             )
@@ -497,17 +514,17 @@ class EthArbEngine(
 
     /** Log throttleado de SKIP[MARGIN] — no máximo 1× a cada 5 s. */
     private fun logSkipMargin(
-        side:            String,
-        spread:          BigDecimal,
-        profitUsd:       BigDecimal,
-        totalCostUsd:    BigDecimal,
-        netProfitUsd:    BigDecimal,
-        slippageCostUsd: BigDecimal,
-        tradeSizeEth:    BigDecimal,
-        ethBalance:      BigDecimal,
-        walletUsdc:      BigDecimal,
-        dexPrice:        BigDecimal,
-        cexPrice:        BigDecimal,
+        side:           String,
+        spread:         BigDecimal,
+        profitUsd:      BigDecimal,
+        totalCostUsd:   BigDecimal,
+        netProfitUsd:   BigDecimal,
+        priceImpactUsd: BigDecimal,
+        tradeSizeEth:   BigDecimal,
+        ethBalance:     BigDecimal,
+        walletUsdc:     BigDecimal,
+        dexPrice:       BigDecimal,
+        cexPrice:       BigDecimal,
     ) {
         val nowMs = System.currentTimeMillis()
         if (nowMs - lastSkipLogTime < SKIP_LOG_INTERVAL_MS) return
@@ -521,13 +538,13 @@ class EthArbEngine(
         if (side == "SELL") {
             log.warn(
                 "SKIP[MARGIN]  spread={}%  bruto=\${} ≤ custo(gás+pool)=\${}{}  " +
-                "│ slip(0.05%)≈\${} líq=\${}  " +
+                "│ impacto(0.05%)≈\${} líq=\${}  " +
                 "│ precisa={} ETH | disp={} ETH (wallet={} ETH)",
                 spread.multiply(HUNDRED).setScale(4, RoundingMode.HALF_UP).toPlainString(),
                 profitUsd.toPlainString(),
                 totalCostUsd.toPlainString(),
                 slipTag,
-                slippageCostUsd.toPlainString(),
+                priceImpactUsd.toPlainString(),
                 netProfitUsd.toPlainString(),
                 requiredSize?.toPlainString() ?: "∞",
                 tradeSizeEth.setScale(6, RoundingMode.HALF_UP).toPlainString(),
@@ -539,13 +556,13 @@ class EthArbEngine(
             val dispUsdc       = walletUsdc.multiply(currentSettings.tradeSizeFactor).setScale(2, RoundingMode.HALF_UP)
             log.warn(
                 "SKIP[MARGIN]  spread={}%  bruto=\${} ≤ custo(gás+pool)=\${}{}  " +
-                "│ slip(0.05%)≈\${} líq=\${}  " +
+                "│ impacto(0.05%)≈\${} líq=\${}  " +
                 "│ precisa={} USDC | disp={} USDC (wallet={} USDC)",
                 spread.multiply(HUNDRED).setScale(4, RoundingMode.HALF_UP).toPlainString(),
                 profitUsd.toPlainString(),
                 totalCostUsd.toPlainString(),
                 slipTag,
-                slippageCostUsd.toPlainString(),
+                priceImpactUsd.toPlainString(),
                 netProfitUsd.toPlainString(),
                 requiredUsdc?.toPlainString() ?: "∞",
                 dispUsdc.toPlainString(),

@@ -199,6 +199,9 @@ class ExecutionService(
             } catch (e: Exception) { null }
         }
 
+        val ethBefore  = preTradeSnapshot?.ethBalance  ?: inventory.cachedEthBalance
+        val usdcBefore = preTradeSnapshot?.usdcBalance ?: inventory.cachedUsdcBalance
+
         val amountWei              = amount.multiply(WEI_PER_ETH).toBigInteger()
         val (currency0, currency1) = sortedTokens()
         val zeroForOne             = side == "SELL"
@@ -418,13 +421,15 @@ class ExecutionService(
                         txHash = txHash
                     ),
                     context = TradeContext(
-                        wallet = credentials.address,
-                        ethBalanceBefore = ethBal.toPlainString(), // actually after
-                        usdcBalanceBefore = usdcBal.toPlainString(), // actually after
-                        usdcAllowance = "0",
-                        dexPrice = priceNow?.toPlainString() ?: dexPrice.toPlainString(),
-                        poolFee = EXEC_FEE,
-                        poolTickSpacing = EXEC_TICK_SPACING
+                        wallet            = credentials.address,
+                        ethBalanceBefore  = ethBefore.setScale(6, RoundingMode.HALF_UP).toPlainString(),
+                        usdcBalanceBefore = usdcBefore.setScale(2, RoundingMode.HALF_UP).toPlainString(),
+                        ethBalanceAfter   = ethBal.toPlainString(),
+                        usdcBalanceAfter  = usdcBal.toPlainString(),
+                        usdcAllowance     = "0",
+                        dexPrice          = priceNow?.toPlainString() ?: dexPrice.toPlainString(),
+                        poolFee           = EXEC_FEE,
+                        poolTickSpacing   = EXEC_TICK_SPACING
                     )
                 )
                 log.info(objectMapper.writeValueAsString(successEvent))
