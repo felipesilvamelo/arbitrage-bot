@@ -8,7 +8,12 @@ blockchain:
   rpc-url:     ${BASE_RPC_URL:}
   private-key: ${WALLET_PK}
   chain-id: 8453
-  pool-manager: "0x000000000022D473030F116dDEE9F6B43aC78BA3"
+  # Uniswap V4 PoolManager na Base mainnet — imutável após deploy.
+  # Nota: este campo NÃO é lido pelo BlockchainConfig (sem @Value binding).
+  #       O endereço real usado pelo contrato on-chain é gravado no constructor do ArbitrageRouterV3.
+  #       Mantido aqui apenas como referência de auditoria.
+  # ATENÇÃO: 0x000000000022D473030F116dDEE9F6B43aC78BA3 é o PERMIT2, NÃO o PoolManager.
+  pool-manager: "0x498581fF718922c3f8e6A244956aF099B2652b2b"
   router-address: "0x0b47c0ea0fe49be8a10717f5129a402e2a14c5e1"
 
 telegram:

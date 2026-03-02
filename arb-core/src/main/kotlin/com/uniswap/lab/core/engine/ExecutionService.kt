@@ -16,6 +16,7 @@ import org.springframework.stereotype.Service
 import org.web3j.crypto.Credentials
 import org.web3j.crypto.Hash
 import org.web3j.protocol.Web3j
+import org.web3j.protocol.core.DefaultBlockParameter
 import org.web3j.protocol.core.DefaultBlockParameterName
 import org.web3j.protocol.core.methods.request.Transaction
 import org.web3j.protocol.core.methods.response.TransactionReceipt
@@ -210,8 +211,16 @@ class ExecutionService(
         else
             amount.multiply(dexPrice).multiply(USDC_DECIMALS).toBigInteger().negate() // BUY: exactIn USDC
 
+        // ── Pino de bloco: garante consistência entre sqrtPrice e simulação ──────
+        // Ambas as chamadas RPC (getSlot0 + eth_call) usam o mesmo bloco.
+        // Sem o pin, um bloco minerado entre as duas chamadas pode mover o preço da pool,
+        // tornando o sqrtPriceLimit stale e causando PriceLimitAlreadyExceeded (0x5212CBA1).
+        val simBlock = DefaultBlockParameter.valueOf(
+            web3j.ethBlockNumber().send().blockNumber
+        )
+
         // ── Valida pool de execução ────────────────────────────────────────────
-        val execSqrtPrice = fetchExecPoolSqrtPrice()
+        val execSqrtPrice = fetchExecPoolSqrtPrice(simBlock)
         if (execSqrtPrice == null) {
             log.warn(
                 "TRADE ABORTADO — pool de execução vazia ou não inicializada.\n" +
@@ -244,12 +253,13 @@ class ExecutionService(
         log.info("[SIMULATION] amountSpec absoluto: {} wei (side={})", amountSpec.abs(), side)
 
         // Inclui o value correto: sem o ETH, o PoolManager rejeitaria o settle e a sim reverteria.
+        // Simulação no mesmo bloco que o getSlot0 — sqrtPriceLimit sempre consistente.
         val simTx     = Transaction.createFunctionCallTransaction(
             credentials.address, null,
             gasProvider.gasPrice, gasProvider.gasLimit,
             routerV2Address, txValue, calldata
         )
-        val simResult = web3j.ethCall(simTx, DefaultBlockParameterName.LATEST).send()
+        val simResult = web3j.ethCall(simTx, simBlock).send()
         if (simResult.hasError() || txFactory.isRevertData(simResult.value)) {
             // rawValue: hex bruto devolvido pelo nó (pode conter selector de custom error).
             // Preservado mesmo quando o nó retorna um objeto de erro (hasError=true),
@@ -600,14 +610,16 @@ class ExecutionService(
         if (WETH_ADDRESS.lowercase() < USDC_ADDRESS.lowercase()) WETH_ADDRESS to USDC_ADDRESS
         else USDC_ADDRESS to WETH_ADDRESS
 
-    private fun fetchExecPoolSqrtPrice(): BigInteger? {
+    private fun fetchExecPoolSqrtPrice(
+        block: DefaultBlockParameter = DefaultBlockParameterName.LATEST,
+    ): BigInteger? {
         return try {
             val (c0, c1) = sortedTokens()
             val poolId   = txFactory.computePoolId(c0, c1, EXEC_FEE, EXEC_TICK_SPACING, EXEC_HOOKS)
             val selector = Hash.sha3("getSlot0(bytes32)".toByteArray()).copyOf(4)
             val calldata = "0x" + (selector + poolId).joinToString("") { "%02x".format(it) }
             val tx       = Transaction.createEthCallTransaction(null, STATE_VIEW_ADDRESS, calldata)
-            val response = web3j.ethCall(tx, DefaultBlockParameterName.LATEST).send()
+            val response = web3j.ethCall(tx, block).send()
 
             if (response.hasError()) {
                 log.warn("[EXEC POOL] getSlot0 falhou: {}", response.error.message)
