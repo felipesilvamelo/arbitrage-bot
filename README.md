@@ -11,9 +11,11 @@ Motor de arbitragem de alta performance **CEX/DEX** escrito em **Kotlin + Spring
 3. [Grafo de Dependências](#3-grafo-de-dependências)
 4. [Componentes Detalhados](#4-componentes-detalhados)
 5. [Guia de Configuração e Inicialização](#5-guia-de-configuração-e-inicialização)
-6. [Lógica de Rebalanceamento Inicial (Startup)](#6-lógica-de-rebalanceamento-inicial-startup)
-7. [Loop de Arbitragem (EthArbEngine)](#7-loop-de-arbitragem-etharbenginef)
-8. [Stack Técnica](#8-stack-técnica)
+6. [Perfis de Estratégia e Calibração de Limites](#6-perfis-de-estratégia-e-calibração-de-limites)
+7. [Lógica de Rebalanceamento Inicial (Startup)](#7-lógica-de-rebalanceamento-inicial-startup)
+8. [Loop de Arbitragem (EthArbEngine)](#8-loop-de-arbitragem-etharbenginef)
+9. [Stack Técnica](#9-stack-técnica)
+10. [Glossário](#10-glossário)
 
 ---
 
@@ -104,8 +106,8 @@ Execução on-chain de trades e resiliência de RPC.
 | `initializeStartupRoutine()` | Sequência de dois passos: approvals + resgate de fundos |
 
 **Constantes de segurança:**
-- `MIN_GAS_RESERVE` = 0.01 ETH (piso absoluto)
-- Slippage interno: 1% (100 bps)
+- `MIN_GAS_RESERVE` = 0.01 ETH (piso absoluto imutável — SELL bloqueado abaixo disso)
+- Gas de envio: `GAS_LIMIT` = 2.000.000 (com reembolso do não-utilizado pela rede)
 
 ---
 
@@ -116,7 +118,7 @@ Monitoramento de portfólio e cálculo de spread dinâmico.
 |---|---|
 | `refreshBalances()` | Leitura atômica ETH + USDC com cache via AtomicReference |
 | `snapshot()` | Cria `InventorySnapshot` imutável para captura pré-trade |
-| `calculateDynamicMinSpread()` | Floor dinâmico garantindo lucro mínimo `MIN_NET_PROFIT_USD` ($0.20) |
+| `calculateDynamicMinSpread()` | Floor dinâmico: `(gasCost + poolFee + minNetProfit) / tradeSize` |
 | `checkAndCalculateStartupRebalance()` | Rebalanceamento inicial com cooldown de 10 min |
 | `updatePortfolioMetrics()` | @Scheduled(60s) — Rastreia % ETH para bias de inventário |
 | `MIN_SPREAD_PCT` | 0.15% (piso de spread) |
@@ -222,15 +224,7 @@ Orquestrador central do loop de arbitragem ETH/USDC (tick: 500ms).
 | 14 | Executa trade com snapshot pré-trade |
 | 15 | **Kill-switch:** cooldown após 5+ reverts consecutivos |
 
-**Constantes críticas:**
-
-| Constante | Valor | Descrição |
-|---|---|---|
-| `GAS_RESERVE_CRITICAL` | 0.002 ETH | Limiar do modo Refuel |
-| `MIN_USDC_TO_BUY` | $10.00 | Mínimo USDC para executar BUY |
-| `SLIPPAGE_ESTIMATE_PCT` | 1.00% | Estimativa de slippage (100 bps) |
-| Cooldown pós-trade | 30s | Janela de espera após execução |
-| Kill-switch trigger | 5 reverts | Ativa cooldown de segurança |
+**Constantes críticas** (ver tabela completa na [seção 6](#6-perfis-de-estratégia-e-calibração-de-limites)):
 
 ---
 
@@ -282,7 +276,68 @@ arbitrage:
 
 ---
 
-## 6. Lógica de Rebalanceamento Inicial (Startup)
+## 6. Perfis de Estratégia e Calibração de Limites
+
+### Como o piso dinâmico é calculado
+
+O bot só executa um trade quando o spread supera o **Dynamic Floor**:
+
+```
+dynamicFloor = (gasCostUsd + poolFeeUsd + minNetProfitUsd) / tradeSizeUsd
+```
+
+| Variável | Valor de referência | Fonte |
+|---|---|---|
+| `gasCostUsd` | ~$0.05 | 200k gas × 0.1 gwei × preço ETH |
+| `poolFeeUsd` | 0.3% × tradeSizeUsd | Pool ETH/USDC fee tier 3000 |
+| `minNetProfitUsd` | configurável por perfil | `application.yml` |
+| `tradeSizeUsd` | `saldoDisponível × tradeSizeFactor` | configurável por perfil |
+
+Além do `dynamicFloor`, o filtro de `netProfitUsd > 0` impõe que `spread > SLIPPAGE_ESTIMATE_PCT (0.30%)`. Nos três perfis o `dynamicFloor` é sempre maior do que esse valor, então é sempre o limite dominante.
+
+### Tabela de referência por perfil
+
+Calculado com: ETH = $2.500, carteira com $500 USDC disponíveis.
+
+| Perfil | Tamanho/trade | Min. lucro | Pool fee/trade | Gas/trade | **Spread mínimo** | Frequência esperada |
+|---|---|---|---|---|---|---|
+| `CONSERVATIVE` | $50 (10%) | $0.15 | $0.15 | $0.05 | **~0.70%** | Baixa — apenas em volatilidade alta |
+| `MODERATE` | $150 (30%) | $0.10 | $0.45 | $0.05 | **~0.47%** | Média |
+| `AGGRESSIVE` | $400 (80%) | $0.05 | $1.20 | $0.05 | **~0.33%** | Alta |
+
+> Spreads típicos de ETH/USDC (CEX vs DEX) ficam entre **0.1% e 0.8%**. Oportunidades acima de 0.5% são comuns em períodos de volatilidade moderada.
+
+### Regras de calibração segura
+
+**`trade-size-factor`** — Percentual do saldo por trade:
+- Valores altos (> 70%) maximizam lucro absoluto mas aumentam price impact e risco de slippage
+- Valores baixos (< 15%) reduzem o lucro absoluto, tornando difícil cobrir o custo fixo de gas
+
+**`min-net-profit-usd`** — Lucro mínimo exigido acima dos custos:
+- Não reduza abaixo de `$0.05` — o custo de gas por tx no Base é ~$0.05, e o `dynamicFloor` já inclui esse valor
+- Aumentar esse valor eleva o `dynamicFloor` e reduz a frequência de trades
+
+**`slippage-bps`** — Tolerância de movimento de preço durante execução (sqrtPriceLimit):
+- Muito baixo (< 50 bps): mais reverts em momentos de volatilidade
+- Muito alto (> 200 bps): risco de execução a preço significativamente pior que o estimado
+- Faixa segura: 50–150 bps dependendo do perfil de risco
+
+### Constantes fixas no código (EthArbEngine)
+
+Estas constantes não estão no `application.yml`. Alterar exige recompilação.
+
+| Constante | Valor | Descrição |
+|---|---|---|
+| `GAS_PRICE` | 0.1 gwei | Preço de gas enviado às transações |
+| `GAS_LIMIT` (estimativa) | 200.000 | Usado apenas para calcular `gasCostUsd` no floor |
+| `GAS_RESERVE_CRITICAL` | 0.010 ETH | Abaixo disso: modo Refuel (BUY com critérios relaxados) |
+| `SLIPPAGE_ESTIMATE_PCT` | 0.30% | Custo de execução estimado para filtro de P&L |
+| `COOLDOWN_MS` | 10.000 ms | Intervalo mínimo entre dois trades |
+| `MIN_USDC_TO_BUY` | $10.00 | Saldo mínimo de USDC para abrir um BUY |
+
+---
+
+## 7. Lógica de Rebalanceamento Inicial (Startup)
 
 Antes de engatilhar o loop de 500ms, o motor executa uma rotina de startup:
 
@@ -298,16 +353,16 @@ Antes de engatilhar o loop de 500ms, o motor executa uma rotina de startup:
 
 ---
 
-## 7. Loop de Arbitragem (EthArbEngine)
+## 8. Loop de Arbitragem (EthArbEngine)
 
 ```
 [500ms tick]
       │
       ▼
-  Refuel check ──► gas < 0.002 ETH? ──► Modo Refuel (critérios BUY relaxados)
+  Refuel check ──► ETH < 0.010 ETH? ──► Modo Refuel (critérios BUY relaxados)
       │
       ▼
-  Fetch CEX price (CoinbasePriceFeed)
+  Fetch CEX price (CoinbasePriceFeed — AtomicReference, zero RPC)
   Fetch DEX price (ExecutionService → StateView.getSlot0)
       │
       ▼
@@ -316,27 +371,39 @@ Antes de engatilhar o loop de 500ms, o motor executa uma rotina de startup:
       │
       ▼
   Pré-filtros:
-    - Saldo suficiente?
-    - spread > minSpread + inventoryBias?
-    - netProfit > 0?
-    - lucro > gas + pool fees?
-    - buy-enabled? (ou modo Refuel?)
+    - Saldo suficiente? (ETH para SELL, USDC ≥ $10 para BUY)
+    - spread > dynamicFloor? (cobre gas + pool fee + min lucro)
+    - netProfit > 0? (spread > SLIPPAGE_ESTIMATE_PCT 0.30%)
+    - lucro bruto > gas + pool fees? (margem positiva)
+    - buy-enabled? (ou modo Refuel tem prioridade)
       │
       ▼
   ExecutionService.executeTrade()
-    ├── eth_call (simulação)
+    ├── eth_call (simulação — rejeita sem custo de gas)
     ├── sendRawTransaction (dispatch)
-    └── polling receipt (15× 2s)
+    └── polling receipt (15× 2s = até 30s)
       │
       ▼
   TelegramService.sendTradeNotification() [async]
   DashboardTUI.render()
-  Kill-switch check (5+ reverts → cooldown)
+  Kill-switch: 5 reverts consecutivos → cooldown de 5 min
+  Cooldown pós-trade: 10s antes do próximo ciclo executável
 ```
+
+**Constantes de segurança (imutáveis via código):**
+
+| Constante | Valor | Descrição |
+|---|---|---|
+| `GAS_RESERVE_CRITICAL` | 0.010 ETH | Limiar do modo Refuel |
+| `MIN_GAS_RESERVE` | 0.010 ETH | SELL bloqueado se pós-trade ficaria abaixo disso |
+| `MIN_USDC_TO_BUY` | $10.00 | Mínimo USDC para executar BUY |
+| `SLIPPAGE_ESTIMATE_PCT` | 0.30% | Estimativa de custo de execução para filtro P&L |
+| `COOLDOWN_MS` | 10.000 ms | Janela de espera após cada trade |
+| Kill-switch trigger | 5 reverts | Ativa cooldown global de 5 minutos |
 
 ---
 
-## 8. Stack Técnica
+## 9. Stack Técnica
 
 | Componente | Tecnologia |
 |---|---|
@@ -352,3 +419,101 @@ Antes de engatilhar o loop de 500ms, o motor executa uma rotina de startup:
 | Notificações | Telegram Bot API (async, fail-safe) |
 | HTTP Client | OkHttp 4.12.0 |
 | Serialização | Jackson (jackson-module-kotlin) |
+
+---
+
+## 10. Glossário
+
+Termos técnicos usados no código, nos logs e nesta documentação.
+
+---
+
+### Blockchain e Rede
+
+**CEX** — *Centralized Exchange*. Corretora centralizada. Neste projeto: Coinbase. Fornece o preço de referência via WebSocket.
+
+**DEX** — *Decentralized Exchange*. Corretora descentralizada on-chain. Neste projeto: Uniswap V4 na Base mainnet. O preço é determinado pela liquidez da pool.
+
+**Base mainnet** — Blockchain L2 (Layer 2) da Coinbase, construída sobre o protocolo Optimism. Transações mais rápidas e baratas que a Ethereum mainnet. Chain ID: 8453.
+
+**EOA** — *Externally Owned Account*. Carteira controlada por chave privada (a carteira do bot). Distinto de contratos inteligentes.
+
+**wei / gwei / ETH** — Denominações do Ether. `1 ETH = 1e9 gwei = 1e18 wei`. Gas é medido em gwei; saldos são armazenados em wei.
+
+**RPC** — *Remote Procedure Call*. Chamada à API do nó blockchain (ex.: Alchemy, Infura) para ler saldos, enviar transações ou simular chamadas.
+
+**eth_call** — Chamada de leitura (read-only) ao nó que simula a execução de uma transação sem custo de gas. Usada para validar swaps antes de enviá-los.
+
+**Receipt (recibo de transação)** — Confirmação on-chain de que uma transação foi incluída em um bloco. Contém status (sucesso ou revert), gas consumido e logs de eventos.
+
+**Revert** — Falha de execução de uma transação on-chain. O estado é revertido ao ponto anterior e o gas consumido até o revert é cobrado.
+
+---
+
+### Custos de Transação
+
+**Gas** — Unidade que mede o esforço computacional de uma operação on-chain. Cada instrução EVM tem um custo fixo em gas. No Base L2, um swap Uniswap V4 consome aproximadamente 150k–200k gas.
+
+**Gas Price** — Preço pago por unidade de gas, em gwei. Define a prioridade e o custo total da transação: `custo = gasUsado × gasPrice`. Neste bot: 0.1 gwei.
+
+**Gas Limit** — Quantidade máxima de gas que o bot autoriza para uma transação. Se a execução ultrapassar esse limite, a transação reverte. O gas não utilizado é reembolsado.
+
+**Gas Reserve** — Saldo mínimo de ETH mantido na carteira para cobrir transações futuras. Se cair abaixo de `MIN_GAS_RESERVE` (0.010 ETH), operações de SELL são bloqueadas.
+
+**Pool Fee** — Taxa paga aos provedores de liquidez (LPs) a cada swap. Na pool ETH/USDC deste projeto: **0.3%** do volume negociado (fee tier 3000). É o principal custo de cada trade.
+
+---
+
+### Preços e Arbitragem
+
+**Spread** — Diferença percentual entre o preço CEX e o preço DEX:
+```
+spread = |preçoCEX - preçoDEX| / preçoCEX
+```
+O spread representa a oportunidade de arbitragem. O bot opera quando `spread > dynamicFloor`.
+
+**Arbitragem** — Estratégia de lucro que explora diferenças de preço do mesmo ativo em mercados distintos. Aqui: comprar ETH barato no DEX quando CEX > DEX, ou vender ETH caro no DEX quando DEX > CEX.
+
+**BUY** — O bot compra ETH com USDC na DEX. Executado quando `preçoCEX > preçoDEX` (ETH está mais barato na DEX que no mercado global).
+
+**SELL** — O bot vende ETH por USDC na DEX. Executado quando `preçoDEX > preçoCEX` (ETH está mais caro na DEX que no mercado global).
+
+**Slippage** — Diferença entre o preço esperado no momento da decisão e o preço efetivo de execução on-chain. Causado por movimentação de preço entre o envio e a confirmação da transação, ou por price impact. Controlado via `sqrtPriceLimitX96`.
+
+**Price Impact** — Efeito que o próprio trade causa no preço da pool. Trades maiores movem mais o preço, aumentando o custo efetivo. Reduzido com tamanhos menores de trade.
+
+**sqrtPriceX96** — Representação interna do preço em pools Uniswap V4. O preço é armazenado como `√preço × 2^96` para evitar números fracionários no EVM. O bot decodifica esse valor para obter o preço DEX legível.
+
+---
+
+### Filtros e Lógica do Bot
+
+**Dynamic Floor** — Spread mínimo calculado dinamicamente a cada ciclo de 500ms:
+```
+dynamicFloor = (gasCostUsd + poolFeeUsd + minNetProfitUsd) / tradeSizeUsd
+```
+Garante que o bot só opere quando o lucro esperado cobre todos os custos mais o mínimo configurado.
+
+**Inventory Bias** — Ajuste no piso de spread baseado na composição do portfólio. Se ETH representa > 70% do patrimônio, o bot eleva o critério para SELLs, incentivando reequilíbrio natural via BUYs.
+
+**Refuel Mode** — Modo de emergência ativado quando `saldoETH < GAS_RESERVE_CRITICAL (0.010 ETH)`. BUYs passam com critérios relaxados para recompor o ETH necessário para pagar gas. SELLs são bloqueados (evitam reduzir ainda mais o ETH).
+
+**Kill-switch** — Circuito de proteção automático. Após 5 reverts consecutivos, o bot entra em cooldown de 5 minutos para evitar consumo de gas em sequência de falhas.
+
+**Cooldown** — Intervalo mínimo de espera entre dois trades consecutivos (10 segundos). Evita execuções em rajada sobre o mesmo movimento de preço.
+
+**Net Profit** — Lucro estimado após descontar o custo de slippage: `netProfitUsd = profitUsd - slippageCostUsd`. O trade só prossegue se for positivo.
+
+---
+
+### Uniswap V4
+
+**Pool** — Par de tokens com liquidez provida por LPs. Identificada por uma `PoolKey`: token0, token1, fee tier, tick spacing e endereço de hooks.
+
+**Tick / Tick Spacing** — O preço de uma pool V4 é discretizado em "ticks". O `tickSpacing` define a granularidade: pools com fee 0.3% usam tickSpacing 60. Preços só podem existir em múltiplos do tick spacing.
+
+**PoolManager** — Contrato central do Uniswap V4 que gerencia todas as pools. Endereço na Base: `0x000000000022D473030F116dDEE9F6B43aC78BA3`.
+
+**StateView** — Contrato auxiliar de leitura do Uniswap V4. Expõe `getSlot0(poolId)` que retorna o `sqrtPriceX96` atual, usado pelo bot para calcular o preço DEX sem custo de gas.
+
+**Allowance** — Permissão concedida a um contrato para gastar tokens ERC-20 em nome da carteira. O bot aprova `MAX_UINT256` (permissão ilimitada) para o Router no startup, evitando aprovações a cada trade.

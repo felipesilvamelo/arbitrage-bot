@@ -38,19 +38,51 @@ arbitrage:
     buy-enabled: true
 
   profile: AGGRESSIVE # Opções: CONSERVATIVE, MODERATE, AGGRESSIVE
+
+  # ──────────────────────────────────────────────────────────────────────────
+  # PERFIS DE ESTRATÉGIA — Como calibrar sem causar prejuízo
+  # ──────────────────────────────────────────────────────────────────────────
+  #
+  # O bot só executa um trade quando o spread supera o "piso dinâmico":
+  #
+  #   dynamicFloor = (gasCostUsd + poolFeeUsd + min-net-profit-usd) / tradeSizeUsd
+  #
+  # Onde (Base mainnet, Uniswap V4, pool ETH/USDC fee=0.3%):
+  #   gasCostUsd  ≈ $0.05   (200k gas × 0.1 gwei × preço ETH)
+  #   poolFeeUsd  = 0.3% × tradeSizeUsd
+  #
+  # Regra prática: spreads abaixo do dynamicFloor geram prejuízo líquido.
+  # Spreads típicos CEX/DEX para ETH/USDC ficam entre 0.1% e 0.8%.
+  #
+  # Tabela de referência (carteira USDC=$500, ETH=$2500):
+  # ┌───────────────┬──────────────┬─────────────┬──────────────┬───────────────────────┐
+  # │ Perfil        │ Tamanho/trade│ Min. lucro  │ Spread mínimo│ Frequência esperada   │
+  # ├───────────────┼──────────────┼─────────────┼──────────────┼───────────────────────┤
+  # │ CONSERVATIVE  │ $50  (10%)   │ $0.15       │ ~0.70%       │ Baixa (alta volatil.) │
+  # │ MODERATE      │ $150 (30%)   │ $0.10       │ ~0.47%       │ Média                 │
+  # │ AGGRESSIVE    │ $400 (80%)   │ $0.05       │ ~0.33%       │ Alta                  │
+  # └───────────────┴──────────────┴─────────────┴──────────────┴───────────────────────┘
+  #
+  # ATENÇÃO: não reduza min-net-profit-usd abaixo de ~$0.05 — a estimativa
+  # de gas ($0.05) já é o custo mínimo real de qualquer transação on-chain.
+  #
+  # slippage-bps: tolerância máxima de movimento de preço durante a execução.
+  #   Valores muito baixos (< 50) causam reverts em mercados movimentados.
+  #   Valores muito altos (> 200) aumentam o risco de execução a preço ruim.
+  # ──────────────────────────────────────────────────────────────────────────
   settings:
     CONSERVATIVE:
-      trade-size-factor: 0.10
-      min-net-profit-usd: 0.50
-      slippage-bps: 50
+      trade-size-factor: 0.10   # 10% do saldo disponível por trade
+      min-net-profit-usd: 0.15  # piso dinâmico ~0.70% de spread
+      slippage-bps: 50          # 0.5% — tolerância estrita
     MODERATE:
-      trade-size-factor: 0.30
-      min-net-profit-usd: 0.20
-      slippage-bps: 100
+      trade-size-factor: 0.30   # 30% do saldo disponível por trade
+      min-net-profit-usd: 0.10  # piso dinâmico ~0.47% de spread
+      slippage-bps: 100         # 1.0% — tolerância equilibrada
     AGGRESSIVE:
-      trade-size-factor: 0.80
-      min-net-profit-usd: 0.05
-      slippage-bps: 150
+      trade-size-factor: 0.80   # 80% do saldo disponível por trade
+      min-net-profit-usd: 0.05  # piso dinâmico ~0.33% de spread
+      slippage-bps: 150         # 1.5% — tolerância ampla
 
 logging:
   level:

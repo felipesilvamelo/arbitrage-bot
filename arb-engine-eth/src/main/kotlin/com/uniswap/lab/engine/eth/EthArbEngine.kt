@@ -60,7 +60,10 @@ class EthArbEngine(
 
     companion object {
         private val GAS_PRICE = BigInteger.valueOf(100_000_000L) // 0.1 gwei
-        private val GAS_LIMIT = BigInteger.valueOf(500_000L)
+        // Gas estimado para Uniswap V4 swap no Base L2 (~150k-200k real; 200k conservador).
+        // Usado apenas para cálculo de custo no dynamic floor — o GAS_LIMIT de envio
+        // real fica em ExecutionService (2M, com reembolso do não-utilizado).
+        private val GAS_LIMIT = BigInteger.valueOf(200_000L)
         private val WEI_PER_ETH = BigDecimal("1e18")
         private val HUNDRED     = BigDecimal("100")
 
@@ -75,15 +78,18 @@ class EthArbEngine(
         // Abaixo de GAS_RESERVE_CRITICAL o bot entra em modo de reabastecimento:
         //   BUY é executado com critérios relaxados para recuperar ETH;
         //   SELL é bloqueado a menos que o lucro supere GAS_RESERVE_SELL_MASSIVE × gás.
-        private val GAS_RESERVE_CRITICAL     = BigDecimal("0.002")  // ETH mínimo antes do modo
+        // Alinhado com MIN_GAS_RESERVE do ExecutionService (0.01 ETH) para consistência.
+        private val GAS_RESERVE_CRITICAL     = BigDecimal("0.010")  // ETH — alinhado com MIN_GAS_RESERVE
         private val GAS_RESERVE_SELL_MASSIVE = BigDecimal("10")     // lucro necessário para SELL crítico
 
-        // ── Estimativa de slippage (somente informativa no log) ──────────────
-        // Alinhado com o sqrtPriceLimit real de 1.0% definido no ExecutionService.
-        private val SLIPPAGE_ESTIMATE_PCT = BigDecimal("0.0100")  // 1.00% (100 bps)
+        // ── Estimativa de slippage para filtro de P&L ────────────────────────
+        // Representa o custo real de execução na DEX além do pool fee.
+        // Alinhado com POOL_FEE_PCT (0.3%) — o pool fee é o principal custo de slippage
+        // embutido na execução. O sqrtPriceLimit real usa slippageBps do perfil.
+        private val SLIPPAGE_ESTIMATE_PCT = BigDecimal("0.0030")  // 0.30% (30 bps)
 
         // ── Throttles ────────────────────────────────────────────────────────
-        private const val COOLDOWN_MS            = 30_000L   // 30 s após qualquer trade
+        private const val COOLDOWN_MS            = 10_000L   // 10 s após qualquer trade
         private const val SKIP_LOG_INTERVAL_MS   = 5_000L    // throttle de logs SKIP[MARGIN]
         private const val STATUS_LOG_INTERVAL_MS = 600_000L  // throttle de log de espera
     }
