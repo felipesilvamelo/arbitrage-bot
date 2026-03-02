@@ -251,8 +251,18 @@ class ExecutionService(
         )
         val simResult = web3j.ethCall(simTx, DefaultBlockParameterName.LATEST).send()
         if (simResult.hasError() || txFactory.isRevertData(simResult.value)) {
-            val reason = if (simResult.hasError()) simResult.error.message
-                         else txFactory.decodeRevertReason(simResult.value)
+            // rawValue: hex bruto devolvido pelo nó (pode conter selector de custom error).
+            // Preservado mesmo quando o nó retorna um objeto de erro (hasError=true),
+            // pois alguns nós incluem o revert data no campo "value" nesses casos.
+            val rawValue = simResult.value?.takeIf { it.isNotEmpty() && it != "0x" }
+
+            // Motivo: prefere decodificar o rawValue (trata custom errors corretamente);
+            // cai no error.message do nó apenas se não houver dado decodificável.
+            val reason = when {
+                rawValue != null              -> txFactory.decodeRevertReason(rawValue)
+                simResult.hasError()          -> simResult.error?.message ?: "(sem mensagem)"
+                else                          -> txFactory.decodeRevertReason(simResult.value)
+            }
 
             val revertEvent = TradeEvent(
                 event = "TRADE_REVERT",
@@ -273,7 +283,7 @@ class ExecutionService(
                 ),
                 error = TradeError(
                     reason = reason,
-                    rawData = if (txFactory.isRevertData(simResult.value)) simResult.value else null
+                    rawData = rawValue
                 )
             )
 

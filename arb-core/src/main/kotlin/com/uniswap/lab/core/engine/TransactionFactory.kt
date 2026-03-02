@@ -114,11 +114,11 @@ class TransactionFactory {
             }
             else -> {
                 if (data.isEmpty()) return "(sem dados)"
-                try {
-                    val str = data.chunked(2).map { it.toInt(16).toChar() }.joinToString("").filter { !it.isISOControl() }
-                    if (str.isNotBlank()) return "Unknown/RawString(\"$str\")"
-                } catch (e: Exception) {}
-                "0x${data.take(64)}…"
+                // Custom error Solidity: exibe o selector hex para diagnóstico externo.
+                // Para identificar: keccak256("<NomeDoErro>(<params>)")[0:4].
+                // Referências: https://openchain.xyz/signatures  |  cast sig "<NomeDoErro>()"
+                val selector = data.take(8).uppercase()
+                if (data.length >= 8) "CustomError(0x$selector)" else "0x${data.uppercase()}"
             }
         }
     }
