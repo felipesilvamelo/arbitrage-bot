@@ -14,7 +14,7 @@ blockchain:
   #       Mantido aqui apenas como referência de auditoria.
   # ATENÇÃO: 0x000000000022D473030F116dDEE9F6B43aC78BA3 é o PERMIT2, NÃO o PoolManager.
   pool-manager: "0x498581fF718922c3f8e6A244956aF099B2652b2b"
-  router-address: "0x0b47c0ea0fe49be8a10717f5129a402e2a14c5e1"
+  router-address: "0x01a48a053bf6E5E127676165cb06eAbC39Ce95D1"
 
 telegram:
   bot-token: "8636469501:AAFiO3cbp9WB2v6molqQo5mY-H0tDUSBPZk"
