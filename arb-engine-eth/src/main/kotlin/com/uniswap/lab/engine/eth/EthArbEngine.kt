@@ -60,6 +60,8 @@ class EthArbEngine(
     private val minCexUsdReserve: BigDecimal = BigDecimal("20.00"),
     @Value("\${hedge.min-cex-eth-reserve:0.005}")
     private val minCexEthReserve: BigDecimal = BigDecimal("0.005"),
+    @Value("\${coinbase.taker-fee-pct:0.006}")
+    private val cexTakerFeePct: BigDecimal = BigDecimal("0.006"),
 ) {
     private val log = LoggerFactory.getLogger(EthArbEngine::class.java)
 
@@ -241,19 +243,20 @@ class EthArbEngine(
             .divide(WEI_PER_ETH, 18, RoundingMode.HALF_UP)
             .multiply(cexPrice).setScale(4, RoundingMode.HALF_UP)
         val poolFeeUsd   = POOL_FEE_PCT.multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
+        val cexFeeUsd    = cexTakerFeePct.multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
 
         // ── 5. Filtro de spread (dynamicFloor puro) ───────────────────────────
-        val dynamicFloor = inventory.calculateDynamicMinSpread(tradeSizeUsd, gasCostUsd, poolFeeUsd)
+        val dynamicFloor = inventory.calculateDynamicMinSpread(tradeSizeUsd, gasCostUsd, poolFeeUsd, cexFeeUsd)
         if (spread <= dynamicFloor) return
 
         // ── 6. Lucro esperado e filtro de mínimo ──────────────────────────────
         val profitUsd      = spread.multiply(cexPrice).multiply(tradeSizeEth).setScale(4, RoundingMode.HALF_UP)
         val priceImpactUsd = PRICE_IMPACT_EST_PCT.multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
         val netProfitUsd   = profitUsd
-            .subtract(poolFeeUsd).subtract(gasCostUsd).subtract(priceImpactUsd)
+            .subtract(poolFeeUsd).subtract(gasCostUsd).subtract(cexFeeUsd).subtract(priceImpactUsd)
             .setScale(4, RoundingMode.HALF_UP)
         if (netProfitUsd < strategySettings.minNetProfitUsd) {
-            logSkipMargin(side, spread, profitUsd, poolFeeUsd.add(gasCostUsd), netProfitUsd,
+            logSkipMargin(side, spread, profitUsd, poolFeeUsd.add(gasCostUsd).add(cexFeeUsd), netProfitUsd,
                 priceImpactUsd, tradeSizeEth, ethBalance, walletUsdc, dexPrice, cexPrice)
             return
         }

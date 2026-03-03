@@ -55,8 +55,9 @@ class ArbEngine(
     private val metrics:         ArbitrageMetrics,
     private val telegram:        TelegramService,
     private val objectMapper:    ObjectMapper,
-    private val maxReverts:      Int  = 5,
-    private val cooldownMin:     Long = 5L,
+    private val maxReverts:      Int        = 5,
+    private val cooldownMin:     Long       = 5L,
+    private val cexTakerFeePct: BigDecimal = BigDecimal("0.006"),
 ) {
     private val log = LoggerFactory.getLogger("ArbEngine[${pair.id}]")
 
@@ -160,19 +161,21 @@ class ArbEngine(
         val poolFeePct = BigDecimal(pair.poolFee).divide(BigDecimal("1000000"), 8, RoundingMode.HALF_UP)
         val poolFeeUsd = poolFeePct.multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
 
+        val cexFeeUsd = cexTakerFeePct.multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
+
         // ── 4. Filtro de spread (dynamic floor) ──────────────────────────────
-        val dynamicFloor = pairInventory.calculateDynamicMinSpread(tradeSizeUsd, gasCostUsd, poolFeeUsd)
+        val dynamicFloor = pairInventory.calculateDynamicMinSpread(tradeSizeUsd, gasCostUsd, poolFeeUsd, cexFeeUsd)
         if (spread <= dynamicFloor) return
 
         // ── 5. Filtro de lucro esperado ───────────────────────────────────────
         val profitUsd      = spread.multiply(cexPrice).multiply(tradeSizeBase).setScale(4, RoundingMode.HALF_UP)
         val priceImpactUsd = PRICE_IMPACT_EST_PCT.multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
         val netProfitUsd   = profitUsd
-            .subtract(poolFeeUsd).subtract(gasCostUsd).subtract(priceImpactUsd)
+            .subtract(poolFeeUsd).subtract(gasCostUsd).subtract(cexFeeUsd).subtract(priceImpactUsd)
             .setScale(4, RoundingMode.HALF_UP)
 
         if (netProfitUsd < settings.minNetProfitUsd) {
-            logSkipMargin(side, spread, profitUsd, poolFeeUsd.add(gasCostUsd),
+            logSkipMargin(side, spread, profitUsd, poolFeeUsd.add(gasCostUsd).add(cexFeeUsd),
                 netProfitUsd, priceImpactUsd, tradeSizeBase, cexPrice)
             return
         }
