@@ -42,6 +42,17 @@ arbitrage:
   cooldown-minutes: 5
 
   # ──────────────────────────────────────────────────────────────────────────
+  # POOL ETH/USDC — Tier de fee da Uniswap V4 para o par principal
+  #
+  # Padrão: fee=500 (0.05%) — menor custo DEX disponível.
+  # Verificar liquidez suficiente antes de usar em produção.
+  # Para reverter ao tier 0.3%: pool-fee: 3000, pool-tick-spacing: 60
+  # ──────────────────────────────────────────────────────────────────────────
+  eth-usdc:
+    pool-fee: 500          # 0.05% — 6× mais barato que o tier 0.3% anterior
+    pool-tick-spacing: 10  # tick spacing correspondente ao fee 500
+
+  # ──────────────────────────────────────────────────────────────────────────
   # TOKENS — Endereços dos tokens operados (Base mainnet)
   # ──────────────────────────────────────────────────────────────────────────
   tokens:

@@ -62,6 +62,10 @@ class EthArbEngine(
     private val minCexEthReserve: BigDecimal = BigDecimal("0.005"),
     @Value("\${coinbase.taker-fee-pct:0.006}")
     private val cexTakerFeePct: BigDecimal = BigDecimal("0.006"),
+    @Value("\${arbitrage.eth-usdc.pool-fee:500}")
+    private val ethUsdcPoolFee: Int = 500,
+    @Value("\${arbitrage.eth-usdc.pool-tick-spacing:10}")
+    private val ethUsdcTickSpacing: Int = 10,
 ) {
     private val log = LoggerFactory.getLogger(EthArbEngine::class.java)
 
@@ -79,9 +83,6 @@ class EthArbEngine(
         private val GAS_LIMIT   = BigInteger.valueOf(200_000L)
         private val WEI_PER_ETH = BigDecimal("1e18")
         private val HUNDRED     = BigDecimal("100")
-
-        // ── Custo da pool de execução ────────────────────────────────────────
-        private val POOL_FEE_PCT = BigDecimal("0.0030")  // 0.3%
 
         // ── Dimensionamento de trades ────────────────────────────────────────
         private val MIN_USDC_TO_BUY = BigDecimal("10.00")  // USDC mínimo para DEX_BUY
@@ -242,7 +243,8 @@ class EthArbEngine(
         val gasCostUsd   = BigDecimal(GAS_LIMIT.multiply(GAS_PRICE))
             .divide(WEI_PER_ETH, 18, RoundingMode.HALF_UP)
             .multiply(cexPrice).setScale(4, RoundingMode.HALF_UP)
-        val poolFeeUsd   = POOL_FEE_PCT.multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
+        val poolFeePct   = BigDecimal(ethUsdcPoolFee).divide(BigDecimal("1000000"), 8, RoundingMode.HALF_UP)
+        val poolFeeUsd   = poolFeePct.multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
         val cexFeeUsd    = cexTakerFeePct.multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
 
         // ── 5. Filtro de spread (dynamicFloor puro) ───────────────────────────
@@ -321,8 +323,8 @@ class EthArbEngine(
                 usdcBalanceBefore = walletUsdc.toPlainString(),
                 usdcAllowance     = "N/A",
                 dexPrice          = freshDexPrice.toPlainString(),
-                poolFee           = 3000,
-                poolTickSpacing   = 60,
+                poolFee           = ethUsdcPoolFee,
+                poolTickSpacing   = ethUsdcTickSpacing,
             ),
         )))
 

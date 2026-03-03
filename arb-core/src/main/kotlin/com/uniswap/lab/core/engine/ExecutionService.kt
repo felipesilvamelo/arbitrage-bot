@@ -14,6 +14,7 @@ import com.uniswap.lab.core.metrics.ArbitrageMetrics
 import com.uniswap.lab.core.monitor.PriceFeed
 import com.uniswap.lab.core.service.TelegramService
 import org.slf4j.LoggerFactory
+import org.springframework.beans.factory.annotation.Value
 import org.springframework.stereotype.Service
 import org.web3j.crypto.Credentials
 import org.web3j.crypto.Hash
@@ -59,6 +60,10 @@ class ExecutionService(
     private val routerV2Address: String,
     private val txFactory:     TransactionFactory,
     private val wallet:        WalletManager,
+    @Value("\${arbitrage.eth-usdc.pool-fee:500}")
+    private val ethUsdcPoolFee: Int = 500,
+    @Value("\${arbitrage.eth-usdc.pool-tick-spacing:10}")
+    private val ethUsdcTickSpacing: Int = 10,
 ) {
     private val log = LoggerFactory.getLogger(ExecutionService::class.java)
 
@@ -70,15 +75,8 @@ class ExecutionService(
         private const val WETH_ADDRESS = "0x0000000000000000000000000000000000000000"
         private const val USDC_ADDRESS = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
 
-        // ── Price-query pool (ETH/USDC 0.3%, sem hooks) ───────────────────────
-        private const val PRICE_FEE          = 3000
-        private const val PRICE_TICK_SPACING = 60
-        private const val PRICE_HOOKS        = "0x0000000000000000000000000000000000000000"
-
-        // ── Execution pool (ETH/USDC 0.3%, sem hooks) ─────────────────────────
-        private const val EXEC_FEE          = 3000
-        private const val EXEC_TICK_SPACING = 60
-        private const val EXEC_HOOKS        = "0x0000000000000000000000000000000000000000"
+        // ── Pool hooks address (ETH/USDC, sem hooks) ──────────────────────────
+        private const val POOL_HOOKS = "0x0000000000000000000000000000000000000000"
 
         // ── Network ────────────────────────────────────────────────────────────
         private const val BASE_CHAIN_ID = 8453L
@@ -138,7 +136,7 @@ class ExecutionService(
      */
     fun fetchDexPrice(): BigDecimal? {
         val (c0, c1) = sortedTokens()
-        val poolId   = txFactory.computePoolId(c0, c1, PRICE_FEE, PRICE_TICK_SPACING, PRICE_HOOKS)
+        val poolId   = txFactory.computePoolId(c0, c1, ethUsdcPoolFee, ethUsdcTickSpacing, POOL_HOOKS)
         val selector = Hash.sha3("getSlot0(bytes32)".toByteArray()).copyOf(4)
         val calldata = "0x" + (selector + poolId).joinToString("") { "%02x".format(it) }
         val tx       = Transaction.createEthCallTransaction(null, STATE_VIEW_ADDRESS, calldata)
@@ -150,14 +148,14 @@ class ExecutionService(
         val hex = response.value.removePrefix("0x")
         if (hex.length < 64) {
             log.warn("[DEX] Pool não encontrada ou não inicializada (fee={}, tickSpacing={}).",
-                PRICE_FEE, PRICE_TICK_SPACING)
+                ethUsdcPoolFee, ethUsdcTickSpacing)
             return null
         }
         val resultBytes  = hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
         val sqrtPriceX96 = BigInteger(1, resultBytes.copyOfRange(0, 32))
         if (sqrtPriceX96 == BigInteger.ZERO) {
             log.warn("[DEX] Pool não inicializada — sqrtPriceX96=0 (fee={}, tickSpacing={}).",
-                PRICE_FEE, PRICE_TICK_SPACING)
+                ethUsdcPoolFee, ethUsdcTickSpacing)
             return null
         }
         val sqrtRatio = BigDecimal(sqrtPriceX96).divide(TWO_POW_96, 30, RoundingMode.HALF_UP)
@@ -231,7 +229,7 @@ class ExecutionService(
             log.warn(
                 "TRADE ABORTADO — pool de execução vazia ou não inicializada.\n" +
                 "  fee={} tickSpacing={} hooks={}",
-                EXEC_FEE, EXEC_TICK_SPACING, EXEC_HOOKS
+                ethUsdcPoolFee, ethUsdcTickSpacing, POOL_HOOKS
             )
             return false
         }
@@ -239,7 +237,7 @@ class ExecutionService(
         // ── Calldata: delegado à TransactionFactory ────────────────────────────
         val slippageBps = slippageOverrideBps ?: strategySettings.slippageBps
         val encoded     = txFactory.encodeSwapArgs(
-            currency0, currency1, EXEC_FEE, EXEC_TICK_SPACING, EXEC_HOOKS,
+            currency0, currency1, ethUsdcPoolFee, ethUsdcTickSpacing, POOL_HOOKS,
             zeroForOne, amountSpec, execSqrtPrice, slippageBps
         )
         val calldata  = encoded.calldata
@@ -294,8 +292,8 @@ class ExecutionService(
                     dexPrice = dexPrice.toPlainString(),
                     sqrtPriceX96 = execSqrtPrice.toString(),
                     sqrtLimit = sqrtLimit.toString(),
-                    poolFee = EXEC_FEE,
-                    poolTickSpacing = EXEC_TICK_SPACING
+                    poolFee = ethUsdcPoolFee,
+                    poolTickSpacing = ethUsdcTickSpacing
                 ),
                 error = TradeError(
                     reason = reason,
@@ -359,8 +357,8 @@ class ExecutionService(
                         dexPrice = dexPrice.toPlainString(),
                         sqrtPriceX96 = execSqrtPrice.toString(),
                         sqrtLimit = sqrtLimit.toString(),
-                        poolFee = EXEC_FEE,
-                        poolTickSpacing = EXEC_TICK_SPACING
+                        poolFee = ethUsdcPoolFee,
+                        poolTickSpacing = ethUsdcTickSpacing
                     ),
                     error = TradeError(
                         reason = revertReason,
@@ -453,8 +451,8 @@ class ExecutionService(
                         usdcBalanceAfter  = usdcBal.toPlainString(),
                         usdcAllowance     = "N/A",
                         dexPrice          = dexPrice.toPlainString(),
-                        poolFee           = EXEC_FEE,
-                        poolTickSpacing   = EXEC_TICK_SPACING
+                        poolFee           = ethUsdcPoolFee,
+                        poolTickSpacing   = ethUsdcTickSpacing
                     )
                 )
                 log.info(objectMapper.writeValueAsString(successEvent))
@@ -1008,7 +1006,7 @@ class ExecutionService(
     ): BigInteger? {
         return try {
             val (c0, c1) = sortedTokens()
-            val poolId   = txFactory.computePoolId(c0, c1, EXEC_FEE, EXEC_TICK_SPACING, EXEC_HOOKS)
+            val poolId   = txFactory.computePoolId(c0, c1, ethUsdcPoolFee, ethUsdcTickSpacing, POOL_HOOKS)
             val selector = Hash.sha3("getSlot0(bytes32)".toByteArray()).copyOf(4)
             val calldata = "0x" + (selector + poolId).joinToString("") { "%02x".format(it) }
             val tx       = Transaction.createEthCallTransaction(null, STATE_VIEW_ADDRESS, calldata)
@@ -1021,14 +1019,14 @@ class ExecutionService(
             val hex = response.value.removePrefix("0x")
             if (hex.length < 64) {
                 log.warn("[EXEC POOL] Pool não encontrada — fee={} tickSpacing={} hooks={}",
-                    EXEC_FEE, EXEC_TICK_SPACING, EXEC_HOOKS)
+                    ethUsdcPoolFee, ethUsdcTickSpacing, POOL_HOOKS)
                 return null
             }
             val bytes = hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
             val sqrt  = BigInteger(1, bytes.copyOfRange(0, 32))
             if (sqrt == BigInteger.ZERO) {
                 log.warn("[EXEC POOL] Pool não inicializada — sqrtPriceX96=0 " +
-                         "(fee={} tickSpacing={} hooks={})", EXEC_FEE, EXEC_TICK_SPACING, EXEC_HOOKS)
+                         "(fee={} tickSpacing={} hooks={})", ethUsdcPoolFee, ethUsdcTickSpacing, POOL_HOOKS)
                 return null
             }
             sqrt
