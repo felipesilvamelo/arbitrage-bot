@@ -112,6 +112,76 @@ arbitrage:
       min-net-profit-usd: 0.05
       slippage-bps: 150
 
+  # ──────────────────────────────────────────────────────────────────────────
+  # MULTI-PAR — Arbitragem em pares altcoin além do par ETH/USDC
+  #
+  # Cada par tem um toggle `enabled` independente.
+  # `enabled: false` → engine não é criado (zero overhead de CPU/memória/RPC).
+  # `enabled: true`  → engine ativo, tick a cada `tick-interval-ms`.
+  #
+  # ⚠ Antes de habilitar um par, verifique:
+  #   1. pool-fee / pool-tick-spacing batem com a pool V4 real no Base.
+  #   2. cex-trading-product-id existe em Advanced Trade API v3.
+  #   3. A carteira DEX tem saldo do token base OU USDC suficiente.
+  #   4. A CEX tem saldo USDC ≥ min-cex-quote-reserve para vendas DEX.
+  #
+  # extra-price-feed-products: produtos adicionais além do padrão
+  #   (ETH-USD, CBETH-USD, LINK-USD, UNI-USD, ENA-USD).
+  #   Separados por vírgula. Ex: "SOL-USD,DOGE-USD"
+  # ──────────────────────────────────────────────────────────────────────────
+  multi-pair:
+    extra-price-feed-products: ""   # Deixe vazio — padrão já inclui LINK-USD e CBETH-USD
+
+    pairs:
+      # ── LINK / USDC ──────────────────────────────────────────────────────
+      # Pool Uniswap V4 Base: fee=3000 (0.3%), tickSpacing=60
+      # CEX: Coinbase Advanced Trade, produto LINK-USDC
+      - id: "LINK/USDC"
+        enabled: false              # ← mude para true para ativar
+        base-token:
+          symbol:   "LINK"
+          address:  "0x88Fb150BDc53A65fe94Dea0c9BA0a6dAf8C6e19"
+          decimals: 18
+        quote-token:
+          symbol:   "USDC"
+          address:  "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+          decimals: 6
+        pool-fee:          3000     # 0.30%
+        pool-tick-spacing: 60
+        hooks-address:     "0x0000000000000000000000000000000000000000"
+        cex-trading-product-id:   "LINK-USDC"
+        cex-price-feed-product-id: "LINK-USD"
+        gas-reserve-eth:       0.010
+        min-quote-to-buy:      20.00
+        min-cex-quote-reserve: 20.00
+        min-cex-base-reserve:  0
+        tick-interval-ms:      2000
+
+      # ── cbETH / USDC ─────────────────────────────────────────────────────
+      # Pool Uniswap V4 Base: fee=500 (0.05%), tickSpacing=10
+      # cbETH é pegged a ETH — pool mais concentrada, spread menor.
+      # CEX: Coinbase Advanced Trade, produto CBETH-USDC
+      - id: "CBETH/USDC"
+        enabled: false              # ← mude para true para ativar
+        base-token:
+          symbol:   "cbETH"
+          address:  "0x2Ae3F1Ec7F1F5012CFEab0185bfc7aa3cf0DEc22"
+          decimals: 18
+        quote-token:
+          symbol:   "USDC"
+          address:  "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+          decimals: 6
+        pool-fee:          500      # 0.05%
+        pool-tick-spacing: 10
+        hooks-address:     "0x0000000000000000000000000000000000000000"
+        cex-trading-product-id:   "CBETH-USDC"
+        cex-price-feed-product-id: "CBETH-USD"
+        gas-reserve-eth:       0.010
+        min-quote-to-buy:      20.00
+        min-cex-quote-reserve: 20.00
+        min-cex-base-reserve:  0
+        tick-interval-ms:      2000
+
 logging:
   level:
     root:               WARN

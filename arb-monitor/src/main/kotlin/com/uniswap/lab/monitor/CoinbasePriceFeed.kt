@@ -12,6 +12,7 @@ import okhttp3.WebSocketListener
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
 import com.uniswap.lab.core.monitor.PriceFeed
+import org.springframework.beans.factory.annotation.Value
 import java.math.BigDecimal
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -27,9 +28,17 @@ import java.util.concurrent.atomic.AtomicReference
  * - Reconexão automática em caso de falha, com backoff exponencial (5 s → 60 s)
  * - Guard de preço stale: [getLatestPrice] retorna null se o último tick foi
  *   recebido há mais de [STALE_TIMEOUT_MS] ms, forçando o loop a aguardar feed saudável
+ * - Lista de produtos configurável via YAML (arbitrage.multi-pair.price-feed-products)
  */
 @Service
-class CoinbasePriceFeed : PriceFeed {
+class CoinbasePriceFeed(
+    /**
+     * Produtos adicionais a subscrever além da lista padrão (ETH-USD, CBETH-USD, LINK-USD).
+     * Configurado via `arbitrage.multi-pair.extra-price-feed-products` no YAML.
+     */
+    @Value("\${arbitrage.multi-pair.extra-price-feed-products:}")
+    private val extraProducts: String = "",
+) : PriceFeed {
 
     private val log = LoggerFactory.getLogger(CoinbasePriceFeed::class.java)
     private val mapper = ObjectMapper().registerKotlinModule()
@@ -54,7 +63,11 @@ class CoinbasePriceFeed : PriceFeed {
     }
 
     companion object {
-        private val SUBSCRIBED_PRODUCTS = listOf("ETH-USD", "CBETH-USD", "UNI-USD", "LINK-USD", "ENA-USD")
+        /**
+         * Produtos padrão subscritos sempre — inclui os pares suportados (LINK, cbETH)
+         * para que os preços estejam disponíveis quando os engines forem ativados.
+         */
+        private val DEFAULT_PRODUCTS = listOf("ETH-USD", "CBETH-USD", "LINK-USD", "UNI-USD", "ENA-USD")
 
         /** Preço mais antigo que este limiar é descartado — força skip do ciclo de avaliação. */
         private const val STALE_TIMEOUT_MS = 30_000L   // 30 s
@@ -70,6 +83,15 @@ class CoinbasePriceFeed : PriceFeed {
 
     @Volatile private var socket: WebSocket? = null
 
+    /**
+     * Lista final de produtos subscritos: padrão + extras configurados via YAML.
+     * Calculado uma vez ao startup (lazy) para evitar parsing repetido.
+     */
+    private val subscribedProducts: List<String> by lazy {
+        val extras = extraProducts.split(",").map { it.trim() }.filter { it.isNotBlank() }
+        (DEFAULT_PRODUCTS + extras).distinct()
+    }
+
     @PostConstruct
     fun connect() {
         if (shuttingDown) return
@@ -84,11 +106,11 @@ class CoinbasePriceFeed : PriceFeed {
                 val subscribeMsg = mapper.writeValueAsString(mapOf(
                     "type" to "subscribe",
                     "channels" to listOf(
-                        mapOf("name" to "ticker", "product_ids" to SUBSCRIBED_PRODUCTS)
+                        mapOf("name" to "ticker", "product_ids" to subscribedProducts)
                     )
                 ))
                 ws.send(subscribeMsg)
-                log.info("[PRICE FEED] WebSocket conectado — inscrito em {}", SUBSCRIBED_PRODUCTS)
+                log.info("[PRICE FEED] WebSocket conectado — inscrito em {}", subscribedProducts)
             }
 
             override fun onMessage(ws: WebSocket, text: String) {

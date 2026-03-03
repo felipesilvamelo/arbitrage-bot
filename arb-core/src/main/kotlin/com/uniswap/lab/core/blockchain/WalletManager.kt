@@ -211,6 +211,68 @@ class WalletManager(
         return allApproved
     }
 
+    // ─── Startup approvals (multi-pair) ──────────────────────────────────────
+
+    /**
+     * Garante aprovação MAX_UINT256 para uma lista arbitrária de tokens no Router V2.
+     * Versão genérica de [ensureStartupApprovals] — usada pelo [PairEngineConfig]
+     * para aprovar LINK, cbETH e outros tokens base de pares alternativos.
+     *
+     * Aguarda confirmação on-chain (até 30 s por token).
+     *
+     * @param tokens lista de pares (símbolo, endereço) dos tokens a aprovar
+     * @return true se todos os tokens foram aprovados com sucesso
+     */
+    fun ensureStartupApprovalsForTokens(tokens: List<Pair<String, String>>): Boolean {
+        val maxUint256  = BigInteger(MAX_UINT256)
+        val threshold   = maxUint256.divide(BigInteger.TWO)
+        val txManager   = RawTransactionManager(web3j, credentials, BASE_CHAIN_ID)
+        val approveData = buildApproveCalldata(maxUint256)
+
+        log.info("[STARTUP][ALT] Verificando allowances para {} token(s) → Router V2 ({})",
+            tokens.size, routerV2Address)
+
+        var allApproved = true
+        for ((name, address) in tokens) {
+            val allowance = try {
+                getTokenAllowance(address, routerV2Address)
+            } catch (ex: Exception) {
+                log.error("[STARTUP][ALT] Erro ao verificar allowance de {}: {}", name, ex.message)
+                allApproved = false
+                continue
+            }
+
+            if (allowance >= threshold) {
+                log.info("[STARTUP][ALT] {} — allowance OK", name)
+                continue
+            }
+
+            log.info("[STARTUP][ALT] {} — allowance insuficiente. Enviando approve(MAX_UINT256)...", name)
+            val resp = try {
+                txManager.sendTransaction(GAS_PRICE, GAS_LIMIT, address, approveData, BigInteger.ZERO)
+            } catch (ex: Exception) {
+                log.error("[STARTUP][ALT] Erro ao enviar approve para {}: {}", name, ex.message)
+                allApproved = false
+                continue
+            }
+
+            val txHash = resp.transactionHash
+            if (txHash == null) {
+                log.error("[STARTUP][ALT] {} — approve falhou (sem txHash): {}", name, resp.error?.message)
+                allApproved = false
+                continue
+            }
+
+            val receipt = pollReceipt(txHash)
+            when {
+                receipt == null         -> log.warn("[STARTUP][ALT] {} — approve sem confirmação em 30s", name)
+                receipt.status == "0x0" -> { log.error("[STARTUP][ALT] {} — approve reverteu", name); allApproved = false }
+                else -> log.info("[STARTUP][ALT] {} aprovado (txHash={})", name, txHash)
+            }
+        }
+        return allApproved
+    }
+
     // ─── Router fund recovery ─────────────────────────────────────────────────
 
     /**
