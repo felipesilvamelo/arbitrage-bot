@@ -66,6 +66,8 @@ class EthArbEngine(
     private val ethUsdcPoolFee: Int = 500,
     @Value("\${arbitrage.eth-usdc.pool-tick-spacing:10}")
     private val ethUsdcTickSpacing: Int = 10,
+    @Value("\${arbitrage.cooldown-between-trades-ms:3000}")
+    private val cooldownBetweenTradesMs: Long = 3_000L,
 ) {
     private val log = LoggerFactory.getLogger(EthArbEngine::class.java)
 
@@ -96,7 +98,6 @@ class EthArbEngine(
         private val PRICE_IMPACT_EST_PCT = BigDecimal("0.0005")  // 0.05% (5 bps)
 
         // ── Throttles ────────────────────────────────────────────────────────
-        private const val COOLDOWN_MS          = 10_000L
         private const val SKIP_LOG_INTERVAL_MS = 5_000L
         private const val STATUS_LOG_INTERVAL_MS = 600_000L
     }
@@ -192,7 +193,7 @@ class EthArbEngine(
             log.info("[IDLE] Em cooldown até {} (faltam {} ms).", cooldownUntil, cooldownUntil - now)
             return
         }
-        if (now - lastTradeTime < COOLDOWN_MS) return
+        if (now - lastTradeTime < cooldownBetweenTradesMs) return
 
         // ── 1. Saldo ETH e preços ─────────────────────────────────────────────
         val ethBalance = execution.withRetry("getEthBalance") { inventory.getEthBalance() } ?: return

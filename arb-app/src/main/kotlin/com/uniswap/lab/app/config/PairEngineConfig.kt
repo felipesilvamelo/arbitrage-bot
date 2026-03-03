@@ -61,6 +61,8 @@ class PairEngineConfig(
     private val cooldownMin: Long,
     @Value("\${coinbase.taker-fee-pct:0.006}")
     private val cexTakerFeePct: java.math.BigDecimal,
+    @Value("\${arbitrage.cooldown-between-trades-ms:3000}")
+    private val cooldownBetweenTradesMs: Long,
 ) {
     private val log = LoggerFactory.getLogger(PairEngineConfig::class.java)
 
@@ -124,9 +126,10 @@ class PairEngineConfig(
                 metrics        = metrics,
                 telegram       = telegram,
                 objectMapper   = objectMapper,
-                maxReverts     = maxReverts,
-                cooldownMin    = cooldownMin,
-                cexTakerFeePct = cexTakerFeePct,
+                maxReverts              = maxReverts,
+                cooldownMin             = cooldownMin,
+                cexTakerFeePct          = cexTakerFeePct,
+                cooldownBetweenTradesMs = cooldownBetweenTradesMs,
             )
 
             val future = scheduler!!.scheduleWithFixedDelay(

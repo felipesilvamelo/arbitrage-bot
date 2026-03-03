@@ -40,6 +40,7 @@ hedge:
 arbitrage:
   max-consecutive-reverts: 5
   cooldown-minutes: 5
+  cooldown-between-trades-ms: 3000  # cooldown pós-trade (ms); conservador: 10000
 
   # ──────────────────────────────────────────────────────────────────────────
   # POOL ETH/USDC — Tier de fee da Uniswap V4 para o par principal
