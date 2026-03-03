@@ -13,20 +13,38 @@ import java.util.concurrent.atomic.AtomicReference
 @Component
 class ArbitrageMetrics {
 
-    val totalTrades:   AtomicLong = AtomicLong(0L)
-    val buySkipsUsdc:  AtomicLong = AtomicLong(0L)
+    val totalTrades:    AtomicLong = AtomicLong(0L)
+    val buySkipsUsdc:   AtomicLong = AtomicLong(0L)
+    val hedgeSuccesses: AtomicLong = AtomicLong(0L)
+    val hedgeFailures:  AtomicLong = AtomicLong(0L)
 
     private val _totalLatencyMs:    AtomicLong                  = AtomicLong(0L)
     private val _lastRequiredUsdc:  AtomicReference<BigDecimal> = AtomicReference(BigDecimal.ZERO)
+    private val _totalNetProfitUsd: AtomicReference<BigDecimal> = AtomicReference(BigDecimal.ZERO)
+    private val _lastNetProfitUsd:  AtomicReference<BigDecimal> = AtomicReference(BigDecimal.ZERO)
 
-    // ── Capital delta tracking (ETH-denominated) ────────────────────────────
-    // Total_ETH = ETH_físico + USDC / Preço_ETH_CEX
-    // Capturado uma única vez no startup; null até o primeiro onApplicationReady.
+    // ── Capital delta tracking ───────────────────────────────────────────────
+    // Saldos brutos no startup — armazenados separados para que o delta possa
+    // ser recalculado com o MESMO preço atual, eliminando o artefato de variação
+    // de preço do ETH entre o startup e o momento da leitura.
+    //
+    // Bug corrigido: comparar (E₀ + U₀/P₀) vs (E₁ + U₁/P₁) introduz ruído de
+    // preço. O correto é (E₀ + U₀/P₁) vs (E₁ + U₁/P₁) — mesmo P₁ nos dois lados.
+    val initialEthBalance:  AtomicReference<BigDecimal?> = AtomicReference(null)
+    val initialUsdcBalance: AtomicReference<BigDecimal?> = AtomicReference(null)
+
+    // Mantido apenas para exibição de referência no dashboard (snapshot no startup).
     val initialTotalEth: AtomicReference<BigDecimal?> = AtomicReference(null)
 
-    /** Define o patrimônio inicial em ETH. Idempotente: só grava se ainda não foi definido. */
-    fun setInitialTotalEth(value: BigDecimal) {
-        initialTotalEth.compareAndSet(null, value)
+    /**
+     * Grava os saldos brutos iniciais. Idempotente: só grava na primeira chamada.
+     * [totalEthRef] é o snapshot ETH-equivalente no preço de startup (só para exibição).
+     */
+    fun setInitialBalances(eth: BigDecimal, usdc: BigDecimal, totalEthRef: BigDecimal) {
+        if (initialEthBalance.compareAndSet(null, eth)) {
+            initialUsdcBalance.set(usdc)
+            initialTotalEth.set(totalEthRef)
+        }
     }
 
     // ── Writes ─────────────────────────────────────────────────────────────
@@ -42,9 +60,30 @@ class ArbitrageMetrics {
         _lastRequiredUsdc.set(required)
     }
 
+    /**
+     * Registra o resultado de um trade hedgeado (dual-leg DEX + CEX).
+     * Thread-safe: usa CAS loop para acumulação atômica do lucro total.
+     */
+    fun recordHedgeTrade(netProfitUsd: BigDecimal, success: Boolean) {
+        if (success) {
+            hedgeSuccesses.incrementAndGet()
+            var current: BigDecimal
+            var next: BigDecimal
+            do {
+                current = _totalNetProfitUsd.get()
+                next    = current.add(netProfitUsd)
+            } while (!_totalNetProfitUsd.compareAndSet(current, next))
+            _lastNetProfitUsd.set(netProfitUsd)
+        } else {
+            hedgeFailures.incrementAndGet()
+        }
+    }
+
     // ── Reads ──────────────────────────────────────────────────────────────
 
-    fun lastRequiredUsdc(): BigDecimal = _lastRequiredUsdc.get()
+    fun lastRequiredUsdc(): BigDecimal  = _lastRequiredUsdc.get()
+    fun totalNetProfitUsd(): BigDecimal = _totalNetProfitUsd.get()
+    fun lastNetProfitUsd(): BigDecimal  = _lastNetProfitUsd.get()
 
     fun avgLatencyMs(): Long {
         val count = totalTrades.get()

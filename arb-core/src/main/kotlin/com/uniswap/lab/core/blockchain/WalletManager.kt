@@ -149,22 +149,18 @@ class WalletManager(
     }
 
     /**
-     * Startup Fase 1 — verifica e envia aprovações para USDC + [watchlistTokens],
+     * Startup Fase 1 — verifica e envia aprovações para USDC,
      * aguardando confirmação on-chain (até 30 s por token).
      *
      * @return true se todas as aprovações foram confirmadas; false em caso de falha crítica.
      */
-    fun ensureStartupApprovals(watchlistTokens: List<Pair<String, String>>): Boolean {
+    fun ensureStartupApprovals(): Boolean {
         val maxUint256  = BigInteger(MAX_UINT256)
         val threshold   = maxUint256.divide(BigInteger.TWO)
         val txManager   = RawTransactionManager(web3j, credentials, BASE_CHAIN_ID)
         val approveData = buildApproveCalldata(maxUint256)
 
-        // USDC é sempre incluído como primeiro token (principal ativo de trading)
-        val tokens = buildList {
-            add("USDC" to USDC_ADDRESS)
-            addAll(watchlistTokens)
-        }
+        val tokens = listOf("USDC" to USDC_ADDRESS)
 
         var allApproved = true
 

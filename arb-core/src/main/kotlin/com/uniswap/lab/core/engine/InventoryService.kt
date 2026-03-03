@@ -39,7 +39,6 @@ data class InventorySnapshot(
  *  - Leitura de saldos ETH e USDC via RPC
  *  - Manutenção de [lastKnownEthPct] (peso ETH no portfólio)
  *  - Cálculo do Dynamic Floor ([calculateDynamicMinSpread])
- *  - Constantes de Inventory Bias ([BIAS_ETH_THRESHOLD], [BIAS_SELL_SPREAD])
  *  - Atualização periódica das métricas de portfólio (60 s)
  */
 data class RebalanceAction(
@@ -89,73 +88,55 @@ class InventoryService(
         private val USDC_DIVISOR        = BigDecimal("1000000")           // 10^6
         private val HUNDRED             = BigDecimal("100")
 
-        // ── Thresholds de Inventory Bias ────────────────────────────────────────
-        /** Spread mínimo padrão (portfólio equilibrado). */
-        val MIN_SPREAD_PCT     = BigDecimal("0.0015")  // 0.15%
-        /** ETH > 70% do portfólio → bias dinâmico ativo. */
-        val BIAS_ETH_THRESHOLD = BigDecimal("0.70")
-        /** Spread elevado para SELL quando ETH está pesado. */
-        val BIAS_SELL_SPREAD   = BigDecimal("0.0025")  // 0.25%
+        /** Spread mínimo padrão — fallback quando tradeSizeUsd ≤ 0. */
+        val MIN_SPREAD_PCT = BigDecimal("0.0015")  // 0.15%
 
         // ── Limiar de desequilíbrio ──────────────────────────────────────────────
         private val USDC_IMBALANCE_THRESHOLD = BigDecimal("0.90")  // avisa se USDC > 90%
     }
 
     // ─── Balance reads ────────────────────────────────────────────────────────
-    
-    @Volatile
-    private var lastRebalanceAttemptTime: Long = 0L
-    private val REBALANCE_COOLDOWN_MS = 10 * 60 * 1000L // 10 minutos em milissegundos
 
     /**
-     * Calcula o rebalanceamento necessário na inicialização caso a carteira esteja muito desbalanceada.
+     * Calcula o desequilíbrio do portfólio no startup — chamado uma única vez pelo
+     * [com.uniswap.lab.engine.eth.EthArbEngine.performStartupRebalance].
+     *
+     * Retorna [RebalanceAction.required]=true se o desvio de [targetEthPct] superar
+     * [rebalanceThresholdPct]. O bot não executa o rebalanceamento automaticamente
+     * (violaria o contrato delta-neutro) — apenas notifica o operador via log.
      */
     fun checkAndCalculateStartupRebalance(): RebalanceAction {
-        val now = System.currentTimeMillis()
-        if (now - lastRebalanceAttemptTime < REBALANCE_COOLDOWN_MS) {
-            val remainingMs = REBALANCE_COOLDOWN_MS - (now - lastRebalanceAttemptTime)
-            val remainingMins = remainingMs / 60000
-            log.warn("[REBALANCE] Ignorando tentativa de rebalanceamento. Cooldown ativo por mais {} minutos.", remainingMins)
-            return RebalanceAction("", "", BigDecimal.ZERO, false)
-        }
-        
-        val ethBal = getEthBalance()
+        val ethBal  = getEthBalance()
         val usdcBal = getUsdcBalance()
-        val price = priceFeed.getLatestPrice() ?: return RebalanceAction("", "", BigDecimal.ZERO, false)
+        val price   = priceFeed.getLatestPrice() ?: return RebalanceAction("", "", BigDecimal.ZERO, false)
         if (price <= BigDecimal.ZERO) return RebalanceAction("", "", BigDecimal.ZERO, false)
 
         val ethValueUsd = ethBal.multiply(price)
-        val totalUsd = usdcBal.add(ethValueUsd)
+        val totalUsd    = usdcBal.add(ethValueUsd)
         if (totalUsd <= BigDecimal.ZERO) return RebalanceAction("", "", BigDecimal.ZERO, false)
 
         val currentEthPct = ethValueUsd.divide(totalUsd, 4, RoundingMode.HALF_UP)
-        val diff = currentEthPct.subtract(targetEthPct)
+        val diff          = currentEthPct.subtract(targetEthPct)
 
         if (diff.abs() > rebalanceThresholdPct) {
-            lastRebalanceAttemptTime = now
-            val targetEthUsd = totalUsd.multiply(targetEthPct)
+            val targetEthUsd  = totalUsd.multiply(targetEthPct)
             val currentEthUsd = ethValueUsd
 
-            if (currentEthUsd < targetEthUsd) {
-                // Precisa comprar ETH (vender USDC)
+            return if (currentEthUsd < targetEthUsd) {
                 val usdcToSell = targetEthUsd.subtract(currentEthUsd)
-                val amountIn = usdcToSell.min(usdcBal)
-                return RebalanceAction(
-                    tokenIn = "USDC",
+                RebalanceAction(
+                    tokenIn  = "USDC",
                     tokenOut = "ETH",
-                    amountIn = amountIn.setScale(6, RoundingMode.HALF_UP),
-                    required = true
+                    amountIn = usdcToSell.min(usdcBal).setScale(6, RoundingMode.HALF_UP),
+                    required = true,
                 )
             } else {
-                // Precisa vender ETH (comprar USDC)
-                val ethUsdToSell = currentEthUsd.subtract(targetEthUsd)
-                val ethToSell = ethUsdToSell.divide(price, 18, RoundingMode.HALF_UP)
-                val amountIn = ethToSell.min(ethBal)
-                return RebalanceAction(
-                    tokenIn = "ETH",
+                val ethToSell = currentEthUsd.subtract(targetEthUsd).divide(price, 18, RoundingMode.HALF_UP)
+                RebalanceAction(
+                    tokenIn  = "ETH",
                     tokenOut = "USDC",
-                    amountIn = amountIn.setScale(18, RoundingMode.DOWN), // Usando DOWN para evitar dust errors
-                    required = true
+                    amountIn = ethToSell.min(ethBal).setScale(18, RoundingMode.DOWN),
+                    required = true,
                 )
             }
         }
@@ -212,11 +193,22 @@ class InventoryService(
             // Atualização atômica: ambos os saldos do mesmo ciclo RPC
             _cachedEth  = eth
             _cachedUsdc = usdc
+
+            // Atualiza lastKnownEthPct imediatamente após cada trade —
+            // elimina o lag de até 60 s do scheduler updatePortfolioMetrics(),
+            // permitindo que o bias orgânico reaja no ciclo seguinte (500 ms).
+            val ethValueNow   = eth.multiply(price).setScale(2, RoundingMode.HALF_UP)
+            val totalValueNow = usdc.add(ethValueNow)
+            if (totalValueNow > BigDecimal.ZERO) {
+                _lastKnownEthPct = ethValueNow.divide(totalValueNow, 4, RoundingMode.HALF_UP)
+            }
+
             log.debug(
-                "[REFRESH] Saldos atualizados — ETH={} USDC={} preço={}",
+                "[REFRESH] Saldos atualizados — ETH={} USDC={} preço={} ethPct={}%",
                 eth.setScale(6, RoundingMode.HALF_UP),
                 usdc.setScale(2, RoundingMode.HALF_UP),
                 price.setScale(2, RoundingMode.HALF_UP),
+                _lastKnownEthPct.multiply(HUNDRED).setScale(1, RoundingMode.HALF_UP),
             )
             InventorySnapshot(ethBalance = eth, usdcBalance = usdc, cexPrice = price)
         } catch (ex: Exception) {
@@ -276,10 +268,10 @@ class InventoryService(
         if (totalValue <= BigDecimal.ZERO) return
 
         // ── Fallback: captura patrimônio inicial se onApplicationReady falhou ──
-        if (metrics.initialTotalEth.get() == null) {
+        if (metrics.initialEthBalance.get() == null) {
             val totalEth = ethBalance.add(usdcBalance.divide(cexPrice, 8, RoundingMode.HALF_UP))
                 .setScale(8, RoundingMode.HALF_UP)
-            metrics.setInitialTotalEth(totalEth)
+            metrics.setInitialBalances(ethBalance, usdcBalance, totalEth)
             log.info("[DELTA] Patrimônio inicial capturado (fallback 60 s) — {} ETH", totalEth.toPlainString())
         }
 

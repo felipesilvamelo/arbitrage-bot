@@ -31,7 +31,11 @@ data class TradeContext(
     val sqrtPriceX96: String? = null,
     val sqrtLimit: String? = null,
     val poolFee: Int,
-    val poolTickSpacing: Int
+    val poolTickSpacing: Int,
+    val cexOrderId: String?      = null,
+    val cexFillPrice: String?    = null,
+    val cexFee: String?          = null,
+    val lockedSpreadPct: String? = null,
 )
 
 data class TradeError(

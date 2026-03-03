@@ -8,6 +8,21 @@ dependencies {
     implementation(project(":arb-core"))
     implementation(project(":arb-monitor"))
     implementation(project(":arb-engine-eth"))
-    implementation(project(":arb-engine-alt"))
     implementation("org.springframework.boot:spring-boot-starter")
+}
+
+// Carrega variáveis do .env automaticamente no bootRun.
+// O .env sempre tem precedência sobre vars exportadas no shell.
+tasks.named<org.springframework.boot.gradle.tasks.run.BootRun>("bootRun") {
+    val envFile = rootProject.file(".env")
+    if (envFile.exists()) {
+        envFile.readLines()
+            .filter { it.isNotBlank() && !it.startsWith("#") && it.contains("=") }
+            .forEach { line ->
+                val idx = line.indexOf("=")
+                val key = line.substring(0, idx).trim()
+                val value = line.substring(idx + 1).trim().removeSurrounding("\"")
+                environment(key, value)
+            }
+    }
 }

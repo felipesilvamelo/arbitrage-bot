@@ -16,8 +16,10 @@ import java.math.RoundingMode
  *
  * Responsabilidade única: observabilidade. Não dispara trades.
  *
- * Pode ser desabilitado via `arbitrage.monitor.heartbeat.enabled=false`.
- * O intervalo é configurável via `arbitrage.monitor.heartbeat.interval-ms` (padrão: 10 s).
+ * Configurações disponíveis em `application.yml`:
+ *   - `arbitrage.monitor.heartbeat.enabled`     → liga/desliga (default: true)
+ *   - `arbitrage.monitor.heartbeat.interval-ms` → intervalo em ms (default: 10000)
+ *   - `arbitrage.monitor.heartbeat.log-equity`  → exibe Equity no log (default: true)
  */
 @Service
 @ConditionalOnProperty(
@@ -30,7 +32,8 @@ class DiagnosticHeartbeat(
     private val priceFeed: CoinbasePriceFeed,
     private val execution: ExecutionService,
     private val walletManager: WalletManager,
-    @Value("\${arbitrage.tokens.usdc:0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913}")
+    private val props: HeartbeatProperties,
+    @Value("\${arbitrage.tokens.usdc}")
     private val usdcAddress: String,
 ) {
 
@@ -42,10 +45,10 @@ class DiagnosticHeartbeat(
     }
 
     /**
-     * Executa no intervalo configurado (padrão: 10 s) para registrar o spread CEX vs DEX
-     * e o Equity estimado da carteira em USD.
+     * Executa no intervalo configurado em `arbitrage.monitor.heartbeat.interval-ms` para
+     * registrar o spread CEX vs DEX e (opcionalmente) o Equity estimado da carteira.
      *
-     * Mantido fora do loop crítico de 500ms do [EthArbEngine] para não
+     * Mantido fora do loop crítico de 500ms do EthArbEngine para não
      * impactar a latência de decisão de arbitragem.
      */
     @Scheduled(fixedRateString = "\${arbitrage.monitor.heartbeat.interval-ms:10000}")
@@ -67,9 +70,9 @@ class DiagnosticHeartbeat(
             }
 
             val side = when {
-                dexPrice < cexPrice -> "🟢 BUY " // Comprar na DEX (barato)
-                dexPrice > cexPrice -> "🔴 SELL" // Vender na DEX (caro)
-                else                -> "⚪ HOLD"
+                dexPrice < cexPrice -> "BUY "
+                dexPrice > cexPrice -> "SELL"
+                else                -> "HOLD"
             }
 
             val spreadPct = cexPrice.subtract(dexPrice).abs()
@@ -80,11 +83,11 @@ class DiagnosticHeartbeat(
             val cexFmt = cexPrice.setScale(2, RoundingMode.HALF_UP)
             val dexFmt = dexPrice.setScale(2, RoundingMode.HALF_UP)
 
-            val equityFmt = fetchEquity(cexPrice)
+            val equityFmt = if (props.logEquity) fetchEquity(cexPrice) else null
 
             if (equityFmt != null) {
                 log.info(
-                    "[HEARTBEAT] 💓 {} | Spread: {}% | CEX: \${} | DEX: \${} | Equity: \${}",
+                    "[HEARTBEAT] {} | Spread: {}% | CEX: \${} | DEX: \${} | Equity: \${}",
                     side,
                     spreadPct.toPlainString(),
                     cexFmt.toPlainString(),
@@ -93,7 +96,7 @@ class DiagnosticHeartbeat(
                 )
             } else {
                 log.info(
-                    "[HEARTBEAT] 💓 {} | Spread: {}% | CEX: \${} | DEX: \${}",
+                    "[HEARTBEAT] {} | Spread: {}% | CEX: \${} | DEX: \${}",
                     side,
                     spreadPct.toPlainString(),
                     cexFmt.toPlainString(),
@@ -108,8 +111,8 @@ class DiagnosticHeartbeat(
     /**
      * Busca o Equity estimado da carteira em USD: `(ethBalance × cexPrice) + usdcBalance`.
      *
-     * Erros de RPC (timeout, node instável) são silenciados para não quebrar o loop — retorna
-     * `null` nesses casos e o heartbeat é emitido sem a linha de Equity.
+     * Ativado via `arbitrage.monitor.heartbeat.log-equity=true`.
+     * Erros de RPC são silenciados — retorna `null` nesses casos.
      */
     private fun fetchEquity(cexPrice: BigDecimal): BigDecimal? = try {
         val walletAddr = walletManager.walletAddress

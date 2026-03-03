@@ -14,42 +14,65 @@ import org.springframework.stereotype.Service
 import com.uniswap.lab.core.monitor.PriceFeed
 import java.math.BigDecimal
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Opens a WebSocket connection to the Coinbase exchange feed and
- * subscribes to the ETH-USD ticker channel.
+ * Feed de preço CEX via WebSocket público da Coinbase.
  *
- * Latest mid-price is stored in an AtomicReference so the EthArbEngine
- * can read it from any thread without blocking.
+ * - Preço ETH-USD (exchange WebSocket) armazenado em [AtomicReference] — zero RPC no hot-path
+ * - Reconexão automática em caso de falha, com backoff exponencial (5 s → 60 s)
+ * - Guard de preço stale: [getLatestPrice] retorna null se o último tick foi
+ *   recebido há mais de [STALE_TIMEOUT_MS] ms, forçando o loop a aguardar feed saudável
  */
 @Service
 class CoinbasePriceFeed : PriceFeed {
 
     private val log = LoggerFactory.getLogger(CoinbasePriceFeed::class.java)
-
     private val mapper = ObjectMapper().registerKotlinModule()
 
-    /** Preços mais recentes indexados por product_id (ex: "ETH-USD", "UNI-USD"). */
+    /** Preços mais recentes indexados por product_id (ex: "ETH-USD"). */
     private val prices = ConcurrentHashMap<String, BigDecimal>()
 
     // Mantido para retrocompatibilidade com o EthArbEngine.evaluate()
     private val latestPrice: AtomicReference<BigDecimal?> = AtomicReference(null)
 
+    /** Epoch ms do último tick recebido — usado pelo stale guard. */
+    private val lastPriceUpdateMs = AtomicLong(0L)
+
+    /** Conta tentativas consecutivas de reconexão para backoff exponencial. */
+    @Volatile private var reconnectAttempt = 0
+
+    /** Sinaliza shutdown limpo para suprimir reconexões desnecessárias. */
+    @Volatile private var shuttingDown = false
+
+    private val reconnectScheduler: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "ws-reconnect").also { it.isDaemon = true }
+    }
+
     companion object {
-        private val SUBSCRIBED_PRODUCTS = listOf("ETH-USD", "UNI-USD", "LINK-USD", "ENA-USD")
+        private val SUBSCRIBED_PRODUCTS = listOf("ETH-USD", "CBETH-USD", "UNI-USD", "LINK-USD", "ENA-USD")
+
+        /** Preço mais antigo que este limiar é descartado — força skip do ciclo de avaliação. */
+        private const val STALE_TIMEOUT_MS = 30_000L   // 30 s
+
+        /** Delay máximo entre tentativas de reconexão. */
+        private const val MAX_RECONNECT_DELAY_MS = 60_000L  // 60 s
     }
 
     private val client = OkHttpClient.Builder()
-        .readTimeout(0, TimeUnit.MILLISECONDS)   // keep-alive for WebSocket
+        .readTimeout(0, TimeUnit.MILLISECONDS)  // keep-alive para WebSocket
         .pingInterval(20, TimeUnit.SECONDS)
         .build()
 
-    private var socket: WebSocket? = null
+    @Volatile private var socket: WebSocket? = null
 
     @PostConstruct
     fun connect() {
+        if (shuttingDown) return
         val request = Request.Builder()
             .url("wss://ws-feed.exchange.coinbase.com")
             .build()
@@ -57,16 +80,15 @@ class CoinbasePriceFeed : PriceFeed {
         socket = client.newWebSocket(request, object : WebSocketListener() {
 
             override fun onOpen(ws: WebSocket, response: Response) {
-                val subscribeMsg = mapper.writeValueAsString(
-                    mapOf(
-                        "type" to "subscribe",
-                        "channels" to listOf(
-                            mapOf("name" to "ticker", "product_ids" to SUBSCRIBED_PRODUCTS)
-                        )
+                reconnectAttempt = 0  // reset backoff em conexão bem-sucedida
+                val subscribeMsg = mapper.writeValueAsString(mapOf(
+                    "type" to "subscribe",
+                    "channels" to listOf(
+                        mapOf("name" to "ticker", "product_ids" to SUBSCRIBED_PRODUCTS)
                     )
-                )
+                ))
                 ws.send(subscribeMsg)
-                log.info("Coinbase WebSocket connected — subscribed to {}", SUBSCRIBED_PRODUCTS)
+                log.info("[PRICE FEED] WebSocket conectado — inscrito em {}", SUBSCRIBED_PRODUCTS)
             }
 
             override fun onMessage(ws: WebSocket, text: String) {
@@ -77,37 +99,70 @@ class CoinbasePriceFeed : PriceFeed {
                     node["price"]?.asText()?.let { raw ->
                         val price = BigDecimal(raw)
                         prices[productId] = price
-                        // retrocompatibilidade: replica ETH-USD na referência legada
-                        if (productId == "ETH-USD") latestPrice.set(price)
+                        if (productId == "ETH-USD") {
+                            latestPrice.set(price)
+                            lastPriceUpdateMs.set(System.currentTimeMillis())
+                        }
                     }
                 } catch (ex: Exception) {
-                    log.debug("Skipping unparseable frame: {}", ex.message)
+                    log.debug("[PRICE FEED] Frame ignorado: {}", ex.message)
                 }
             }
 
             override fun onClosing(ws: WebSocket, code: Int, reason: String) {
-                log.warn("Coinbase WebSocket closing [{} {}]", code, reason)
+                log.warn("[PRICE FEED] WebSocket fechando [{} {}]", code, reason)
                 ws.close(1000, null)
+                // Reconecta apenas em fechamentos não-intencionais
+                if (!shuttingDown && code != 1000) scheduleReconnect()
             }
 
             override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
-                log.error("Coinbase WebSocket failure: {}", t.message)
+                log.error("[PRICE FEED] Falha no WebSocket: {} — reconectando.", t.message)
+                if (!shuttingDown) scheduleReconnect()
             }
         })
     }
 
     @PreDestroy
     fun disconnect() {
+        shuttingDown = true
+        reconnectScheduler.shutdown()
         socket?.close(1000, "Application shutdown")
         client.dispatcher.executorService.shutdown()
     }
 
-    /** Returns the most recent ETH-USD price, or null if feed not yet initialised. */
-    override fun getLatestPrice(): BigDecimal? = latestPrice.get()
+    /**
+     * Retorna o preço ETH-USD mais recente do WebSocket exchange, ou null se:
+     *  - O feed ainda não recebeu nenhum tick, OU
+     *  - O último tick foi recebido há mais de [STALE_TIMEOUT_MS] ms
+     *
+     * Retornar null força [EthArbEngine.evaluate] a pular o ciclo em vez de
+     * operar com um preço desatualizado de minutos ou horas atrás.
+     */
+    override fun getLatestPrice(): BigDecimal? {
+        val price = latestPrice.get() ?: return null
+        val ageMs = System.currentTimeMillis() - lastPriceUpdateMs.get()
+        if (ageMs > STALE_TIMEOUT_MS) {
+            log.warn("[PRICE FEED] Preço CEX desatualizado há {} ms — ciclo pausado até reconexão.", ageMs)
+            return null
+        }
+        return price
+    }
 
     /**
-     * Returns the most recent price for [productId] (ex: "UNI-USD", "LINK-USD"),
-     * or null if the feed has not yet received a tick for that product.
+     * Retorna o preço mais recente para [productId] (ex: "UNI-USD", "LINK-USD"),
+     * ou null se o feed ainda não recebeu um tick para esse produto.
      */
     fun getLatestPriceFor(productId: String): BigDecimal? = prices[productId]
+
+    // ─── Reconexão com backoff exponencial ───────────────────────────────────
+
+    private fun scheduleReconnect() {
+        if (shuttingDown) return
+        // Backoff: 5 s, 10 s, 20 s, 40 s, máx 60 s
+        val delayMs = minOf(5_000L shl reconnectAttempt, MAX_RECONNECT_DELAY_MS)
+        reconnectAttempt++
+        log.info("[PRICE FEED] Reconexão #{} agendada em {} ms.", reconnectAttempt, delayMs)
+        reconnectScheduler.schedule({ connect() }, delayMs, TimeUnit.MILLISECONDS)
+    }
 }

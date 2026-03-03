@@ -1,5 +1,6 @@
 package com.uniswap.lab.core.engine
 
+import com.uniswap.lab.domain.models.TradeDirection
 import com.uniswap.lab.domain.models.TradeEvent
 import com.uniswap.lab.domain.models.TradeMetrics
 import com.uniswap.lab.domain.models.TradeContext
@@ -168,7 +169,7 @@ class ExecutionService(
     /**
      * Chama BaseArbitrageRouter.executeArbi(PoolKey, SwapParams) na Base mainnet.
      *
-     * @param side             "BUY" ou "SELL"
+     * @param direction        Direção do trade no DEX ([TradeDirection.DEX_BUY] ou [TradeDirection.DEX_SELL])
      * @param amount           Volume em ETH
      * @param dexPrice         Preço DEX atual (USDC/ETH)
      * @param preTradeSnapshot Snapshot do inventário capturado pelo [EthArbEngine]
@@ -176,13 +177,14 @@ class ExecutionService(
      *                         que existiam na versão anterior. Null = calcula on-the-fly (fallback).
      */
     fun executeTrade(
-        side:             String,
-        amount:           BigDecimal,
-        dexPrice:         BigDecimal,
-        preTradeSnapshot: InventorySnapshot? = null,
+        direction:           TradeDirection,
+        amount:              BigDecimal,
+        dexPrice:            BigDecimal,
+        preTradeSnapshot:    InventorySnapshot? = null,
         slippageOverrideBps: Int? = null,
-        expectedMetrics:  TradeMetrics? = null,
+        expectedMetrics:     TradeMetrics? = null,
     ): Boolean {
+        val side             = direction.label
         val strategySettings = profileConfig.current()
 
         // ── Patrimônio PRÉ-TRADE (usa snapshot injetado — zero RPCs extras) ────
@@ -204,7 +206,7 @@ class ExecutionService(
 
         val amountWei              = amount.multiply(WEI_PER_ETH).toBigInteger()
         val (currency0, currency1) = sortedTokens()
-        val zeroForOne             = side == "SELL"
+        val zeroForOne             = direction.zeroForOne
 
         // IPoolManager.SwapParams.amountSpecified:
         //   negativo → exactIn  (provê exatamente |amountSpec| do token de entrada)
@@ -375,7 +377,29 @@ class ExecutionService(
                 // fundos DIRECTAMENTE para a EOA (payer = msg.sender do executeArbi).
                 // O Router é stateless em condições normais — qualquer saldo residual
                 // indica um settle/take mismatch e deve ser resgatado via requestEmergencyWithdraw().
-                val refreshed = inventory.refreshBalances()
+                // ── Stale-balance guard: Base L2 pode confirmar em < 1 bloco (~620 ms) ─
+                // Quando isso ocorre, o nó RPC ainda retorna o estado pré-tx. Detectamos
+                // comparando o saldo com o snapshot pré-trade: se não mudou na direção
+                // esperada, reintentamos com backoff exponencial (800 ms → 1600 ms).
+                // Nodes lentos podem precisar de até 2-3 s após confirmação do recibo.
+                fun isStale(): Boolean = when (direction) {
+                    TradeDirection.DEX_BUY  -> inventory.cachedUsdcBalance.compareTo(usdcBefore) >= 0  // USDC deveria diminuir
+                    TradeDirection.DEX_SELL -> inventory.cachedEthBalance.compareTo(ethBefore)   >= 0  // ETH deveria diminuir
+                }
+                var refreshed = inventory.refreshBalances()
+                if (isStale()) {
+                    log.debug("[REFRESH] Saldo stale detectado pós-confirmação ({}) — retry 1/2 em 800 ms.", side)
+                    Thread.sleep(800)
+                    refreshed = inventory.refreshBalances()
+                }
+                if (isStale()) {
+                    log.warn("[REFRESH] Saldo ainda stale após 800 ms ({}) — retry 2/2 em 1600 ms.", side)
+                    Thread.sleep(1600)
+                    refreshed = inventory.refreshBalances()
+                }
+                if (isStale()) {
+                    log.warn("[REFRESH] Saldo persiste stale após 2.4 s total ({}) — prosseguindo com dados desatualizados.", side)
+                }
                 val ethBal    = inventory.cachedEthBalance.setScale(6, RoundingMode.HALF_UP)
                 val usdcBal   = inventory.cachedUsdcBalance.setScale(2, RoundingMode.HALF_UP)
                 val priceNow  = refreshed?.cexPrice ?: priceFeed.getLatestPrice()
@@ -426,8 +450,8 @@ class ExecutionService(
                         usdcBalanceBefore = usdcBefore.setScale(2, RoundingMode.HALF_UP).toPlainString(),
                         ethBalanceAfter   = ethBal.toPlainString(),
                         usdcBalanceAfter  = usdcBal.toPlainString(),
-                        usdcAllowance     = "0",
-                        dexPrice          = priceNow?.toPlainString() ?: dexPrice.toPlainString(),
+                        usdcAllowance     = "N/A",
+                        dexPrice          = dexPrice.toPlainString(),
                         poolFee           = EXEC_FEE,
                         poolTickSpacing   = EXEC_TICK_SPACING
                     )
@@ -476,22 +500,22 @@ class ExecutionService(
      * evitar chamadas RPC redundantes no hot-path.
      *
      * Travas preservadas:
-     *  - SELL: [MIN_GAS_RESERVE] = 0.01 ETH — saldo pós-trade nunca cai abaixo disso.
-     *  - BUY : verifica allowance USDC e reserva ETH para gás.
+     *  - DEX_SELL: [MIN_GAS_RESERVE] = 0.01 ETH — saldo pós-trade nunca cai abaixo disso.
+     *  - DEX_BUY : verifica allowance USDC e reserva ETH para gás.
      */
     fun checkTradeBalance(
-        side:          String,
+        direction:     TradeDirection,
         amount:        BigDecimal,
         dexPrice:      BigDecimal,
         ethBalance:    BigDecimal,
-        preloadedUsdc: BigDecimal? = null,  // BUY: evita RPC extra; SELL: ignorado
+        preloadedUsdc: BigDecimal? = null,  // DEX_BUY: evita RPC extra; DEX_SELL: ignorado
     ): Boolean {
         return try {
             val gasCostEth = BigDecimal(GAS_LIMIT.multiply(GAS_PRICE))
                 .divide(WEI_PER_ETH, 18, RoundingMode.HALF_UP)
             val ethReserve = gasCostEth.add(MIN_ETH_BUFFER)
 
-            if (side == "SELL") {
+            if (direction == TradeDirection.DEX_SELL) {
                 // ── Input: ETH nativo — verifica trade + gás + reserva ──────────
                 val totalRequired = amount.add(ethReserve)
                 if (ethBalance < totalRequired) {
@@ -522,7 +546,7 @@ class ExecutionService(
                     return false
                 }
             } else {
-                // ── Input: USDC (ERC-20, 6 decimais) ────────────────────────────
+                // ── Input: USDC (ERC-20, 6 decimais) — DEX_BUY ──────────────────
                 val requiredUsdc    = amount.multiply(dexPrice).multiply(USDC_COST_BUFFER)
                     .setScale(2, RoundingMode.UP)
                 val requiredUsdcRaw = requiredUsdc.multiply(USDC_DECIMALS).toBigInteger()
@@ -531,7 +555,7 @@ class ExecutionService(
                 if (usdcBalance < requiredUsdc) {
                     metrics.recordUsdcSkip(requiredUsdc)
                     log.warn(
-                        "SKIP  saldo USDC insuficiente para BUY: precisa de {} USDC, saldo atual: {} USDC",
+                        "SKIP  saldo USDC insuficiente para DEX_BUY: precisa de {} USDC, saldo atual: {} USDC",
                         requiredUsdc.toPlainString(),
                         usdcBalance.setScale(2, RoundingMode.HALF_UP)
                     )
@@ -586,19 +610,19 @@ class ExecutionService(
      * Rotina de inicialização executada no startup, antes do loop de arbitragem.
      *
      * Fase 1 (delegada a [WalletManager.ensureStartupApprovals]):
-     *   Verifica e garante allowance MAX_UINT256 para USDC + [watchlistTokens].
+     *   Verifica e garante allowance MAX_UINT256 para USDC.
      *
      * Fase 2 (delegada a [WalletManager.rescueRouterFunds]):
      *   Verifica e resgata fundos (USDC + ETH) retidos no Router V2.
      *
      * @return true se todas as aprovações foram confirmadas; false bloqueia o loop de arbitragem.
      */
-    fun initializeStartupRoutine(watchlistTokens: List<Pair<String, String>>): Boolean {
+    fun initializeStartupRoutine(): Boolean {
         log.info("[STARTUP] ════════════════════════════════════════════════════")
         log.info("[STARTUP] Iniciando rotina de segurança pré-operação...")
         log.info("[STARTUP] ════════════════════════════════════════════════════")
 
-        val allApproved = wallet.ensureStartupApprovals(watchlistTokens)
+        val allApproved = wallet.ensureStartupApprovals()
         wallet.rescueRouterFunds()
 
         if (allApproved)

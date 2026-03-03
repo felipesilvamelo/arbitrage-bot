@@ -1,7 +1,10 @@
 package com.uniswap.lab.core.config
 
+import com.fasterxml.jackson.databind.ObjectMapper
+import com.uniswap.lab.core.exchange.CoinbaseTradeClient
 import okhttp3.OkHttpClient
 import org.slf4j.LoggerFactory
+import org.springframework.beans.factory.annotation.Value
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.web3j.crypto.Credentials
@@ -12,21 +15,43 @@ import java.util.concurrent.TimeUnit
 @Configuration
 class BlockchainConfig {
 
-    @org.springframework.beans.factory.annotation.Value("\${blockchain.rpc-url:}")
+    @Value("\${blockchain.rpc-url:}")
     private lateinit var rpcUrl: String
 
-    @org.springframework.beans.factory.annotation.Value("\${blockchain.private-key}")
+    @Value("\${blockchain.private-key}")
     private lateinit var privateKey: String
 
-    @org.springframework.beans.factory.annotation.Value("\${blockchain.router-address}")
+    @Value("\${blockchain.router-address}")
     private lateinit var routerV2Address: String
 
+    @Value("\${coinbase.key-id:}")
+    private lateinit var cbKeyId: String
+
+    @Value("\${coinbase.private-key:}")
+    private lateinit var cbPrivateKey: String
 
     private val log = LoggerFactory.getLogger(BlockchainConfig::class.java)
 
     @Bean
     fun routerV2Address(): String = routerV2Address
-    
+
+    @Bean
+    fun coinbaseTradeClient(objectMapper: ObjectMapper): CoinbaseTradeClient {
+        // O bot opera exclusivamente em modo hedge (CEX/DEX dual-leg).
+        // Credenciais da Coinbase são obrigatórias — sem elas não há perna CEX.
+        require(cbKeyId.isNotBlank()) {
+            "coinbase.key-id não configurado. " +
+            "Defina COINBASE_KEY_ID no .env (campo 'name' do JSON CDP da Coinbase)."
+        }
+        require(cbPrivateKey.isNotBlank()) {
+            "coinbase.private-key não configurado. " +
+            "Defina COINBASE_PRIVATE_KEY no .env (campo 'privateKey' PEM do JSON CDP da Coinbase, \\n escapado)."
+        }
+        log.info("[CEX] Inicializando CoinbaseTradeClient (keyId={}...)", cbKeyId.take(8))
+        return CoinbaseTradeClient(cbKeyId, cbPrivateKey, objectMapper)
+    }
+
+
 
     @Bean
     fun web3j(): Web3j {
