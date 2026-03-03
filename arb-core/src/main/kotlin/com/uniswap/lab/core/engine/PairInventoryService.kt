@@ -41,9 +41,22 @@ class PairInventoryService(
     companion object {
         /** Spread mínimo absoluto — fallback quando tradeSizeUsd ≤ 0. */
         val MIN_SPREAD_PCT: BigDecimal = BigDecimal("0.0015")  // 0.15%
+        private val WEI_PER_ETH = BigDecimal("1e18")
     }
 
     // ─── Balance reads ────────────────────────────────────────────────────────
+
+    /**
+     * Lê saldo atual de ETH nativo via RPC (necessário para verificação de gás).
+     * Válido para qualquer par — gás é sempre ETH na Base.
+     */
+    fun getEthBalance(): BigDecimal {
+        val raw = wallet.getEthBalanceRaw(wallet.walletAddress)
+        return BigDecimal(raw).divide(WEI_PER_ETH, 18, RoundingMode.HALF_UP)
+    }
+
+    /** Saldo atual de USDC do pool compartilhado (leitura sem RPC). */
+    fun currentUsdcBalance(): BigDecimal = sharedUsdc.currentBalance()
 
     /**
      * Lê saldo atual do base token via RPC.

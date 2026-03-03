@@ -1,0 +1,382 @@
+package com.uniswap.lab.engine.eth
+
+import com.fasterxml.jackson.databind.ObjectMapper
+import com.uniswap.lab.core.engine.ExecutionService
+import com.uniswap.lab.core.engine.HedgedExecutionService
+import com.uniswap.lab.core.engine.PairInventoryService
+import com.uniswap.lab.core.exchange.CexInventoryService
+import com.uniswap.lab.core.metrics.ArbitrageMetrics
+import com.uniswap.lab.core.service.TelegramService
+import com.uniswap.lab.domain.models.PairConfig
+import com.uniswap.lab.domain.models.TradeContext
+import com.uniswap.lab.domain.models.TradeDirection
+import com.uniswap.lab.domain.models.TradeError
+import com.uniswap.lab.domain.models.TradeEvent
+import com.uniswap.lab.domain.models.TradeMetrics
+import com.uniswap.lab.monitor.CoinbasePriceFeed
+import org.slf4j.LoggerFactory
+import java.math.BigDecimal
+import java.math.BigInteger
+import java.math.RoundingMode
+
+/**
+ * Engine de arbitragem hedge delta-neutro para qualquer par ERC-20/USDC.
+ *
+ * Complementa o [EthArbEngine] (par ETH/USDC) adicionando suporte a pares como
+ * LINK/USDC e cbETH/USDC. Usa [PairConfig] para parametrizar todos os aspectos
+ * específicos do par — tokens, pool V4, produto CEX e limites operacionais.
+ *
+ * NÃO é um @Service Spring — instanciado programaticamente pelo
+ * [com.uniswap.lab.app.config.PairEngineConfig] a partir do YAML.
+ * O ciclo de scheduling é gerenciado pelo mesmo PairEngineConfig.
+ *
+ * Fluxo de avaliação (espelho do [EthArbEngine.evaluate]):
+ *   1. Lê preços CEX (WebSocket) e DEX (RPC)
+ *   2. Calcula spread e direção do hedge
+ *   3. Filtros: saldo mínimo, dynamicFloor, lucro mínimo
+ *   4. Verifica saldo CEX
+ *   5. Reserva USDC atomicamente (apenas DEX_BUY — anti race-condition)
+ *   6. Guard de spread fresco (pré-assinatura)
+ *   7. Executa hedge dual-leg via [HedgedExecutionService.executePairHedgedTrade]
+ *
+ * Delegações:
+ *  - Preço DEX         → [ExecutionService.fetchDexPrice]
+ *  - Hedge dual-leg    → [HedgedExecutionService.executePairHedgedTrade]
+ *  - Saldos + floor    → [PairInventoryService]
+ *  - Kill-switch/state → estado interno isolado por instância (por par)
+ */
+class ArbEngine(
+    val pair:                    PairConfig,
+    private val execution:       ExecutionService,
+    private val hedged:          HedgedExecutionService,
+    private val pairInventory:   PairInventoryService,
+    private val cexInventory:    CexInventoryService,
+    private val priceFeed:       CoinbasePriceFeed,
+    private val metrics:         ArbitrageMetrics,
+    private val telegram:        TelegramService,
+    private val objectMapper:    ObjectMapper,
+    private val maxReverts:      Int  = 5,
+    private val cooldownMin:     Long = 5L,
+) {
+    private val log = LoggerFactory.getLogger("ArbEngine[${pair.id}]")
+
+    /** Estado isolado por par — cada engine tem seu próprio kill-switch e cooldown. */
+    @Volatile private var lastTradeTime      = 0L
+    @Volatile private var lastSkipLogTime    = 0L
+    @Volatile private var lastStatusLogTime  = 0L
+    @Volatile private var consecutiveReverts = 0
+    @Volatile private var cooldownUntil      = 0L
+
+    companion object {
+        private val GAS_PRICE   = BigInteger.valueOf(100_000_000L)   // 0.1 gwei
+        private val GAS_LIMIT   = BigInteger.valueOf(200_000L)        // estimativa conservadora p/ custo
+        private val WEI_PER_ETH = BigDecimal("1e18")
+        private val HUNDRED     = BigDecimal("100")
+
+        /** Estimativa de impacto de preço para filtro de P&L (5 bps). */
+        private val PRICE_IMPACT_EST_PCT = BigDecimal("0.0005")
+
+        private const val COOLDOWN_MS            = 10_000L
+        private const val SKIP_LOG_INTERVAL_MS   = 5_000L
+        private const val STATUS_LOG_INTERVAL_MS = 600_000L
+    }
+
+    /**
+     * Avalia e potencialmente executa um trade hedge para [pair].
+     *
+     * Chamado pelo scheduler do [com.uniswap.lab.app.config.PairEngineConfig]
+     * no intervalo configurado por [PairConfig.tickIntervalMs].
+     */
+    fun evaluate() {
+        val now = System.currentTimeMillis()
+        if (now < cooldownUntil) return
+        if (now - lastTradeTime < COOLDOWN_MS) return
+
+        // ── 1. Preços CEX (WebSocket) e DEX (RPC) ────────────────────────────
+        val cexPrice = priceFeed.getLatestPriceFor(pair.cexPriceFeedProductId) ?: return
+        val start    = System.currentTimeMillis()
+        val dexPrice = execution.withRetry("fetchDexPrice[${pair.id}]") {
+            execution.fetchDexPrice(pair)
+        } ?: return
+
+        val spread    = cexPrice.subtract(dexPrice).abs().divide(cexPrice, 8, RoundingMode.HALF_UP)
+        val direction = TradeDirection.from(cexPrice, dexPrice)
+        val side      = direction.label
+        val settings  = pairInventory.getCurrentSettings()
+
+        // ── 2. Saldo ETH (para gás) e saldo do par ───────────────────────────
+        val ethBalance = try { pairInventory.getEthBalance() }
+            catch (e: Exception) { log.warn("[{}] Falha ao ler saldo ETH: {}", pair.id, e.message); return }
+
+        val baseBalance: BigDecimal
+        val usdcBalance: BigDecimal
+
+        when (direction) {
+            TradeDirection.DEX_SELL -> {
+                // Vende base token: verifica saldo do base token
+                baseBalance = try { pairInventory.getBaseBalance() }
+                    catch (e: Exception) { return }
+                usdcBalance = BigDecimal.ZERO  // não necessário para pré-filtro DEX_SELL
+
+                val usable = baseBalance.subtract(pair.gasReserveEth).max(BigDecimal.ZERO)
+                if (usable <= BigDecimal.ZERO) {
+                    logStatusIfDue("${pair.baseToken.symbol}")
+                    return
+                }
+            }
+            TradeDirection.DEX_BUY -> {
+                // Compra base token com USDC: verifica saldo USDC
+                usdcBalance = pairInventory.currentUsdcBalance()
+                if (usdcBalance < pair.minQuoteToBuy) {
+                    logStatusIfDue("USDC (min: ${pair.minQuoteToBuy.toPlainString()})")
+                    return
+                }
+                baseBalance = BigDecimal.ZERO  // não necessário para pré-filtro DEX_BUY
+            }
+        }
+
+        // ── 3. Tamanho do trade e custos ──────────────────────────────────────
+        val tradeSizeBase: BigDecimal = when (direction) {
+            TradeDirection.DEX_SELL -> {
+                val usable = baseBalance.subtract(pair.gasReserveEth).max(BigDecimal.ZERO)
+                usable.multiply(settings.tradeSizeFactor)
+                    .setScale(pair.baseToken.decimals, RoundingMode.DOWN)
+            }
+            TradeDirection.DEX_BUY -> {
+                val usableUsdc = usdcBalance.multiply(settings.tradeSizeFactor)
+                if (dexPrice > BigDecimal.ZERO)
+                    usableUsdc.divide(dexPrice, pair.baseToken.decimals, RoundingMode.DOWN)
+                else return
+            }
+        }
+        if (tradeSizeBase <= BigDecimal.ZERO) return
+
+        val tradeSizeUsd = tradeSizeBase.multiply(cexPrice).setScale(4, RoundingMode.HALF_UP)
+        val gasCostUsd   = BigDecimal(GAS_LIMIT.multiply(GAS_PRICE))
+            .divide(WEI_PER_ETH, 18, RoundingMode.HALF_UP)
+            .multiply(cexPrice).setScale(4, RoundingMode.HALF_UP)
+
+        // Fee da pool: pair.poolFee em bps (ex: 3000 = 30 bps = 0.3%)
+        val poolFeePct = BigDecimal(pair.poolFee).divide(BigDecimal("1000000"), 8, RoundingMode.HALF_UP)
+        val poolFeeUsd = poolFeePct.multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
+
+        // ── 4. Filtro de spread (dynamic floor) ──────────────────────────────
+        val dynamicFloor = pairInventory.calculateDynamicMinSpread(tradeSizeUsd, gasCostUsd, poolFeeUsd)
+        if (spread <= dynamicFloor) return
+
+        // ── 5. Filtro de lucro esperado ───────────────────────────────────────
+        val profitUsd      = spread.multiply(cexPrice).multiply(tradeSizeBase).setScale(4, RoundingMode.HALF_UP)
+        val priceImpactUsd = PRICE_IMPACT_EST_PCT.multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
+        val netProfitUsd   = profitUsd
+            .subtract(poolFeeUsd).subtract(gasCostUsd).subtract(priceImpactUsd)
+            .setScale(4, RoundingMode.HALF_UP)
+
+        if (netProfitUsd < settings.minNetProfitUsd) {
+            logSkipMargin(side, spread, profitUsd, poolFeeUsd.add(gasCostUsd),
+                netProfitUsd, priceImpactUsd, tradeSizeBase, cexPrice)
+            return
+        }
+
+        val latencyMs       = System.currentTimeMillis() - start
+        val expectedMetrics = TradeMetrics(
+            grossProfitUsd = profitUsd.toPlainString(),
+            gasCostUsd     = gasCostUsd.toPlainString(),
+            netProfitUsd   = netProfitUsd.toPlainString(),
+            latencyMs      = latencyMs,
+        )
+
+        // ── 6. Verificação de saldo CEX ───────────────────────────────────────
+        if (!checkCexBalance(direction, tradeSizeBase, cexPrice)) {
+            log.warn("[{}] CEX sem saldo suficiente — trade pulado.", pair.id)
+            return
+        }
+
+        // ── 7. Verificação de saldo DEX ───────────────────────────────────────
+        if (!execution.checkPairTradeBalance(
+                pair          = pair,
+                direction     = direction,
+                amount        = tradeSizeBase,
+                dexPrice      = dexPrice,
+                ethBalance    = ethBalance,
+                preloadedBase = if (direction == TradeDirection.DEX_SELL) baseBalance else null,
+                preloadedQuote = if (direction == TradeDirection.DEX_BUY) usdcBalance else null,
+            )
+        ) return
+
+        // ── 8. Reserva atômica de USDC (apenas DEX_BUY) ──────────────────────
+        // Protege contra race-condition quando dois engines competem pelo mesmo USDC.
+        val usdcToReserve = tradeSizeBase.multiply(cexPrice)
+            .multiply(BigDecimal("1.01")).setScale(2, RoundingMode.UP)
+        val usdcReserved = if (direction == TradeDirection.DEX_BUY) {
+            if (!pairInventory.reserveUsdc(usdcToReserve)) {
+                log.warn("[{}] USDC insuficiente no pool compartilhado — trade pulado.", pair.id)
+                return
+            }
+            true
+        } else false
+
+        try {
+            // ── 9. Guard de spread fresco (pré-assinatura) ────────────────────
+            val freshDexPrice = execution.withRetry("fetchDexPrice.guard[${pair.id}]") {
+                execution.fetchDexPrice(pair)
+            }
+            if (freshDexPrice == null) {
+                log.warn("[{}] Guard: DEX price indisponível.", pair.id)
+                return
+            }
+            val freshSpread    = cexPrice.subtract(freshDexPrice).abs()
+                .divide(cexPrice, 8, RoundingMode.HALF_UP)
+            val freshDirection = TradeDirection.from(cexPrice, freshDexPrice)
+            if (freshDirection != direction || freshSpread <= dynamicFloor) {
+                log.warn("[{}] Guard: spread expirou {}% → {}% (min={}%)", pair.id,
+                    spread.multiply(HUNDRED).setScale(4, RoundingMode.HALF_UP),
+                    freshSpread.multiply(HUNDRED).setScale(4, RoundingMode.HALF_UP),
+                    dynamicFloor.multiply(HUNDRED).setScale(4, RoundingMode.HALF_UP))
+                return
+            }
+
+            // ── 10. Despacho ──────────────────────────────────────────────────
+            metrics.recordTrade(latencyMs)
+            lastTradeTime = System.currentTimeMillis()
+
+            log.info(objectMapper.writeValueAsString(TradeEvent(
+                event   = "TRADE_DISPATCHING",
+                stage   = "STRATEGY[HEDGE]",
+                pair    = pair.id,
+                side    = side,
+                sizeEth = tradeSizeBase.setScale(6, RoundingMode.HALF_UP).toPlainString(),
+                metrics = expectedMetrics,
+                context = TradeContext(
+                    wallet            = "Bot",
+                    ethBalanceBefore  = baseBalance.toPlainString(),
+                    usdcBalanceBefore = usdcBalance.toPlainString(),
+                    usdcAllowance     = "N/A",
+                    dexPrice          = freshDexPrice.toPlainString(),
+                    poolFee           = pair.poolFee,
+                    poolTickSpacing   = pair.poolTickSpacing,
+                ),
+            )))
+
+            val hedgeResult = try {
+                hedged.executePairHedgedTrade(
+                    pair            = pair,
+                    direction       = direction,
+                    amount          = tradeSizeBase,
+                    dexPrice        = freshDexPrice,
+                    cexPrice        = cexPrice,
+                    expectedMetrics = expectedMetrics,
+                )
+            } catch (e: Exception) {
+                log.error(objectMapper.writeValueAsString(TradeEvent(
+                    event = "TRADE_REVERT", stage = "HEDGE_DISPATCH",
+                    pair = pair.id, side = side,
+                    sizeEth = tradeSizeBase.toPlainString(),
+                    error = TradeError(reason = e.message ?: "Unknown Error"),
+                )))
+                consecutiveReverts++
+                checkKillSwitch()
+                return
+            }
+
+            // ── 11. Resultado ─────────────────────────────────────────────────
+            when {
+                hedgeResult.success && !hedgeResult.splitFill -> {
+                    consecutiveReverts = 0
+                    pairInventory.refreshBalances()
+                    log.info("[{}] lockedSpread={}%  net=\${}  cexOrder={}",
+                        pair.id, hedgeResult.lockedSpreadPct,
+                        hedgeResult.netProfitUsd, hedgeResult.cexOrderId)
+                }
+                hedgeResult.splitFill -> {
+                    log.warn("[{}] Split fill — DEX confirmado, CEX não preenchido.", pair.id)
+                }
+                else -> {
+                    consecutiveReverts++
+                    checkKillSwitch()
+                }
+            }
+        } finally {
+            // Libera reserva USDC em qualquer cenário (sucesso, falha, exception)
+            if (usdcReserved) pairInventory.releaseUsdc(usdcToReserve)
+        }
+    }
+
+    // ─── Helpers ──────────────────────────────────────────────────────────────
+
+    private fun checkKillSwitch() {
+        if (consecutiveReverts >= maxReverts) {
+            cooldownUntil = System.currentTimeMillis() + cooldownMin * 60_000L
+            log.warn("[{}] COOLDOWN: {} falhas consecutivas. Pausando {} min.",
+                pair.id, consecutiveReverts, cooldownMin)
+            consecutiveReverts = 0
+        } else if (consecutiveReverts >= 3) {
+            log.warn("[{}] {} falhas consecutivas — verifique slippage.", pair.id, consecutiveReverts)
+        }
+    }
+
+    /**
+     * Verifica se a Coinbase tem saldo suficiente para a perna CEX.
+     *
+     * DEX_SELL + CEX_BUY  → CEX precisa de USDC ≥ tradeSize × cexPrice × 1.01 + minCexQuoteReserve
+     * DEX_BUY  + CEX_SELL → CEX precisa de base ≥ tradeSize + minCexBaseReserve
+     */
+    private fun checkCexBalance(
+        direction: TradeDirection,
+        tradeSizeBase: BigDecimal,
+        cexPrice: BigDecimal,
+    ): Boolean {
+        val snap = cexInventory.snapshot() ?: run { cexInventory.refreshBalances() ?: return false }
+        return when (direction) {
+            TradeDirection.DEX_SELL -> {
+                val required = tradeSizeBase.multiply(cexPrice)
+                    .multiply(BigDecimal("1.01"))
+                    .add(pair.minCexQuoteReserve)
+                    .setScale(2, RoundingMode.HALF_UP)
+                val ok = snap.usdBalance >= required
+                if (!ok) log.warn("[{}] CEX USDC insuficiente — disp={} req={}",
+                    pair.id, snap.usdBalance.setScale(2, RoundingMode.HALF_UP), required)
+                ok
+            }
+            TradeDirection.DEX_BUY -> {
+                val required = tradeSizeBase.add(pair.minCexBaseReserve).setScale(8, RoundingMode.HALF_UP)
+                // CexInventoryService.cachedEth é usado para qualquer base token (naming histórico)
+                val ok = snap.ethBalance >= required
+                if (!ok) log.warn("[{}] CEX {} insuficiente — disp={} req={}",
+                    pair.id, pair.baseToken.symbol,
+                    snap.ethBalance.setScale(6, RoundingMode.HALF_UP), required)
+                ok
+            }
+        }
+    }
+
+    private fun logStatusIfDue(assetNeeded: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastStatusLogTime < STATUS_LOG_INTERVAL_MS) return
+        lastStatusLogTime = now
+        log.info("[{}] Aguardando {} para operar", pair.id, assetNeeded)
+    }
+
+    private fun logSkipMargin(
+        side:           String,
+        spread:         BigDecimal,
+        profitUsd:      BigDecimal,
+        totalCostUsd:   BigDecimal,
+        netProfitUsd:   BigDecimal,
+        priceImpactUsd: BigDecimal,
+        tradeSize:      BigDecimal,
+        cexPrice:       BigDecimal,
+    ) {
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - lastSkipLogTime < SKIP_LOG_INTERVAL_MS) return
+        lastSkipLogTime = nowMs
+        val slipTag = if (netProfitUsd <= BigDecimal.ZERO) "  ⚠SLIP<0" else ""
+        log.warn(
+            "SKIP[MARGIN][{}]  side={}  spread={}%  bruto=\${} ≤ custo=\${}{}  " +
+            "│ impacto≈\${} líq=\${}",
+            pair.id, side,
+            spread.multiply(HUNDRED).setScale(4, RoundingMode.HALF_UP),
+            profitUsd, totalCostUsd, slipTag,
+            priceImpactUsd, netProfitUsd,
+        )
+    }
+}
