@@ -154,6 +154,7 @@ class EthArbEngine(
         if (!enabled) {
             log.warn("[STRATEGY] ETH/USDC trading DESATIVADO (arbitrage.eth-usdc.enabled=false). " +
                 "Engine inativo — altcoins não são afetados.")
+            startupComplete = true  // permite que evaluate() passe ao guard !enabled sem ciclos desnecessários
             return
         }
         log.info(
