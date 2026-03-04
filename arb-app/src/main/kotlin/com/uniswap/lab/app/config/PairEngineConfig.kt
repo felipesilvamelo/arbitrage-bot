@@ -101,6 +101,15 @@ class PairEngineConfig(
         // para que a carteira já esteja aprovada quando ativados)
         ensureApprovalsForConfiguredPairs(sharedUsdc)
 
+        // Valida que tradeSizeUsd (quando definido) é ≥ minQuoteToBuy do par
+        activePairs.forEach { pair ->
+            val fixedTradeUsd = pair.tradeSizeUsd  // val local necessária para smart cast entre módulos
+            require(fixedTradeUsd == null || fixedTradeUsd >= pair.minQuoteToBuy) {
+                "[MULTI-PAR][${pair.id}] trade-size-usd ($fixedTradeUsd) deve ser " +
+                "≥ min-quote-to-buy (${pair.minQuoteToBuy})"
+            }
+        }
+
         // Valida que cada par ativo tem pool V4 real on-chain com fee tier correto
         validateActivePairPools(activePairs)
 

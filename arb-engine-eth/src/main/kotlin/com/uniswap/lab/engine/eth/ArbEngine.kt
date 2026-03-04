@@ -141,14 +141,24 @@ class ArbEngine(
         }
 
         // ── 3. Tamanho do trade e custos ──────────────────────────────────────
+        // fixedTradeUsd != null → tamanho fixo em USD; null → tradeSizeFactor × saldo.
+        val fixedTradeUsd = pair.tradeSizeUsd  // val local necessária para smart cast entre módulos
         val tradeSizeBase: BigDecimal = when (direction) {
             TradeDirection.DEX_SELL -> {
                 val usable = baseBalance.subtract(pair.gasReserveEth).max(BigDecimal.ZERO)
-                usable.multiply(settings.tradeSizeFactor)
-                    .setScale(pair.baseToken.decimals, RoundingMode.DOWN)
+                if (fixedTradeUsd != null)
+                    // Converte USD fixo → unidades do token base; nunca excede saldo usável.
+                    fixedTradeUsd.divide(cexPrice, pair.baseToken.decimals, RoundingMode.DOWN)
+                        .min(usable)
+                else
+                    usable.multiply(settings.tradeSizeFactor)
+                        .setScale(pair.baseToken.decimals, RoundingMode.DOWN)
             }
             TradeDirection.DEX_BUY -> {
-                val usableUsdc = usdcBalance.multiply(settings.tradeSizeFactor)
+                val usableUsdc = if (fixedTradeUsd != null)
+                    fixedTradeUsd.min(usdcBalance)  // USD fixo, limitado ao saldo disponível
+                else
+                    usdcBalance.multiply(settings.tradeSizeFactor)
                 if (dexPrice > BigDecimal.ZERO)
                     usableUsdc.divide(dexPrice, pair.baseToken.decimals, RoundingMode.DOWN)
                 else return

@@ -139,6 +139,13 @@ arbitrage:
   #   3. A carteira DEX tem saldo do token base OU USDC suficiente.
   #   4. A CEX tem saldo USDC ≥ min-cex-quote-reserve para vendas DEX.
   #
+  # trade-size-usd (por par, opcional):
+  #   Quando definido, o engine usa um valor FIXO em USD por trade, independente
+  #   do perfil (tradeSizeFactor é ignorado para este par).
+  #   Ex: trade-size-usd: 100.00 → sempre $100 por operação.
+  #   null / ausente → usa tradeSizeFactor × saldo disponível (comportamento padrão).
+  #   Restrição: deve ser ≥ min-quote-to-buy (validado no startup).
+  #
   # extra-price-feed-products: produtos adicionais além do padrão
   #   (ETH-USD, CBETH-USD, LINK-USD, UNI-USD, ENA-USD).
   #   Separados por vírgula. Ex: "SOL-USD,DOGE-USD"
@@ -152,6 +159,7 @@ arbitrage:
       # CEX: Coinbase Advanced Trade, produto LINK-USDC
       - id: "LINK/USDC"
         enabled: false              # ← mude para true para ativar
+        # trade-size-usd: 100.00   # ← descomente para usar tamanho fixo em vez do tradeSizeFactor
         base-token:
           symbol:   "LINK"
           address:  "0x88Fb150BDc53A65fe94Dea0c9BA0a6dAf8C6e19"
@@ -177,6 +185,7 @@ arbitrage:
       # CEX: Coinbase Advanced Trade, produto CBETH-USDC
       - id: "CBETH/USDC"
         enabled: false              # ← mude para true para ativar
+        # trade-size-usd: 100.00   # ← descomente para usar tamanho fixo em vez do tradeSizeFactor
         base-token:
           symbol:   "cbETH"
           address:  "0x2Ae3F1Ec7F1F5012CFEab0185bfc7aa3cf0DEc22"
@@ -203,6 +212,7 @@ arbitrage:
       # CEX: Coinbase Advanced Trade, produto AERO-USDC
       - id: "AERO/USDC"
         enabled: false              # ← mude para true para ativar
+        # trade-size-usd: 100.00   # ← descomente para usar tamanho fixo em vez do tradeSizeFactor
         base-token:
           symbol:   "AERO"
           address:  "0x940181a94A35A4569E4529A3CDfB74e38FD98631"
@@ -229,6 +239,7 @@ arbitrage:
       # CEX: Coinbase Advanced Trade, produto DEGEN-USDC
       - id: "DEGEN/USDC"
         enabled: false              # ← mude para true para ativar
+        # trade-size-usd: 100.00   # ← descomente para usar tamanho fixo em vez do tradeSizeFactor
         base-token:
           symbol:   "DEGEN"
           address:  "0x4ed4E862860beD51a9570b96d89aF5E1B0Efefed"
@@ -255,6 +266,7 @@ arbitrage:
       # CEX: Coinbase Advanced Trade, produto VIRTUAL-USDC
       - id: "VIRTUAL/USDC"
         enabled: false              # ← mude para true para ativar
+        # trade-size-usd: 100.00   # ← descomente para usar tamanho fixo em vez do tradeSizeFactor
         base-token:
           symbol:   "VIRTUAL"
           address:  "0x0b3e328455c4059EEb9e3f84b5543F74E24e7E1b"

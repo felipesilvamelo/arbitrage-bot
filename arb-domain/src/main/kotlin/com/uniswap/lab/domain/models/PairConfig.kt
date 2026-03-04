@@ -76,6 +76,19 @@ data class PairConfig(
     val tickIntervalMs: Long,
 
     /**
+     * Tamanho fixo de trade em USD por avaliação (ex: 100.00).
+     *
+     * null (padrão) = usa [com.uniswap.lab.core.config.ArbitrageProfileConfig.ProfileSettings.tradeSizeFactor]
+     *                 × saldo disponível — comportamento original.
+     * Quando definido, o engine usa exatamente este valor por trade:
+     *   DEX_SELL: converte USD → unidades do token base pelo preço CEX, limitado ao saldo usável.
+     *   DEX_BUY:  usa este valor diretamente como USDC a gastar, limitado ao saldo disponível.
+     *
+     * Deve ser ≥ [minQuoteToBuy] — validado no startup pelo PairEngineConfig.
+     */
+    val tradeSizeUsd: BigDecimal? = null,
+
+    /**
      * Toggle de ativação do par.
      * false = engine não é criado, zero overhead.
      * true  = engine ativo e disputando slots de execução.

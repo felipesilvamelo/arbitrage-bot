@@ -113,6 +113,13 @@ class PairArbitrageProperties {
 
         /** Intervalo de avaliação em ms. Recomendado: 2000 para altcoins. */
         var tickIntervalMs: Long = 2_000L,
+
+        /**
+         * Tamanho fixo de trade em USD (ex: 100.00).
+         * null (padrão) = usa tradeSizeFactor do perfil × saldo disponível.
+         * Deve ser ≥ minQuoteToBuy — validado no startup.
+         */
+        var tradeSizeUsd: BigDecimal? = null,
     ) {
         /** Converte para o modelo de domínio imutável [PairConfig]. */
         fun toDomain(): PairConfig = PairConfig(
@@ -129,6 +136,7 @@ class PairArbitrageProperties {
             minCexQuoteReserve   = minCexQuoteReserve,
             minCexBaseReserve    = minCexBaseReserve,
             tickIntervalMs       = tickIntervalMs,
+            tradeSizeUsd         = tradeSizeUsd,
             enabled              = enabled,
         )
     }
