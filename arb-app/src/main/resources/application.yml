@@ -52,6 +52,7 @@ arbitrage:
   # Para reverter ao tier 0.3%: pool-fee: 3000, pool-tick-spacing: 60
   # ──────────────────────────────────────────────────────────────────────────
   eth-usdc:
+    enabled: true          # false → desativa o engine ETH/USDC (altcoins não são afetados)
     pool-fee: 500          # 0.05% — 6× mais barato que o tier 0.3% anterior
     pool-tick-spacing: 10  # tick spacing correspondente ao fee 500
 

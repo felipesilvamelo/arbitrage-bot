@@ -74,6 +74,8 @@ class EthArbEngine(
     private val cooldownBetweenTradesMs: Long = 3_000L,
     @Value("\${blockchain.gas-price-gwei:0.1}")
     private val gasPriceGwei: Double = 0.1,
+    @Value("\${arbitrage.eth-usdc.enabled:true}")
+    private val enabled: Boolean = true,
 ) {
     private val log = LoggerFactory.getLogger(EthArbEngine::class.java)
 
@@ -149,6 +151,11 @@ class EthArbEngine(
         val profileId        = inventory.getCurrentProfileId().uppercase()
         val sizePct          = strategySettings.tradeSizeFactor.multiply(HUNDRED).setScale(0, RoundingMode.HALF_UP)
         val minProfit        = strategySettings.minNetProfitUsd.setScale(2, RoundingMode.HALF_UP)
+        if (!enabled) {
+            log.warn("[STRATEGY] ETH/USDC trading DESATIVADO (arbitrage.eth-usdc.enabled=false). " +
+                "Engine inativo — altcoins não são afetados.")
+            return
+        }
         log.info(
             "[STRATEGY] Iniciando em modo HEDGE {} (Size: {}%, MinProfit: \${}, Slippage: {} bps)",
             profileId, sizePct.toPlainString(), minProfit.toPlainString(), strategySettings.slippageBps,
@@ -242,6 +249,7 @@ class EthArbEngine(
     @Synchronized
     fun evaluate() {
         if (!startupComplete) return
+        if (!enabled) return
 
         val now = System.currentTimeMillis()
         if (now < cooldownUntil) {
