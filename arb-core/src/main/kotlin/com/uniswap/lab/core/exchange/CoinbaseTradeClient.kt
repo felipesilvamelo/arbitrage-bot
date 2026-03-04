@@ -97,7 +97,7 @@ class CoinbaseTradeClient(
         val orderConfig = when (side.uppercase()) {
             "SELL" -> mapOf("market_market_ioc" to mapOf(
                 "base_size" to (baseSize ?: throw IllegalArgumentException("baseSize required for SELL"))
-                    .setScale(8, java.math.RoundingMode.DOWN).toPlainString()
+                    .stripTrailingZeros().toPlainString()
             ))
             "BUY"  -> mapOf("market_market_ioc" to mapOf(
                 "quote_size" to (quoteSize ?: throw IllegalArgumentException("quoteSize required for BUY"))
@@ -155,6 +155,29 @@ class CoinbaseTradeClient(
         val bodyJson = objectMapper.writeValueAsString(mapOf("order_ids" to listOf(orderId)))
         val root = objectMapper.readValue(post("/orders/batch_cancel", bodyJson), CancelOrdersResponse::class.java)
         return root.results?.any { it.order_id == orderId && it.success } ?: false
+    }
+
+    /**
+     * Consulta a Coinbase pelo [clientOrderId] local (UUID enviado na ordem).
+     * Retorna [CexOrderResult] se a ordem foi FILLED, null caso contrário (não encontrada ou outro status).
+     */
+    fun getOrderByClientId(clientOrderId: String): CexOrderResult? {
+        val encodedId = java.net.URLEncoder.encode(clientOrderId, "UTF-8")
+        val root = objectMapper.readValue(
+            get("/orders/historical/batch?client_order_ids[0]=$encodedId"),
+            BatchOrdersResponse::class.java,
+        )
+        val order = root.orders?.firstOrNull { it.client_order_id == clientOrderId }
+            ?: return null
+        if (order.status != "FILLED") return null
+        return CexOrderResult(
+            orderId      = order.order_id,
+            filled       = true,
+            filledSize   = order.filled_size?.toBigDecimalOrNull()          ?: BigDecimal.ZERO,
+            filledValue  = order.filled_value?.toBigDecimalOrNull()         ?: BigDecimal.ZERO,
+            avgFillPrice = order.average_filled_price?.toBigDecimalOrNull() ?: BigDecimal.ZERO,
+            fee          = order.total_fees?.toBigDecimalOrNull()            ?: BigDecimal.ZERO,
+        )
     }
 
     // ─── Internal helpers ─────────────────────────────────────────────────────
@@ -346,12 +369,16 @@ class CoinbaseTradeClient(
     @JsonIgnoreProperties(ignoreUnknown = true)
     private data class OrderDetail(
         val order_id: String = "",
+        val client_order_id: String = "",
         val status: String = "",
         val filled_size: String? = null,
         val filled_value: String? = null,
         val average_filled_price: String? = null,
         val total_fees: String? = null,
     )
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private data class BatchOrdersResponse(val orders: List<OrderDetail>? = null)
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     private data class AccountsResponse(val accounts: List<AccountDetail>? = null)

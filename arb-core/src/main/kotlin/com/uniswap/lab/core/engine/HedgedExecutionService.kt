@@ -2,6 +2,7 @@ package com.uniswap.lab.core.engine
 
 import com.uniswap.lab.core.exchange.CexInventoryService
 import com.uniswap.lab.core.exchange.CoinbaseTradeClient
+import com.uniswap.lab.core.journal.HedgeJournal
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
 import com.uniswap.lab.core.service.TelegramService
 import com.uniswap.lab.domain.models.PairConfig
@@ -50,6 +51,7 @@ class HedgedExecutionService(
     private val cexInventory: CexInventoryService,
     private val telegram: TelegramService,
     private val metrics: ArbitrageMetrics,
+    private val journal: HedgeJournal,
     @Value("\${arbitrage.eth-usdc.pool-fee:500}")
     private val ethUsdcPoolFee: Int = 500,
     @Value("\${blockchain.gas-price-gwei:0.1}")
@@ -118,9 +120,21 @@ class HedgedExecutionService(
             }
         }
 
+        // ── Journal pendente: grava ANTES da ordem (filled=false) ────────────
+        val pendingEntry = HedgeJournal.JournalEntry(
+            clientOrderId       = clientOrderId,
+            cexTradingProductId = "ETH-USDC",
+            cexSide             = cexSide,
+            pair                = "ETH/USDC",
+            cexBaseDecimals     = 8,
+            approximateSize     = amount,
+        )
+        journal.write(pendingEntry)
+
         // ── Leg CEX: synchronous (market orders fill in < 200 ms) ─────────────
         var cexResult = try {
-            val baseSize  = if (cexSide == "SELL") amount else null
+            // ETH-USDC: Coinbase aceita até 8 casas decimais para ETH
+            val baseSize  = if (cexSide == "SELL") amount.setScale(8, RoundingMode.DOWN) else null
             val quoteSize = if (cexSide == "BUY")
                 amount.multiply(cexPrice).multiply(CEX_BUY_BUFFER)
                     .setScale(2, RoundingMode.HALF_UP)
@@ -154,10 +168,21 @@ class HedgedExecutionService(
             cexResult = retryCexOrderEth(cexSide, amount, cexPrice, clientOrderId)
         }
 
+        // ── Journal: atualiza para filled=true após fill confirmado ───────────
+        if (cexResult != null && cexResult.filled) {
+            journal.write(pendingEntry.copy(
+                filled       = true,
+                cexOrderId   = cexResult.orderId,
+                filledSize   = cexResult.filledSize,
+                avgFillPrice = cexResult.avgFillPrice,
+            ))
+        }
+
         // ── Failure handling ──────────────────────────────────────────────────
         if (!dexSuccess && cexResult != null && cexResult.filled) {
             // DEX failed — reverse CEX to restore flat inventory
             reverseCexPositionEth(cexSide, cexResult.filledSize, cexResult.avgFillPrice)
+            journal.clear()
             telegram.sendTradeNotification(
                 side      = "HEDGE_FAIL_DEX_REVERSED[${direction.label}]",
                 amount    = amount.setScale(6, RoundingMode.HALF_UP),
@@ -215,25 +240,25 @@ class HedgedExecutionService(
             .multiply(cexPrice)
             .setScale(4, RoundingMode.HALF_UP)
 
+        // Coinbase retorna filled_value = filledSize × avgFillPrice onde avgFillPrice já é o
+        // preço efetivo líquido (fee embutido). total_fees é informativo — NÃO somar/subtrair.
         val ethUsdcPoolFeePct = BigDecimal(ethUsdcPoolFee).divide(BigDecimal("1000000"), 8, RoundingMode.HALF_UP)
         val netProfitUsd: BigDecimal = if (direction == TradeDirection.DEX_SELL) {
             // SELL DEX: receive dexPrice × amount × (1-poolFee)
-            // BUY  CEX: pay cexFillValue + cexFee
+            // BUY  CEX: pay cexFillValue (já líquido de fee)
             val dexReceivedUsd = amount.multiply(dexPrice)
                 .multiply(BigDecimal.ONE.subtract(ethUsdcPoolFeePct))
                 .setScale(4, RoundingMode.HALF_UP)
-            val cexPaidUsd = cexResult.filledValue.add(cexFee)
-                .setScale(4, RoundingMode.HALF_UP)
+            val cexPaidUsd = cexResult.filledValue.setScale(4, RoundingMode.HALF_UP)
             dexReceivedUsd.subtract(cexPaidUsd).subtract(gasCostUsd)
                 .setScale(4, RoundingMode.HALF_UP)
         } else {
             // BUY DEX: pay dexPrice × amount × (1+poolFee)
-            // SELL CEX: receive cexFillValue - cexFee
+            // SELL CEX: receive cexFillValue (já líquido de fee)
             val dexPaidUsd = amount.multiply(dexPrice)
                 .multiply(BigDecimal.ONE.add(ethUsdcPoolFeePct))
                 .setScale(4, RoundingMode.HALF_UP)
-            val cexReceivedUsd = cexResult.filledValue.subtract(cexFee)
-                .setScale(4, RoundingMode.HALF_UP)
+            val cexReceivedUsd = cexResult.filledValue.setScale(4, RoundingMode.HALF_UP)
             cexReceivedUsd.subtract(dexPaidUsd).subtract(gasCostUsd)
                 .setScale(4, RoundingMode.HALF_UP)
         }
@@ -252,6 +277,7 @@ class HedgedExecutionService(
             netProfitUsd,
         )
 
+        journal.clear()
         cexInventory.refreshBalances()
 
         return HedgeResult(
@@ -310,9 +336,24 @@ class HedgedExecutionService(
             }
         }
 
+        // ── Journal pendente: grava ANTES da ordem (filled=false) ────────────
+        val pendingEntry = HedgeJournal.JournalEntry(
+            clientOrderId       = clientOrderId,
+            cexTradingProductId = pair.cexTradingProductId,
+            cexSide             = cexSide,
+            pair                = pair.id,
+            cexBaseDecimals     = pair.cexBaseDecimals,
+            approximateSize     = amount,
+        )
+        journal.write(pendingEntry)
+
         // ── Leg CEX: síncrono ─────────────────────────────────────────────────
         var cexResult = try {
-            val baseSize  = if (cexSide == "SELL") amount else null
+            // Trunca baseSize para a precisão aceita pela Coinbase (base_increment do produto).
+            // Sem isso, tamanhos como 151.515151... geram PREVIEW_INVALID_SIZE_PRECISION.
+            val baseSize  = if (cexSide == "SELL")
+                amount.setScale(pair.cexBaseDecimals, RoundingMode.DOWN)
+            else null
             val quoteSize = if (cexSide == "BUY")
                 amount.multiply(cexPrice).multiply(CEX_BUY_BUFFER).setScale(2, RoundingMode.HALF_UP)
             else null
@@ -345,9 +386,20 @@ class HedgedExecutionService(
             cexResult = retryCexOrder(pair, cexSide, amount, cexPrice, clientOrderId)
         }
 
+        // ── Journal: atualiza para filled=true após fill confirmado ───────────
+        if (cexResult != null && cexResult.filled) {
+            journal.write(pendingEntry.copy(
+                filled       = true,
+                cexOrderId   = cexResult.orderId,
+                filledSize   = cexResult.filledSize,
+                avgFillPrice = cexResult.avgFillPrice,
+            ))
+        }
+
         // ── Tratamento de falha ───────────────────────────────────────────────
         if (!dexSuccess && cexResult != null && cexResult.filled) {
             reverseCexPosition(pair, cexSide, cexResult.filledSize, cexResult.avgFillPrice)
+            journal.clear()
             telegram.sendTradeNotification(
                 side     = "HEDGE_FAIL_DEX_REVERSED[${pair.id}/${direction.label}]",
                 amount   = amount.setScale(6, RoundingMode.HALF_UP),
@@ -393,16 +445,18 @@ class HedgedExecutionService(
             .divide(WEI_PER_ETH, 18, RoundingMode.HALF_UP)
             .multiply(cexPrice).setScale(4, RoundingMode.HALF_UP)
 
+        // Coinbase retorna filled_value = filledSize × avgFillPrice onde avgFillPrice já é o
+        // preço efetivo líquido (fee embutido). total_fees é informativo — NÃO somar/subtrair.
         val pairPoolFeePct = BigDecimal(pair.poolFee).divide(BigDecimal("1000000"), 8, RoundingMode.HALF_UP)
         val netProfitUsd: BigDecimal = if (direction == TradeDirection.DEX_SELL) {
             val dexReceivedUsd = amount.multiply(dexPrice)
                 .multiply(BigDecimal.ONE.subtract(pairPoolFeePct)).setScale(4, RoundingMode.HALF_UP)
-            val cexPaidUsd = cexResult.filledValue.add(cexFee).setScale(4, RoundingMode.HALF_UP)
+            val cexPaidUsd = cexResult.filledValue.setScale(4, RoundingMode.HALF_UP)
             dexReceivedUsd.subtract(cexPaidUsd).subtract(gasCostUsd).setScale(4, RoundingMode.HALF_UP)
         } else {
             val dexPaidUsd = amount.multiply(dexPrice)
                 .multiply(BigDecimal.ONE.add(pairPoolFeePct)).setScale(4, RoundingMode.HALF_UP)
-            val cexReceivedUsd = cexResult.filledValue.subtract(cexFee).setScale(4, RoundingMode.HALF_UP)
+            val cexReceivedUsd = cexResult.filledValue.setScale(4, RoundingMode.HALF_UP)
             cexReceivedUsd.subtract(dexPaidUsd).subtract(gasCostUsd).setScale(4, RoundingMode.HALF_UP)
         }
 
@@ -414,6 +468,7 @@ class HedgedExecutionService(
             lockedSpreadPct, netProfitUsd,
         )
 
+        journal.clear()
         cexInventory.refreshBalances()
 
         return HedgeResult(
@@ -441,7 +496,9 @@ class HedgedExecutionService(
             log.warn("[HEDGE][{}] CEX retry {}/{}", pair.id, i + 1, CEX_RETRY_COUNT)
             try {
                 val retryOrderId = "$clientOrderId-retry$i"
-                val baseSize  = if (cexSide == "SELL") amount else null
+                val baseSize  = if (cexSide == "SELL")
+                    amount.setScale(pair.cexBaseDecimals, RoundingMode.DOWN)
+                else null
                 val quoteSize = if (cexSide == "BUY")
                     amount.multiply(cexPrice).multiply(CEX_BUY_BUFFER).setScale(2, RoundingMode.HALF_UP)
                 else null
@@ -478,7 +535,9 @@ class HedgedExecutionService(
             pair.id, reverseSide, filledSize.setScale(6, RoundingMode.HALF_UP),
             avgFillPrice.setScale(4, RoundingMode.HALF_UP))
         try {
-            val baseSize  = if (reverseSide == "SELL") filledSize else null
+            val baseSize  = if (reverseSide == "SELL")
+                filledSize.setScale(pair.cexBaseDecimals, RoundingMode.DOWN)
+            else null
             val quoteSize = if (reverseSide == "BUY")
                 filledSize.multiply(avgFillPrice).multiply(CEX_BUY_BUFFER).setScale(2, RoundingMode.HALF_UP)
             else null
@@ -507,7 +566,7 @@ class HedgedExecutionService(
             log.warn("[HEDGE] CEX retry {}/{} (clientOrderId={})", i + 1, CEX_RETRY_COUNT, clientOrderId)
             try {
                 val retryOrderId = "$clientOrderId-retry$i"
-                val baseSize  = if (cexSide == "SELL") amount else null
+                val baseSize  = if (cexSide == "SELL") amount.setScale(8, RoundingMode.DOWN) else null
                 val quoteSize = if (cexSide == "BUY")
                     amount.multiply(cexPrice).multiply(CEX_BUY_BUFFER)
                         .setScale(2, RoundingMode.HALF_UP)
@@ -533,6 +592,146 @@ class HedgedExecutionService(
         return null
     }
 
+    // ─── Reconciliação de startup ─────────────────────────────────────────────
+
+    /**
+     * Verifica se há uma posição CEX órfã persistida no journal (de uma sessão anterior
+     * que morreu antes ou depois do fill da CEX) e, se sim, reverte-a.
+     *
+     * Dois ramos:
+     *  - filled=false → processo morreu antes/durante placeMarketOrder;
+     *                   consulta Coinbase por clientOrderId (+retries) para detectar fills
+     *                   que não chegaram a ser persistidos.
+     *  - filled=true  → processo morreu após fill, antes da DEX confirmar (lógica anterior);
+     *                   consulta Coinbase por cexOrderId.
+     *
+     * Deve ser chamado durante o startup, antes do loop de arbitragem.
+     *
+     * @return true se uma entrada foi encontrada (e processada), false caso contrário.
+     */
+    fun reconcileOrphanedEntry(): Boolean {
+        val entry = journal.read() ?: return false
+
+        log.warn("[HEDGE] HEDGE_ORPHAN — entrada de journal detectada: pair={} side={} filled={}",
+            entry.pair, entry.cexSide, entry.filled)
+
+        if (!entry.filled) {
+            // Processo morreu antes/durante placeMarketOrder — consultar Coinbase por clientOrderId
+            val filledOrder = findFilledOrderForEntry(entry)
+            if (filledOrder == null) {
+                log.info("[HEDGE] Ordem pendente não encontrada ou não preenchida na Coinbase — nada a reverter.")
+                journal.clear()
+                return true
+            }
+            reverseOrphanedOrder(entry, filledOrder)
+        } else {
+            // Processo morreu após fill, antes da DEX confirmar — lógica baseada em cexOrderId
+            val cexOrderId = entry.cexOrderId ?: run {
+                log.warn("[HEDGE] Journal filled=true sem cexOrderId — limpando.")
+                journal.clear()
+                return true
+            }
+            val orderStatus = try {
+                cex.getOrder(cexOrderId)
+            } catch (e: Exception) {
+                log.error("[HEDGE] Falha ao consultar ordem órfã {}: {}", cexOrderId, e.message, e)
+                journal.clear()
+                telegram.sendTradeNotification(
+                    side     = "HEDGE_ORPHAN_REVERSE_FAILED[${entry.pair}]",
+                    amount   = entry.filledSize.setScale(6, RoundingMode.HALF_UP),
+                    deltaEth = BigDecimal.ZERO,
+                    totalEth = BigDecimal.ZERO,
+                    txHash   = "CEX:$cexOrderId",
+                )
+                return true
+            }
+            if (orderStatus.status != "FILLED") {
+                log.info("[HEDGE] Ordem órfã {} status={} — nada a reverter.", cexOrderId, orderStatus.status)
+                journal.clear()
+                return true
+            }
+            reverseOrphanedOrder(entry, com.uniswap.lab.core.exchange.CexOrderResult(
+                orderId      = cexOrderId,
+                filled       = true,
+                filledSize   = entry.filledSize,
+                filledValue  = BigDecimal.ZERO,
+                avgFillPrice = entry.avgFillPrice,
+                fee          = BigDecimal.ZERO,
+            ))
+        }
+
+        journal.clear()
+        cexInventory.refreshBalances()
+        return true
+    }
+
+    /** Tenta encontrar um fill na Coinbase pelo clientOrderId original e variantes de retry. */
+    private fun findFilledOrderForEntry(entry: HedgeJournal.JournalEntry): com.uniswap.lab.core.exchange.CexOrderResult? {
+        val ids = listOf(entry.clientOrderId) +
+            (0 until CEX_RETRY_COUNT).map { "${entry.clientOrderId}-retry$it" }
+        return ids.firstNotNullOfOrNull { id ->
+            try { cex.getOrderByClientId(id) }
+            catch (e: Exception) {
+                log.warn("[HEDGE] Falha ao consultar clientOrderId={}: {}", id, e.message)
+                null
+            }
+        }
+    }
+
+    /** Reverte posição usando dados de fill fornecidos (seja do journal ou da Coinbase). */
+    private fun reverseOrphanedOrder(
+        entry: HedgeJournal.JournalEntry,
+        filledOrder: com.uniswap.lab.core.exchange.CexOrderResult,
+    ) {
+        telegram.sendTradeNotification(
+            side     = "HEDGE_ORPHAN_DETECTED[${entry.pair}/${entry.cexSide}]",
+            amount   = filledOrder.filledSize.setScale(6, RoundingMode.HALF_UP),
+            deltaEth = BigDecimal.ZERO,
+            totalEth = BigDecimal.ZERO,
+            txHash   = "CEX:${filledOrder.orderId}",
+        )
+        val reverseSide = if (entry.cexSide == "BUY") "SELL" else "BUY"
+        log.warn("[HEDGE] Revertendo posição órfã: {} {} {} @ aprox {}",
+            reverseSide, filledOrder.filledSize.setScale(6, RoundingMode.HALF_UP),
+            entry.cexTradingProductId, filledOrder.avgFillPrice.setScale(4, RoundingMode.HALF_UP))
+        try {
+            val sizeForReverse = filledOrder.filledSize.takeIf { it > BigDecimal.ZERO }
+                ?: entry.approximateSize
+            val baseSize  = if (reverseSide == "SELL")
+                sizeForReverse.setScale(entry.cexBaseDecimals, RoundingMode.DOWN)
+            else null
+            val quoteSize = if (reverseSide == "BUY")
+                sizeForReverse.multiply(filledOrder.avgFillPrice.takeIf { it > BigDecimal.ZERO }
+                    ?: entry.approximateSize)
+                    .multiply(CEX_BUY_BUFFER).setScale(2, RoundingMode.HALF_UP)
+            else null
+            cex.placeMarketOrder(
+                productId     = entry.cexTradingProductId,
+                side          = reverseSide,
+                baseSize      = baseSize,
+                quoteSize     = quoteSize,
+                clientOrderId = UUID.randomUUID().toString(),
+            )
+            log.info("[HEDGE] Posição órfã revertida com sucesso.")
+            telegram.sendTradeNotification(
+                side     = "HEDGE_ORPHAN_REVERSED[${entry.pair}/$reverseSide]",
+                amount   = sizeForReverse.setScale(6, RoundingMode.HALF_UP),
+                deltaEth = BigDecimal.ZERO,
+                totalEth = BigDecimal.ZERO,
+                txHash   = "CEX:${filledOrder.orderId}",
+            )
+        } catch (e: Exception) {
+            log.error("[HEDGE] CRÍTICO — falha ao reverter órfã: {}", e.message, e)
+            telegram.sendTradeNotification(
+                side     = "HEDGE_ORPHAN_REVERSE_FAILED[${entry.pair}]",
+                amount   = filledOrder.filledSize.setScale(6, RoundingMode.HALF_UP),
+                deltaEth = BigDecimal.ZERO,
+                totalEth = BigDecimal.ZERO,
+                txHash   = "CEX:${filledOrder.orderId}",
+            )
+        }
+    }
+
     /** Reversão exclusiva para o par ETH/USDC (product id hardcoded = "ETH-USDC"). */
     private fun reverseCexPositionEth(
         originalCexSide: String,
@@ -546,7 +745,7 @@ class HedgedExecutionService(
             avgFillPrice.setScale(2, RoundingMode.HALF_UP),
         )
         try {
-            val baseSize  = if (reverseSide == "SELL") filledSize else null
+            val baseSize  = if (reverseSide == "SELL") filledSize.setScale(8, RoundingMode.DOWN) else null
             val quoteSize = if (reverseSide == "BUY")
                 filledSize.multiply(avgFillPrice).multiply(CEX_BUY_BUFFER)
                     .setScale(2, RoundingMode.HALF_UP)

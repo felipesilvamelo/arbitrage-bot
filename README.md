@@ -11,12 +11,13 @@ Suporta o par principal **ETH/USDC** (loop event-driven + polling 500 ms) e pare
 1. [Como funciona](#1-como-funciona)
 2. [Arquitetura de módulos](#2-arquitetura-de-módulos)
 3. [Componentes](#3-componentes)
-4. [Configuração](#4-configuração)
-5. [Multi-par (altcoins)](#5-multi-par-altcoins)
-6. [Perfis de estratégia](#6-perfis-de-estratégia)
-7. [Loop de arbitragem](#7-loop-de-arbitragem)
-8. [Stack técnica](#8-stack-técnica)
-9. [Glossário](#9-glossário)
+4. [HedgeJournal — proteção contra crash](#4-hedgejournal--proteção-contra-crash)
+5. [Configuração](#5-configuração)
+6. [Multi-par (altcoins)](#6-multi-par-altcoins)
+7. [Perfis de estratégia](#7-perfis-de-estratégia)
+8. [Loop de arbitragem](#8-loop-de-arbitragem)
+9. [Stack técnica](#9-stack-técnica)
+10. [Glossário](#10-glossário)
 
 ---
 
@@ -147,14 +148,19 @@ Modelo imutável que centraliza todos os parâmetros de um par:
 Coordena as duas pernas minimizando a janela de exposição:
 
 ```
-1. Submete perna DEX em thread background (retorna imediatamente)
-2. Executa ordem CEX a mercado (IOC, ~100–200 ms)
-3. Aguarda confirmação DEX (até 30 s)
-4. Retry CEX se falhou (3×, backoff 100/300/900 ms)
+1. Grava entrada pendente no HedgeJournal (filled=false) ← NOVO
+2. Submete perna DEX em thread background (retorna imediatamente)
+3. Executa ordem CEX a mercado (IOC, ~100–200 ms)
+4. Aguarda confirmação DEX (até 30 s)
+5. Retry CEX se falhou (3×, backoff 100/300/900 ms)
+6. Atualiza journal para filled=true após fill confirmado ← NOVO
 
-Falha DEX + CEX preenchida  →  reverte posição CEX automaticamente
+Falha DEX + CEX preenchida  →  reverte posição CEX automaticamente → journal.clear()
 DEX ok + CEX não preenchida →  alerta HEDGE_SPLIT_FILL via Telegram
+Ambas ok                    →  journal.clear() + refresh saldos
 ```
+
+A reconciliação de entradas órfãs no startup é detalhada na [seção 4](#4-hedgejournal--proteção-contra-crash).
 
 ---
 
@@ -229,7 +235,168 @@ Métricas thread-safe via `AtomicLong` / `AtomicReference`. O `DashboardTUI` exi
 
 ---
 
-## 4. Configuração
+## 4. HedgeJournal — proteção contra crash
+
+### O problema: janela de corrida entre fill e persistência
+
+Antes da implementação atual, o journal era gravado **após** `placeMarketOrder()` retornar. Existia uma janela de corrida crítica:
+
+```
+placeMarketOrder()  ←── ordem aceita e preenchida pela Coinbase
+        ↓
+[processo morre aqui — kill -9, OOM, queda de energia]
+        ↓
+journal.write(...)  ←── NUNCA EXECUTADO
+```
+
+Nesse cenário, o processo reiniciava com o journal vazio. A posição CEX estava aberta sem cobertura DEX, expondo o portfolio a risco direcional indefinido.
+
+---
+
+### A solução: entrada pendente pré-ordem
+
+A correção introduz um **ciclo de vida de dois estágios** no journal:
+
+```
+journal.write(pending, filled=false)   ← ANTES da ordem  (clientOrderId gravado)
+        ↓
+cex.placeMarketOrder(clientOrderId)
+        ↓
+journal.write(filled=true, cexOrderId) ← APÓS fill confirmado
+        ↓
+DEX confirma → journal.clear()         ← sucesso
+  (ou)
+DEX falha → reversão CEX → journal.clear()
+```
+
+O `clientOrderId` é um UUID local gerado pelo bot antes de qualquer chamada à Coinbase. Como a API aceita ordens idempotentes por `client_order_id`, esse UUID permite consultar se uma ordem específica foi preenchida — mesmo que a confirmação local nunca tenha sido persistida.
+
+---
+
+### Estrutura do JournalEntry
+
+```kotlin
+data class JournalEntry(
+    val clientOrderId: String,       // UUID gerado localmente — permite reconciliação
+    val cexTradingProductId: String, // ex: "ETH-USDC"
+    val cexSide: String,             // "BUY" ou "SELL"
+    val pair: String,                // ex: "ETH/USDC"
+    val cexBaseDecimals: Int,        // precisão da Coinbase para o token base
+    val approximateSize: BigDecimal, // volume enviado — usado se filledSize=0
+    val filled: Boolean = false,     // false=pendente, true=preenchido
+    val cexOrderId: String? = null,  // ID da Coinbase — disponível apenas após fill
+    val filledSize: BigDecimal = BigDecimal.ZERO,
+    val avgFillPrice: BigDecimal = BigDecimal.ZERO,
+    val timestamp: Long = ...,
+)
+```
+
+A anotação `@JsonIgnoreProperties(ignoreUnknown = true)` garante que journals gravados por versões anteriores (sem os novos campos) ainda possam ser lidos sem erro — importante para deploys sem downtime.
+
+---
+
+### Reconciliação no startup: dois ramos
+
+O método `HedgedExecutionService.reconcileOrphanedEntry()` é chamado no startup antes do loop principal. Seu comportamento depende do campo `filled`:
+
+#### Ramo `filled=false` — processo morreu antes ou durante `placeMarketOrder`
+
+```
+startup detecta journal com filled=false
+        ↓
+findFilledOrderForEntry():
+  tenta clientOrderId original
+  tenta clientOrderId-retry0
+  tenta clientOrderId-retry1
+  tenta clientOrderId-retry2
+        ↓
+  ┌─ não encontrado ou status ≠ FILLED
+  │   → log "nada a reverter"
+  │   → journal.clear()          ← caso: morreu antes da ordem chegar
+  │
+  └─ encontrado e FILLED
+      → reverseOrphanedOrder()   ← caso: morreu durante o fill
+      → Telegram HEDGE_ORPHAN_DETECTED + HEDGE_ORPHAN_REVERSED
+      → journal.clear()
+```
+
+A busca inclui os suffixes `-retry0`, `-retry1`, `-retry2` porque, se o processo morreu durante um retry CEX, o fill pode estar registrado sob uma variante do `clientOrderId` original.
+
+#### Ramo `filled=true` — processo morreu após fill, antes da DEX confirmar
+
+```
+startup detecta journal com filled=true e cexOrderId preenchido
+        ↓
+cex.getOrder(cexOrderId)
+        ↓
+  ┌─ status ≠ FILLED
+  │   → log "nada a reverter"
+  │   → journal.clear()
+  │
+  └─ status = FILLED
+      → reverseOrphanedOrder()   ← comportamento anterior mantido
+      → Telegram HEDGE_ORPHAN_DETECTED + HEDGE_ORPHAN_REVERSED
+      → journal.clear()
+```
+
+---
+
+### Cobertura total de cenários
+
+| Cenário | Estado do journal | Ação no startup |
+|---|---|---|
+| Morre antes de `journal.write(pending)` | vazio | startup limpo ✅ |
+| Morre entre `write(pending)` e `placeMarketOrder` | `filled=false` | Coinbase: não encontrado → clear ✅ |
+| Morre durante `placeMarketOrder` (sem fill) | `filled=false` | Coinbase: não encontrado → clear ✅ |
+| **Morre durante `placeMarketOrder` (com fill)** | `filled=false` | Coinbase: FILLED → reverte ✅ |
+| **Morre entre fill e `write(filled=true)`** | `filled=false` | Coinbase: FILLED → reverte ✅ |
+| Morre após `write(filled=true)`, antes DEX | `filled=true` | cexOrderId → reverte ✅ |
+| Morre após ambas as pernas (clear já chamado) | vazio | startup limpo ✅ |
+| Morre durante reversão CEX normal | `filled=true` | tenta reverter novamente ✅ |
+
+Os dois cenários em negrito eram a lacuna da implementação anterior — agora cobertos pela consulta por `clientOrderId`.
+
+---
+
+### Componentes envolvidos
+
+| Arquivo | Mudança |
+|---|---|
+| `HedgeJournal.kt` | `JournalEntry` reformulada com `clientOrderId`, `approximateSize`, `filled`, `cexOrderId?` opcionais |
+| `CoinbaseTradeClient.kt` | Novo método `getOrderByClientId()` — consulta `/orders/historical/batch` por UUID local |
+| `HedgedExecutionService.kt` | `journal.write(pending)` antes da ordem; `journal.write(filled=true)` após fill; `reconcileOrphanedEntry()` com dois ramos; helpers `findFilledOrderForEntry()` e `reverseOrphanedOrder()` |
+
+---
+
+### `getOrderByClientId()` — como funciona
+
+A Coinbase Advanced Trade API v3 expõe o endpoint `GET /orders/historical/batch` que aceita o parâmetro `client_order_ids[0]=<uuid>`. O método retorna `CexOrderResult?`:
+
+```kotlin
+fun getOrderByClientId(clientOrderId: String): CexOrderResult? {
+    // GET /orders/historical/batch?client_order_ids[0]=<uuid>
+    // Retorna null se não encontrado ou status ≠ FILLED
+    // Retorna CexOrderResult preenchido se FILLED
+}
+```
+
+Somente ordens com `status = "FILLED"` disparam reversão — `CANCELLED`, `EXPIRED` e `FAILED` resultam em `clear()` sem ação, pois não há posição aberta a reverter.
+
+---
+
+### Configuração do caminho do journal
+
+```yaml
+hedge:
+  journal:
+    path: ./hedge-journal.json   # padrão — pode ser caminho absoluto
+```
+
+O arquivo é gravado com `StandardOpenOption.SYNC` para garantir flush imediato ao disco, independente de buffers do SO.
+
+---
+
+## 5. Configuração
 
 ### Passo 1: arquivo `.env`
 
@@ -293,7 +460,7 @@ hedge:
 
 ---
 
-## 5. Multi-par (altcoins)
+## 6. Multi-par (altcoins)
 
 O bot suporta múltiplos pares além de ETH/USDC. Cada par tem um engine independente, configurável individualmente no YAML.
 
@@ -369,7 +536,7 @@ Ao iniciar, o `PairEngineConfig` consulta a `StateView` on-chain para cada par a
 
 ---
 
-## 6. Perfis de estratégia
+## 7. Perfis de estratégia
 
 O bot só executa quando o spread supera o **dynamic floor**:
 
@@ -401,7 +568,7 @@ dynamicFloor = (gasCostUsd + poolFeeUsd + cexFeeUsd + minNetProfitUsd) / tradeSi
 
 ---
 
-## 7. Loop de arbitragem
+## 8. Loop de arbitragem
 
 ### Par ETH/USDC (EthArbEngine)
 
@@ -455,7 +622,7 @@ Mesmo fluxo, com diferenças:
 
 ---
 
-## 8. Stack técnica
+## 9. Stack técnica
 
 | Componente | Tecnologia |
 |---|---|
@@ -476,7 +643,7 @@ Mesmo fluxo, com diferenças:
 
 ---
 
-## 9. Glossário
+## 10. Glossário
 
 ### Arbitragem e spread
 
@@ -536,3 +703,19 @@ dynamicFloor = (gasCostUsd + poolFeeUsd + cexFeeUsd + minNetProfitUsd) / tradeSi
 ```bash
 sudo hwclock --hctosys
 ```
+
+---
+
+### Journal e recuperação
+
+**HedgeJournal** — Arquivo JSON local que persiste o estado da perna CEX "em voo". Garante que, em caso de crash, o bot consiga detectar e reverter posições abertas no startup seguinte.
+
+**clientOrderId** — UUID gerado localmente pelo bot antes de chamar `placeMarketOrder`. É enviado à Coinbase como identificador idempotente da ordem. Em caso de crash, permite consultar retroativamente se a ordem foi preenchida, mesmo sem persistência local do fill.
+
+**Entrada pendente** — `JournalEntry` gravada com `filled=false` imediatamente antes de enviar a ordem à Coinbase. Representa o estado "intenção de trade" — ainda não há confirmação de fill.
+
+**Entrada confirmada** — `JournalEntry` com `filled=true`, `cexOrderId` e `filledSize` preenchidos. Gravada após `placeMarketOrder` retornar com sucesso. Representa uma posição CEX aberta que precisa ser coberta pela perna DEX.
+
+**Reconciliação de órfão** — Processo executado no startup do `HedgedExecutionService` que lê o journal, identifica o estado (`filled=false` ou `filled=true`) e toma a ação correta: consultar a Coinbase pelo `clientOrderId`, reverter a posição se necessário, e limpar o journal.
+
+**Janela de corrida (journal)** — Intervalo de tempo entre o fill de uma ordem na Coinbase e a gravação desse fill no disco. Se o processo morrer nessa janela, a posição fica órfã. A entrada pendente (`filled=false`) fecha essa janela ao registrar a intenção antes da chamada HTTP.
