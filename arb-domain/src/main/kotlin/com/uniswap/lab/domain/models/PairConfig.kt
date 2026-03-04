@@ -104,6 +104,9 @@ data class PairConfig(
      * true  = engine ativo e disputando slots de execução.
      */
     val enabled: Boolean = false,
+
+    /** null = rebalance automático CEX desabilitado para este par. */
+    val rebalance: PairRebalanceConfig? = null,
 ) {
     // ── Propriedades derivadas ────────────────────────────────────────────────
 
@@ -157,6 +160,18 @@ data class PairConfig(
     val decimalAdjustment: java.math.BigDecimal get() =
         java.math.BigDecimal.TEN.pow(baseToken.decimals - quoteToken.decimals)
 }
+
+/**
+ * Configuração de auto-rebalanceamento CEX para um par.
+ * Quando presente em [PairConfig.rebalance], a rotina agendada verifica periodicamente
+ * a distribuição de saldo na Coinbase e executa uma ordem de mercado para corrigi-la.
+ */
+data class PairRebalanceConfig(
+    /** Fração-alvo do portfólio CEX no token base (0.50 = 50%). */
+    val targetBasePct: Double = 0.50,
+    /** Desvio máximo tolerado antes de rebalancear (0.15 = 15 pontos percentuais). */
+    val thresholdPct: Double = 0.15,
+)
 
 /**
  * Descritor de token — endereço on-chain, símbolo legível e precisão decimal.

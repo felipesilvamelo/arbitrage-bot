@@ -14,10 +14,11 @@ Suporta o par principal **ETH/USDC** (loop event-driven + polling 500 ms) e pare
 4. [HedgeJournal — proteção contra crash](#4-hedgejournal--proteção-contra-crash)
 5. [Configuração](#5-configuração)
 6. [Multi-par (altcoins)](#6-multi-par-altcoins)
-7. [Perfis de estratégia](#7-perfis-de-estratégia)
-8. [Loop de arbitragem](#8-loop-de-arbitragem)
-9. [Stack técnica](#9-stack-técnica)
-10. [Glossário](#10-glossário)
+7. [Auto-rebalance CEX](#7-auto-rebalance-cex)
+8. [Perfis de estratégia](#8-perfis-de-estratégia)
+9. [Loop de arbitragem](#9-loop-de-arbitragem)
+10. [Stack técnica](#10-stack-técnica)
+11. [Glossário](#11-glossário)
 
 ---
 
@@ -194,6 +195,42 @@ REST client para a **Coinbase Advanced Trade API v3**.
 ### `CexInventoryService` (arb-core/exchange)
 
 Cache de saldos Coinbase, atualizado após cada trade e a cada 60 s via scheduler.
+
+---
+
+### `RebalanceService` (arb-core/engine)
+
+Rotina agendada que detecta desequilíbrios no portfólio CEX de cada par altcoin e os corrige com uma ordem de mercado pura — sem perna DEX, sem gás.
+
+**Problema resolvido:** a cada trade hedge, o fill do lado CEX raramente é idêntico ao fill DEX (diferenças de tamanho, fee e slippage). Ao longo do tempo esse delta acumula: em mercados com tendência, o bot pode esgotar USDC ou acumular excessivamente o token base na Coinbase, travando futuros trades por falta de saldo.
+
+**Ciclo de vida:**
+
+```
+A cada check-interval-ms (padrão 5 min):
+  Para cada par ativo com rebalance configurado:
+    1. refreshBaseBalance(symbol)     → saldo base fresco via REST
+    2. getBestBidAsk(productId)       → mid-price (bid+ask)/2
+    3. currentBasePct = (base × mid) / (base × mid + USDC)
+    4. Se |currentBasePct - target| > threshold:
+         deviation > 0 → SELL base → recupera USDC
+         deviation < 0 → BUY  base → usa USDC disponível
+    5. Notificação Telegram (REBALANCE_SELL / REBALANCE_BUY)
+    6. refreshBaseBalance + refreshBalances (pós-ordem)
+```
+
+**Casos cobertos:**
+
+| Cenário | Ação |
+|---|---|
+| Muitos CEX_BUY → base acumula | SELL base, recupera USDC |
+| Muitos CEX_SELL → USDC esgota | BUY base com USDC disponível |
+| Portfólio equilibrado (desvio ≤ threshold) | Nenhuma ação |
+| Preço indisponível na Coinbase | Log warn + skip |
+| Par sem `rebalance-target-base-pct` | Ignorado pelo scheduler |
+| Falha na ordem CEX | Log error (via `runCatching`) |
+
+Detalhes de configuração na [seção 7](#7-auto-rebalance-cex).
 
 ---
 
@@ -536,7 +573,79 @@ Ao iniciar, o `PairEngineConfig` consulta a `StateView` on-chain para cada par a
 
 ---
 
-## 7. Perfis de estratégia
+## 7. Auto-rebalance CEX
+
+O `RebalanceService` corrige desvios de alocação na Coinbase sem custo de gás — apenas uma ordem de mercado CEX.
+
+### Por que é necessário
+
+O bot opera em modo delta-neutro: cada DEX_BUY é acompanhado de um CEX_SELL, e vice-versa. Na teoria, os fills são simétricos e o portfólio CEX permanece estável. Na prática:
+
+- Fills parciais (split fill)
+- Diferenças de precisão decimal (`cex-base-decimals`)
+- Slippage assimétrico entre as pernas
+- Ordens IOC com fill menor que o esperado
+
+Acumulam um drift. Em mercados com tendência, poucas horas de operação já podem impedir DEX_BUY por falta de USDC ou DEX_SELL por falta de base na CEX.
+
+### Como ativar
+
+Adicione dois campos ao par desejado no `application.yml`:
+
+```yaml
+arbitrage:
+  multi-pair:
+    pairs:
+      - id: "AERO/USDC"
+        enabled: true
+        # ...demais campos...
+        rebalance-target-base-pct: 0.50   # alvo: 50% base / 50% USDC
+        rebalance-threshold-pct:   0.15   # rebalanceia se desvio > 15 pp
+```
+
+**`rebalance-target-base-pct`** — fração do portfólio CEX que deve estar em token base. `0.50` = metade em base, metade em USDC.
+
+**`rebalance-threshold-pct`** — desvio mínimo para disparar ação. `0.15` = o bot só rebalanceia quando a alocação real se afastar mais de 15 pontos percentuais do alvo.
+
+> Sem `rebalance-target-base-pct`, o par é ignorado pelo scheduler — zero overhead para pares que não usam o recurso.
+
+### Intervalo global
+
+```yaml
+arbitrage:
+  rebalance:
+    check-interval-ms: 300000   # verificação a cada 5 min (padrão)
+```
+
+Para debug/teste, use `check-interval-ms: 10000` temporariamente e observe os logs `[REBALANCE]`.
+
+### Logs gerados
+
+```
+[REBALANCE] AERO/USDC base=850.0000 usdc=42.50 mid=0.87654321 pct=94.6% alvo=50%±15%
+[REBALANCE] AERO/USDC SELL 516 AERO (94.6% -> 50%)
+[TELEGRAM] Notificação enviada! P&L: $0.00
+```
+
+Quando dentro do tolerado:
+
+```
+[REBALANCE] AERO/USDC pct=52.3% alvo=50%±15%   ← log DEBUG (não aparece no nível INFO)
+```
+
+### Exemplo de cálculo
+
+Portfólio CEX: **900 AERO** × $0,88 = $792 + **$200 USDC** → total $992.
+- `currentBasePct` = 792 / 992 = **79,8%**
+- `targetBasePct` = 50%, `thresholdPct` = 15%
+- Desvio = 79,8% − 50% = **29,8%** → acima do threshold → **SELL**
+- `deltaValue` = 792 − 992×0,5 = $296
+- `baseToSell` = 296 / 0,88 = **~336 AERO** (arredondado para baixo, 0 decimais)
+- Resultado esperado: ~564 AERO × $0,88 + ~$496 USDC → 53% / 47%
+
+---
+
+## 8. Perfis de estratégia
 
 O bot só executa quando o spread supera o **dynamic floor**:
 
@@ -568,7 +677,7 @@ dynamicFloor = (gasCostUsd + poolFeeUsd + cexFeeUsd + minNetProfitUsd) / tradeSi
 
 ---
 
-## 8. Loop de arbitragem
+## 9. Loop de arbitragem
 
 ### Par ETH/USDC (EthArbEngine)
 
@@ -622,7 +731,7 @@ Mesmo fluxo, com diferenças:
 
 ---
 
-## 9. Stack técnica
+## 10. Stack técnica
 
 | Componente | Tecnologia |
 |---|---|
@@ -643,7 +752,7 @@ Mesmo fluxo, com diferenças:
 
 ---
 
-## 10. Glossário
+## 11. Glossário
 
 ### Arbitragem e spread
 
@@ -719,3 +828,17 @@ sudo hwclock --hctosys
 **Reconciliação de órfão** — Processo executado no startup do `HedgedExecutionService` que lê o journal, identifica o estado (`filled=false` ou `filled=true`) e toma a ação correta: consultar a Coinbase pelo `clientOrderId`, reverter a posição se necessário, e limpar o journal.
 
 **Janela de corrida (journal)** — Intervalo de tempo entre o fill de uma ordem na Coinbase e a gravação desse fill no disco. Se o processo morrer nessa janela, a posição fica órfã. A entrada pendente (`filled=false`) fecha essa janela ao registrar a intenção antes da chamada HTTP.
+
+---
+
+### Auto-rebalance CEX
+
+**Auto-rebalance CEX** — Rotina agendada (`RebalanceService`) que detecta quando a alocação do portfólio Coinbase de um par se afasta do alvo e executa uma ordem de mercado para corrigi-la. Opera exclusivamente na CEX — sem perna DEX, sem custo de gás.
+
+**`rebalance-target-base-pct`** — Fração-alvo do portfólio CEX alocada no token base (ex: `0.50` = 50%). Quando ausente, o par é ignorado pelo scheduler.
+
+**`rebalance-threshold-pct`** — Desvio mínimo (em pontos percentuais) para disparar o rebalance. `0.15` = ação apenas se a alocação real estiver a mais de 15 pp do alvo.
+
+**Mid-price** — Preço médio calculado como `(melhor bid + melhor ask) / 2`, obtido via endpoint REST `/best_bid_ask` da Coinbase. Usado pelo rebalance para estimar o valor em USDC do token base sem executar nenhuma ordem de teste.
+
+**Drift de portfólio** — Acúmulo progressivo de desvio de alocação causado por assimetrias nos fills das duas pernas do hedge (slippage, arredondamento, fills parciais). O auto-rebalance corrige esse drift periodicamente antes que inviabilize novos trades.

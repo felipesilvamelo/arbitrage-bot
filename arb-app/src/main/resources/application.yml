@@ -46,6 +46,9 @@ arbitrage:
   cooldown-minutes: 5
   cooldown-between-trades-ms: 3000  # cooldown pós-trade (ms); conservador: 10000
 
+  rebalance:
+    check-interval-ms: 300000  # verificação periódica de rebalance CEX (5 min)
+
   # ──────────────────────────────────────────────────────────────────────────
   # POOL ETH/USDC — Tier de fee da Uniswap V4 para o par principal
   #
@@ -187,6 +190,8 @@ arbitrage:
         min-cex-base-reserve:  0
         cex-base-decimals:     6        # cbBTC: base_increment=0.000001 na Coinbase
         tick-interval-ms:      2000
+        # rebalance-target-base-pct: 0.50   # descomente para ativar rebalance automático CEX
+        # rebalance-threshold-pct:   0.15
 
       # ── UNI / USDC ────────────────────────────────────────────────────────
       # Token de governança da Uniswap — ERC-20 bridgeado para Base.
@@ -271,6 +276,8 @@ arbitrage:
         min-cex-base-reserve:  0
         cex-base-decimals:     0        # AERO: base_increment=1 na Coinbase (inteiros apenas)
         tick-interval-ms:      2000
+        # rebalance-target-base-pct: 0.50   # descomente para ativar rebalance automático CEX
+        # rebalance-threshold-pct:   0.15
 
 logging:
   level:

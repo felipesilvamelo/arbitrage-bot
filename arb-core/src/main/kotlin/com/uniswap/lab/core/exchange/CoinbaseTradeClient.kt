@@ -151,6 +151,26 @@ class CoinbaseTradeClient(
         )
     }
 
+    /**
+     * Retorna o melhor bid e ask da Coinbase para [productId].
+     * @return Par (bid, ask) em BigDecimal, ou (ZERO, ZERO) se indisponível.
+     */
+    fun getBestBidAsk(productId: String): Pair<BigDecimal, BigDecimal> {
+        return try {
+            val resp = objectMapper.readValue(
+                get("/best_bid_ask?product_ids=$productId"),
+                BestBidAskResponse::class.java,
+            )
+            val book = resp.pricebooks?.firstOrNull()
+            val bid  = book?.bids?.firstOrNull()?.price?.toBigDecimalOrNull() ?: BigDecimal.ZERO
+            val ask  = book?.asks?.firstOrNull()?.price?.toBigDecimalOrNull() ?: BigDecimal.ZERO
+            bid to ask
+        } catch (e: Exception) {
+            log.warn("[CEX] Falha ao obter best_bid_ask para {}: {}", productId, e.message)
+            BigDecimal.ZERO to BigDecimal.ZERO
+        }
+    }
+
     fun cancelOrder(orderId: String): Boolean {
         val bodyJson = objectMapper.writeValueAsString(mapOf("order_ids" to listOf(orderId)))
         val root = objectMapper.readValue(post("/orders/batch_cancel", bodyJson), CancelOrdersResponse::class.java)
@@ -397,4 +417,12 @@ class CoinbaseTradeClient(
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     private data class CancelResult(val success: Boolean = false, val order_id: String? = null)
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private data class BestBidAskResponse(val pricebooks: List<Pricebook>? = null) {
+        @JsonIgnoreProperties(ignoreUnknown = true)
+        data class Pricebook(val bids: List<PriceLevel>? = null, val asks: List<PriceLevel>? = null)
+        @JsonIgnoreProperties(ignoreUnknown = true)
+        data class PriceLevel(val price: String? = null)
+    }
 }

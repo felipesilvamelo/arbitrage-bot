@@ -1,6 +1,7 @@
 package com.uniswap.lab.core.config
 
 import com.uniswap.lab.domain.models.PairConfig
+import com.uniswap.lab.domain.models.PairRebalanceConfig
 import com.uniswap.lab.domain.models.TokenDescriptor
 import org.springframework.boot.context.properties.ConfigurationProperties
 import org.springframework.stereotype.Component
@@ -126,6 +127,18 @@ class PairArbitrageProperties {
          * Ex: AERO/UNI/MORPHO = 2, cbBTC = 6. Padrão: 2.
          */
         var cexBaseDecimals: Int = 2,
+
+        /**
+         * Fração-alvo do portfólio CEX no token base (0.50 = 50%).
+         * null (padrão) = rebalance automático desabilitado para este par.
+         */
+        var rebalanceTargetBasePct: Double? = null,
+
+        /**
+         * Desvio máximo tolerado antes de rebalancear (0.15 = 15pp).
+         * Ignorado se rebalanceTargetBasePct for null.
+         */
+        var rebalanceThresholdPct: Double = 0.15,
     ) {
         /** Converte para o modelo de domínio imutável [PairConfig]. */
         fun toDomain(): PairConfig = PairConfig(
@@ -145,6 +158,9 @@ class PairArbitrageProperties {
             tradeSizeUsd         = tradeSizeUsd,
             cexBaseDecimals      = cexBaseDecimals,
             enabled              = enabled,
+            rebalance            = rebalanceTargetBasePct?.let {
+                PairRebalanceConfig(targetBasePct = it, thresholdPct = rebalanceThresholdPct)
+            },
         )
     }
 
