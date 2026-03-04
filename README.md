@@ -95,6 +95,8 @@ Orquestrador do par ETH/USDC. Loop event-driven acionado por eventos de Swap na 
 6. Guard: busca preço DEX fresco — cancela se spread expirou ou inverteu
 7. Executa hedge via `HedgedExecutionService.executeHedgedTrade()`
 
+**Toggle:** `arbitrage.eth-usdc.enabled: false` desativa o engine sem afetar altcoins (padrão: `true`).
+
 **Proteções:**
 - `GAS_RESERVE_ETH` = 0,010 ETH — DEX_SELL bloqueado se saldo ficaria abaixo disso
 - Kill-switch: cooldown de N min após K reverts consecutivos
@@ -273,6 +275,7 @@ arbitrage:
   profile: AGGRESSIVE           # CONSERVATIVE | MODERATE | AGGRESSIVE
 
   eth-usdc:
+    enabled: true               # false → desativa ETH/USDC (altcoins não são afetados)
     pool-fee: 500               # 0.05% — verificar liquidez antes de trocar
     pool-tick-spacing: 10
 
