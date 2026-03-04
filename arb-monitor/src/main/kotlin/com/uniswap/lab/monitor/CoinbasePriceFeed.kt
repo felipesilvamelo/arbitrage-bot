@@ -52,6 +52,9 @@ class CoinbasePriceFeed(
     /** Epoch ms do último tick recebido — usado pelo stale guard. */
     private val lastPriceUpdateMs = AtomicLong(0L)
 
+    /** Callback invocado a cada tick ETH-USD recebido do WebSocket Coinbase. */
+    var onPriceUpdate: ((BigDecimal) -> Unit)? = null
+
     /** Conta tentativas consecutivas de reconexão para backoff exponencial. */
     @Volatile private var reconnectAttempt = 0
 
@@ -124,6 +127,7 @@ class CoinbasePriceFeed(
                         if (productId == "ETH-USD") {
                             latestPrice.set(price)
                             lastPriceUpdateMs.set(System.currentTimeMillis())
+                            onPriceUpdate?.invoke(price)
                         }
                     }
                 } catch (ex: Exception) {

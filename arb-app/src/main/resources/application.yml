@@ -5,10 +5,11 @@ spring:
     banner-mode: off
 
 blockchain:
-  rpc-url:     ${BASE_RPC_URL:}
+  rpc-url:     ${BASE_RPC_URL:}   # https:// — também usado como wss:// para o feed DEX (scheme derivado)
   private-key: ${WALLET_PK}
   chain-id: 8453
   router-address: "0x79e48210f10Cf3A83c3c0A6ee538719294f97287"
+  pool-manager-address: "0x498581ff718922c3f8e6a244956af099b2652b2b"  # PoolManager V4 Base mainnet
 
 telegram:
   bot-token: ${TELEGRAM_BOT_TOKEN:}
