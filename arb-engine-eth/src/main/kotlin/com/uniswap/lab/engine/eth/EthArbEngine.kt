@@ -388,7 +388,7 @@ class EthArbEngine(
             stage   = "STRATEGY[HEDGE]",
             pair    = "ETH/USDC",
             side    = side,
-            sizeEth = tradeSizeEth.setScale(6, RoundingMode.HALF_UP).toPlainString(),
+            sizeBase = tradeSizeEth.setScale(6, RoundingMode.HALF_UP).toPlainString(),
             metrics = expectedMetrics,
             context = TradeContext(
                 wallet            = "Bot",
@@ -417,7 +417,7 @@ class EthArbEngine(
                 stage   = "HEDGE_DISPATCH",
                 pair    = "ETH/USDC",
                 side    = side,
-                sizeEth = tradeSizeEth.toPlainString(),
+                sizeBase = tradeSizeEth.toPlainString(),
                 error   = TradeError(reason = e.message ?: "Unknown Error"),
             )))
             consecutiveReverts += 1

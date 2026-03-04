@@ -10,6 +10,7 @@ import com.uniswap.lab.core.blockchain.WalletManager
 import com.uniswap.lab.core.config.ArbitrageProfileConfig
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.uniswap.lab.core.dashboard.DashboardTUI
+import com.uniswap.lab.core.exchange.CexInventoryService
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
 import com.uniswap.lab.core.monitor.PriceFeed
 import com.uniswap.lab.core.service.TelegramService
@@ -60,6 +61,7 @@ class ExecutionService(
     private val routerV2Address: String,
     private val txFactory:     TransactionFactory,
     private val wallet:        WalletManager,
+    private val cexInventory:  CexInventoryService,
     @Value("\${arbitrage.eth-usdc.pool-fee:500}")
     private val ethUsdcPoolFee: Int = 500,
     @Value("\${arbitrage.eth-usdc.pool-tick-spacing:10}")
@@ -289,7 +291,7 @@ class ExecutionService(
                 stage = "SIMULATION",
                 pair = "ETH/USDC",
                 side = side,
-                sizeEth = amount.toPlainString(),
+                sizeBase = amount.toPlainString(),
                 context = TradeContext(
                     wallet = credentials.address,
                     ethBalanceBefore = inventory.cachedEthBalance.toPlainString(),
@@ -322,7 +324,7 @@ class ExecutionService(
                 stage = "DISPATCH",
                 pair = "ETH/USDC",
                 side = side,
-                sizeEth = amount.toPlainString(),
+                sizeBase = amount.toPlainString(),
                 error = TradeError(reason = response.error?.message ?: "No txHash")
             )
             log.error(objectMapper.writeValueAsString(failEvent))
@@ -334,7 +336,7 @@ class ExecutionService(
             stage = "EXECUTION",
             pair = "ETH/USDC",
             side = side,
-            sizeEth = amount.toPlainString(),
+            sizeBase = amount.toPlainString(),
             metrics = expectedMetrics?.copy(txHash = txHash)
         )
         log.info(objectMapper.writeValueAsString(dispatchEvent))
@@ -350,7 +352,7 @@ class ExecutionService(
                     stage = "EXECUTION",
                     pair = "ETH/USDC",
                     side = side,
-                    sizeEth = amount.toPlainString(),
+                    sizeBase = amount.toPlainString(),
                     metrics = expectedMetrics?.copy(txHash = txHash) ?: TradeMetrics(
                         grossProfitUsd = "0", gasCostUsd = "0", netProfitUsd = "0", latencyMs = 0,
                         txHash = txHash
@@ -441,7 +443,7 @@ class ExecutionService(
                     stage = "EXECUTION",
                     pair = "ETH/USDC",
                     side = side,
-                    sizeEth = amount.toPlainString(),
+                    sizeBase = amount.toPlainString(),
                     metrics = expectedMetrics?.copy(txHash = txHash) ?: TradeMetrics(
                         grossProfitUsd = "0",
                         gasCostUsd = "0",
@@ -463,14 +465,40 @@ class ExecutionService(
                 )
                 log.info(objectMapper.writeValueAsString(successEvent))
 
-                // render() lê inventory.cachedEthBalance / cachedUsdcBalance → já atualizados acima
-                dashboard.render()
-                val p = priceNow ?: BigDecimal.ZERO
+                // Usa dexPrice como fallback para garantir que o patrimônio nunca apareça zerado
+                val p = priceNow ?: dexPrice
+
+                // Patrimônio consolidado DEX + CEX (mesma lógica do DashboardTUI)
+                val cexSnap    = cexInventory.snapshot()
+                val dexUsd     = ethBal.multiply(p).add(usdcBal).setScale(2, RoundingMode.HALF_UP)
+                val cexUsd     = if (cexSnap != null)
+                    cexSnap.ethBalance.multiply(p).add(cexSnap.usdBalance).setScale(2, RoundingMode.HALF_UP)
+                else BigDecimal.ZERO
+                val totalUsd   = dexUsd.add(cexUsd)
+
+                // P&L portfólio desde o início (%)
+                val initEthDex  = metrics.initialEthBalance.get()
+                val initUsdcDex = metrics.initialUsdcBalance.get()
+                val initEthCex  = metrics.initialCexEthBalance.get()
+                val initUsdcCex = metrics.initialCexUsdcBalance.get()
+                val gainPct: BigDecimal? =
+                    if (initEthDex != null && initUsdcDex != null && initEthCex != null && initUsdcCex != null) {
+                        val totalInitialUsd = initEthDex.multiply(p).add(initUsdcDex)
+                            .add(initEthCex.multiply(p)).add(initUsdcCex)
+                            .setScale(2, RoundingMode.HALF_UP)
+                        if (totalInitialUsd > BigDecimal.ZERO)
+                            totalUsd.subtract(totalInitialUsd)
+                                .divide(totalInitialUsd, 6, RoundingMode.HALF_UP)
+                                .multiply(BigDecimal("100")).setScale(4, RoundingMode.HALF_UP)
+                        else null
+                    } else null
+
                 telegram.sendTradeNotification(
                     side     = side,
                     amount   = amount.multiply(p).setScale(2, RoundingMode.HALF_UP),
                     deltaUsd = deltaEth.multiply(p).setScale(4, RoundingMode.HALF_UP),
-                    totalUsd = totalEthNow.multiply(p).setScale(2, RoundingMode.HALF_UP),
+                    totalUsd = totalUsd,
+                    gainPct  = gainPct,
                     txHash   = txHash,
                 )
                 return true
@@ -847,7 +875,7 @@ class ExecutionService(
                 stage   = "SIMULATION",
                 pair    = pair.id,
                 side    = side,
-                sizeEth = amount.toPlainString(),
+                sizeBase = amount.toPlainString(),
                 context = TradeContext(
                     wallet            = credentials.address,
                     ethBalanceBefore  = inventory.cachedEthBalance.toPlainString(),
@@ -874,7 +902,7 @@ class ExecutionService(
             val msg = response.error?.message ?: "No txHash"
             log.error(objectMapper.writeValueAsString(TradeEvent(
                 event = "TRADE_REVERT", stage = "DISPATCH",
-                pair = pair.id, side = side, sizeEth = amount.toPlainString(),
+                pair = pair.id, side = side, sizeBase = amount.toPlainString(),
                 error = TradeError(reason = msg)
             )))
             return PairTradeResult(success = false, revertReason = msg)
@@ -882,7 +910,7 @@ class ExecutionService(
 
         log.info(objectMapper.writeValueAsString(TradeEvent(
             event = "TRADE_DISPATCHED", stage = "EXECUTION",
-            pair = pair.id, side = side, sizeEth = amount.toPlainString(),
+            pair = pair.id, side = side, sizeBase = amount.toPlainString(),
             metrics = expectedMetrics?.copy(txHash = txHash)
         )))
 
@@ -897,7 +925,7 @@ class ExecutionService(
             val reason = fetchRevertReason(txHash)
             log.error(objectMapper.writeValueAsString(TradeEvent(
                 event = "TRADE_REVERT", stage = "EXECUTION",
-                pair = pair.id, side = side, sizeEth = amount.toPlainString(),
+                pair = pair.id, side = side, sizeBase = amount.toPlainString(),
                 metrics = expectedMetrics?.copy(txHash = txHash),
                 error = TradeError(reason = reason, gasUsed = receipt.gasUsed.toLong())
             )))
@@ -907,11 +935,10 @@ class ExecutionService(
 
         log.info(objectMapper.writeValueAsString(TradeEvent(
             event = "TRADE_SUCCESS", stage = "EXECUTION",
-            pair = pair.id, side = side, sizeEth = amount.toPlainString(),
+            pair = pair.id, side = side, sizeBase = amount.toPlainString(),
             metrics = expectedMetrics?.copy(txHash = txHash)
         )))
 
-        dashboard.render()
         return PairTradeResult(success = true, txHash = txHash)
     }
 

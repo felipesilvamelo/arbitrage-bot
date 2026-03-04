@@ -87,11 +87,6 @@ class CexInventoryService(
      */
     @Scheduled(fixedDelay = 60_000)
     fun updateCexMetrics() {
-        val snap = refreshBalances() ?: return
-        log.info(
-            "[CEX] ETH={} USD={}",
-            snap.ethBalance.setScale(6, RoundingMode.HALF_UP),
-            snap.usdBalance.setScale(2, RoundingMode.HALF_UP),
-        )
+        refreshBalances()
     }
 }

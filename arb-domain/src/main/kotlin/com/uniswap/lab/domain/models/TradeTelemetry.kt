@@ -6,7 +6,7 @@ data class TradeEvent(
     val timestamp: Long = System.currentTimeMillis(),
     val pair: String,
     val side: String,
-    val sizeEth: String,
+    val sizeBase: String,
     val metrics: TradeMetrics? = null,
     val context: TradeContext? = null,
     val error: TradeError? = null

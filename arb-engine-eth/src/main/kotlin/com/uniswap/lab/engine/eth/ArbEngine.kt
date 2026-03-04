@@ -272,7 +272,7 @@ class ArbEngine(
                 stage   = "STRATEGY[HEDGE]",
                 pair    = pair.id,
                 side    = side,
-                sizeEth = tradeSizeBase.setScale(6, RoundingMode.HALF_UP).toPlainString(),
+                sizeBase = tradeSizeBase.setScale(6, RoundingMode.HALF_UP).toPlainString(),
                 metrics = expectedMetrics,
                 context = TradeContext(
                     wallet            = "Bot",
@@ -298,7 +298,7 @@ class ArbEngine(
                 log.error(objectMapper.writeValueAsString(TradeEvent(
                     event = "TRADE_REVERT", stage = "HEDGE_DISPATCH",
                     pair = pair.id, side = side,
-                    sizeEth = tradeSizeBase.toPlainString(),
+                    sizeBase = tradeSizeBase.toPlainString(),
                     error = TradeError(reason = e.message ?: "Unknown Error"),
                 )))
                 consecutiveReverts++
@@ -314,11 +314,31 @@ class ArbEngine(
                     log.info("[{}] lockedSpread={}%  net=\${}  cexOrder={}",
                         pair.id, hedgeResult.lockedSpreadPct,
                         hedgeResult.netProfitUsd, hedgeResult.cexOrderId)
+
+                    // Patrimônio consolidado: DEX base×preço + DEX USDC + CEX USDC
+                    // (CEX base token não é rastreado individualmente — incluído via rebalance)
+                    val cexSnap    = cexInventory.snapshot()
+                    val dexBaseUsd = pairInventory.cachedBaseBalance.multiply(cexPrice)
+                        .setScale(2, RoundingMode.HALF_UP)
+                    val dexUsdc    = pairInventory.currentUsdcBalance()
+                        .setScale(2, RoundingMode.HALF_UP)
+                    val cexUsdc    = cexSnap?.usdBalance?.setScale(2, RoundingMode.HALF_UP)
+                        ?: BigDecimal.ZERO
+                    val totalUsd   = dexBaseUsd.add(dexUsdc).add(cexUsdc)
+
+                    val gainPct    = if (totalUsd > BigDecimal.ZERO)
+                        hedgeResult.netProfitUsd
+                            .divide(totalUsd, 6, RoundingMode.HALF_UP)
+                            .multiply(BigDecimal("100"))
+                            .setScale(4, RoundingMode.HALF_UP)
+                    else null
+
                     telegram.sendTradeNotification(
                         side     = "HEDGE_SUCCESS[${pair.id}/${direction.label}]",
                         amount   = tradeSizeUsd.setScale(2, RoundingMode.HALF_UP),
                         deltaUsd = hedgeResult.netProfitUsd,
-                        totalUsd = BigDecimal.ZERO,
+                        totalUsd = totalUsd,
+                        gainPct  = gainPct,
                         txHash   = hedgeResult.dexTxHash ?: "N/A",
                     )
                 }

@@ -6,11 +6,13 @@ import com.uniswap.lab.core.exchange.CoinbaseTradeClient
 import com.uniswap.lab.core.service.TelegramService
 import com.uniswap.lab.domain.models.PairConfig
 import org.slf4j.LoggerFactory
+import org.springframework.beans.factory.annotation.Value
 import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Service
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 @Service
 class RebalanceService(
@@ -18,8 +20,18 @@ class RebalanceService(
     private val cex: CoinbaseTradeClient,
     private val cexInventory: CexInventoryService,
     private val telegram: TelegramService,
+    @Value("\${arbitrage.rebalance.trade-cooldown-ms:600000}")
+    private val tradeCooldownMs: Long = 600_000L,
 ) {
     private val log = LoggerFactory.getLogger(RebalanceService::class.java)
+
+    // Timestamp do último trade hedgeado por par — rebalance bloqueado durante o cooldown
+    private val lastTradeMs = ConcurrentHashMap<String, Long>()
+
+    /** Chamado por [HedgedExecutionService] após cada trade confirmado com sucesso. */
+    fun notifyTrade(pairId: String) {
+        lastTradeMs[pairId] = System.currentTimeMillis()
+    }
 
     @Scheduled(fixedDelayString = "\${arbitrage.rebalance.check-interval-ms:300000}")
     fun checkAndRebalance() {
@@ -34,6 +46,17 @@ class RebalanceService(
 
     private fun rebalancePair(pair: PairConfig) {
         val cfg = pair.rebalance ?: return
+
+        // Cooldown pós-trade: não rebalancear enquanto o hedge recente ainda está "assentando"
+        val lastTrade = lastTradeMs[pair.id]
+        if (lastTrade != null) {
+            val elapsed = System.currentTimeMillis() - lastTrade
+            if (elapsed < tradeCooldownMs) {
+                log.debug("[REBALANCE] {} em cooldown pós-trade ({} s restantes) — skip.",
+                    pair.id, (tradeCooldownMs - elapsed) / 1000)
+                return
+            }
+        }
 
         // 1. Obter saldos CEX frescos
         val baseBalance = cexInventory.refreshBaseBalance(pair.baseToken.symbol)

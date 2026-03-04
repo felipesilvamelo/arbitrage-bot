@@ -1,5 +1,6 @@
 package com.uniswap.lab.core.engine
 
+import com.uniswap.lab.core.dashboard.DashboardTUI
 import com.uniswap.lab.core.exchange.CexInventoryService
 import com.uniswap.lab.core.exchange.CoinbaseTradeClient
 import com.uniswap.lab.core.journal.HedgeJournal
@@ -52,6 +53,8 @@ class HedgedExecutionService(
     private val telegram: TelegramService,
     private val metrics: ArbitrageMetrics,
     private val journal: HedgeJournal,
+    private val dashboard: DashboardTUI,
+    private val rebalance: RebalanceService,
     @Value("\${arbitrage.eth-usdc.pool-fee:500}")
     private val ethUsdcPoolFee: Int = 500,
     @Value("\${blockchain.gas-price-gwei:0.1}")
@@ -192,6 +195,7 @@ class HedgedExecutionService(
             )
             metrics.recordHedgeTrade(BigDecimal.ZERO, false)
             cexInventory.refreshBalances()
+            dashboard.render()
             return HedgeResult(success = false, cexOrderId = cexResult.orderId)
         }
 
@@ -211,6 +215,7 @@ class HedgedExecutionService(
             )
             metrics.recordHedgeTrade(BigDecimal.ZERO, false)
             cexInventory.refreshBalances()
+            dashboard.render()
             return HedgeResult(
                 success    = true,
                 cexOrderId = orderId,
@@ -221,6 +226,7 @@ class HedgedExecutionService(
         if (!dexSuccess && (cexResult == null || !cexResult.filled)) {
             log.warn("[HEDGE] Both legs failed — no position opened.")
             metrics.recordHedgeTrade(BigDecimal.ZERO, false)
+            dashboard.render()
             return HedgeResult(success = false)
         }
 
@@ -264,9 +270,10 @@ class HedgedExecutionService(
         }
 
         metrics.recordHedgeTrade(netProfitUsd, true)
+        rebalance.notifyTrade("ETH/USDC")
 
         log.info(
-            "[HEDGE] HEDGE_SUCCESS  side={}  size={} ETH  dexPrice={}  cexFill={}  " +
+            "[HEDGE][ETH/USDC] HEDGE_SUCCESS  side={}  size={} ETH  dexPrice={}  cexFill={}  " +
             "lockedSpread={}%  cexFee={}  net=\${}",
             direction.label,
             amount.setScale(6, RoundingMode.HALF_UP),
@@ -279,6 +286,7 @@ class HedgedExecutionService(
 
         journal.clear()
         cexInventory.refreshBalances()
+        dashboard.render()
 
         return HedgeResult(
             success            = true,
@@ -409,6 +417,7 @@ class HedgedExecutionService(
             )
             metrics.recordHedgeTrade(BigDecimal.ZERO, false)
             cexInventory.refreshBalances()
+            dashboard.render()
             return HedgeResult(success = false, cexOrderId = cexResult.orderId)
         }
 
@@ -424,12 +433,14 @@ class HedgedExecutionService(
             )
             metrics.recordHedgeTrade(BigDecimal.ZERO, false)
             cexInventory.refreshBalances()
+            dashboard.render()
             return HedgeResult(success = true, cexOrderId = orderId, splitFill = true)
         }
 
         if (!dexSuccess && (cexResult == null || !cexResult.filled)) {
             log.warn("[HEDGE][{}] Ambas as pernas falharam.", pair.id)
             metrics.recordHedgeTrade(BigDecimal.ZERO, false)
+            dashboard.render()
             return HedgeResult(success = false)
         }
 
@@ -461,6 +472,7 @@ class HedgedExecutionService(
         }
 
         metrics.recordHedgeTrade(netProfitUsd, true)
+        rebalance.notifyTrade(pair.id)
         log.info(
             "[HEDGE][{}] HEDGE_SUCCESS  side={}  size={}  dex={}  cex={}  spread={}%  net=\${}",
             pair.id, direction.label, amount.setScale(6, RoundingMode.HALF_UP),
@@ -470,6 +482,7 @@ class HedgedExecutionService(
 
         journal.clear()
         cexInventory.refreshBalances()
+        dashboard.render()
 
         return HedgeResult(
             success            = true,
