@@ -151,45 +151,24 @@ arbitrage:
   #   Separados por vírgula. Ex: "SOL-USD,DOGE-USD"
   # ──────────────────────────────────────────────────────────────────────────
   multi-pair:
-    extra-price-feed-products: "AERO-USD,DEGEN-USD,VIRTUAL-USD"  # produtos CEX para feeds dos novos pares
+    # Feeds adicionais além do padrão (ETH-USD, CBETH-USD, LINK-USD, UNI-USD, ENA-USD).
+    # UNI-USD já é padrão — não precisa repetir aqui.
+    extra-price-feed-products: "CBBTC-USD,MORPHO-USD,ONDO-USD"
 
     pairs:
-      # ── LINK / USDC ──────────────────────────────────────────────────────
-      # Pool Uniswap V4 Base: fee=3000 (0.3%), tickSpacing=60
-      # CEX: Coinbase Advanced Trade, produto LINK-USDC
-      - id: "LINK/USDC"
+      # ── cbBTC / USDC ──────────────────────────────────────────────────────
+      # Coinbase Wrapped BTC — produto nativo da Coinbase, 8 decimais.
+      # Pool Uniswap V4 Base: fee=500 (0.05%), tickSpacing=10 — confirmado on-chain.
+      # $8.6M TVL · ~$6M volume/dia. Fee baixo + BTC volátil = melhor candidato.
+      # CEX: Coinbase Advanced Trade, produto CBBTC-USDC
+      # ✅ Endereço verificado: basescan.org/token/0xcbB7C0000aB88B473b1f5AFd9ef808440eed33Bf
+      - id: "CBBTC/USDC"
         enabled: false              # ← mude para true para ativar
-        # trade-size-usd: 100.00   # ← descomente para usar tamanho fixo em vez do tradeSizeFactor
+        # trade-size-usd: 100.00   # ← descomente para tamanho fixo em USD
         base-token:
-          symbol:   "LINK"
-          address:  "0x88Fb150BDc53A65fe94Dea0c9BA0a6dAf8C6e19"
-          decimals: 18
-        quote-token:
-          symbol:   "USDC"
-          address:  "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
-          decimals: 6
-        pool-fee:          3000     # 0.30%
-        pool-tick-spacing: 60
-        hooks-address:     "0x0000000000000000000000000000000000000000"
-        cex-trading-product-id:   "LINK-USDC"
-        cex-price-feed-product-id: "LINK-USD"
-        gas-reserve-eth:       0.010
-        min-quote-to-buy:      20.00
-        min-cex-quote-reserve: 20.00
-        min-cex-base-reserve:  0
-        tick-interval-ms:      2000
-
-      # ── cbETH / USDC ─────────────────────────────────────────────────────
-      # Pool Uniswap V4 Base: fee=500 (0.05%), tickSpacing=10
-      # cbETH é pegged a ETH — pool mais concentrada, spread menor.
-      # CEX: Coinbase Advanced Trade, produto CBETH-USDC
-      - id: "CBETH/USDC"
-        enabled: false              # ← mude para true para ativar
-        # trade-size-usd: 100.00   # ← descomente para usar tamanho fixo em vez do tradeSizeFactor
-        base-token:
-          symbol:   "cbETH"
-          address:  "0x2Ae3F1Ec7F1F5012CFEab0185bfc7aa3cf0DEc22"
-          decimals: 18
+          symbol:   "cbBTC"
+          address:  "0xcbB7C0000aB88B473b1f5AFd9ef808440eed33Bf"
+          decimals: 8              # BTC usa 8 decimais — diferente dos outros pares
         quote-token:
           symbol:   "USDC"
           address:  "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
@@ -197,89 +176,89 @@ arbitrage:
         pool-fee:          500      # 0.05%
         pool-tick-spacing: 10
         hooks-address:     "0x0000000000000000000000000000000000000000"
-        cex-trading-product-id:   "CBETH-USDC"
-        cex-price-feed-product-id: "CBETH-USD"
+        cex-trading-product-id:    "CBBTC-USDC"
+        cex-price-feed-product-id: "CBBTC-USD"
+        gas-reserve-eth:       0.00001  # reserva mínima de cbBTC (~$1) — gás é pago em ETH
+        min-quote-to-buy:      20.00
+        min-cex-quote-reserve: 20.00
+        min-cex-base-reserve:  0
+        tick-interval-ms:      2000
+
+      # ── UNI / USDC ────────────────────────────────────────────────────────
+      # Token de governança da Uniswap — ERC-20 bridgeado para Base.
+      # Pool Uniswap V4 Base: fee=3000 (0.3%) provável — o startup valida on-chain.
+      # CEX: Coinbase Advanced Trade, produto UNI-USDC
+      # ✅ Endereço verificado: basescan.org/token/0xc3de830ea07524a0761646a6a4e4be0e114a3c83
+      - id: "UNI/USDC"
+        enabled: false              # ← mude para true para ativar
+        # trade-size-usd: 100.00   # ← descomente para tamanho fixo em USD
+        base-token:
+          symbol:   "UNI"
+          address:  "0xc3de830ea07524a0761646a6a4e4be0e114a3c83"
+          decimals: 18
+        quote-token:
+          symbol:   "USDC"
+          address:  "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+          decimals: 6
+        pool-fee:          3000     # 0.30% — startup corrige se divergir
+        pool-tick-spacing: 60
+        hooks-address:     "0x0000000000000000000000000000000000000000"
+        cex-trading-product-id:    "UNI-USDC"
+        cex-price-feed-product-id: "UNI-USD"
         gas-reserve-eth:       0.010
         min-quote-to-buy:      20.00
         min-cex-quote-reserve: 20.00
         min-cex-base-reserve:  0
         tick-interval-ms:      2000
 
-      # ── AERO / USDC ───────────────────────────────────────────────────────
-      # Token nativo do Aerodrome Finance (Base mainnet).
-      # Pool Uniswap V4 Base: fee=10000 (1.0%), tickSpacing=200
-      # ⚠ Verificar pool-fee e pool-tick-spacing corretos para a pool V4 real antes de ativar.
-      # CEX: Coinbase Advanced Trade, produto AERO-USDC
-      - id: "AERO/USDC"
-        enabled: false              # ← mude para true para ativar
-        # trade-size-usd: 100.00   # ← descomente para usar tamanho fixo em vez do tradeSizeFactor
+      # ── MORPHO / USDC ─────────────────────────────────────────────────────
+      # Token do protocolo Morpho — nativo em Base, integrado com Coinbase para USDC lending.
+      # Pool Uniswap V4 Base: fee=3000 (0.3%) provável — o startup valida on-chain.
+      # CEX: Coinbase Advanced Trade, produto MORPHO-USDC
+      # ⚠ Verificar endereço em basescan.org antes de ativar — execute approve-new-pairs.sh primeiro.
+      - id: "MORPHO/USDC"
+        enabled: false              # ← mude para true após verificar endereço e aprovar
+        # trade-size-usd: 100.00   # ← descomente para tamanho fixo em USD
         base-token:
-          symbol:   "AERO"
-          address:  "0x940181a94A35A4569E4529A3CDfB74e38FD98631"
+          symbol:   "MORPHO"
+          address:  "0xBAa5CC21fd487B8Fcc2F632f8F4E3A9B8fC6b21B"  # ⚠ verificar em basescan.org
           decimals: 18
         quote-token:
           symbol:   "USDC"
           address:  "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
           decimals: 6
-        pool-fee:          10000    # 1.0%
-        pool-tick-spacing: 200
+        pool-fee:          3000     # 0.30% — startup corrige se divergir
+        pool-tick-spacing: 60
         hooks-address:     "0x0000000000000000000000000000000000000000"
-        cex-trading-product-id:   "AERO-USDC"
-        cex-price-feed-product-id: "AERO-USD"
+        cex-trading-product-id:    "MORPHO-USDC"
+        cex-price-feed-product-id: "MORPHO-USD"
         gas-reserve-eth:       0.010
         min-quote-to-buy:      20.00
         min-cex-quote-reserve: 20.00
         min-cex-base-reserve:  0
         tick-interval-ms:      2000
 
-      # ── DEGEN / USDC ──────────────────────────────────────────────────────
-      # Token memético da Base (farcaster community token).
-      # Pool Uniswap V4 Base: fee=10000 (1.0%), tickSpacing=200
-      # ⚠ Verificar pool-fee e pool-tick-spacing corretos para a pool V4 real antes de ativar.
-      # CEX: Coinbase Advanced Trade, produto DEGEN-USDC
-      - id: "DEGEN/USDC"
-        enabled: false              # ← mude para true para ativar
-        # trade-size-usd: 100.00   # ← descomente para usar tamanho fixo em vez do tradeSizeFactor
+      # ── ONDO / USDC ───────────────────────────────────────────────────────
+      # Token de governança da Ondo Finance (RWA — tokenized US Treasuries).
+      # Pool Uniswap V4 Base: a confirmar — o startup valida on-chain.
+      # CEX: Coinbase Advanced Trade, produto ONDO-USDC
+      # ⚠ Verificar endereço Base em basescan.org antes de ativar — execute approve-new-pairs.sh primeiro.
+      - id: "ONDO/USDC"
+        enabled: false              # ← mude para true após verificar endereço e aprovar
+        # trade-size-usd: 100.00   # ← descomente para tamanho fixo em USD
         base-token:
-          symbol:   "DEGEN"
-          address:  "0x4ed4E862860beD51a9570b96d89aF5E1B0Efefed"
+          symbol:   "ONDO"
+          address:  "0xfAbA6f8e4a5E8Ab82F62fe7C39859FA577269BE3"  # ⚠ endereço Ethereum — verificar versão Base em basescan.org
           decimals: 18
         quote-token:
           symbol:   "USDC"
           address:  "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
           decimals: 6
-        pool-fee:          10000    # 1.0%
-        pool-tick-spacing: 200
+        pool-fee:          3000     # 0.30% — startup corrige se divergir
+        pool-tick-spacing: 60
         hooks-address:     "0x0000000000000000000000000000000000000000"
-        cex-trading-product-id:   "DEGEN-USDC"
-        cex-price-feed-product-id: "DEGEN-USD"
-        gas-reserve-eth:       0.010
-        min-quote-to-buy:      20.00
-        min-cex-quote-reserve: 20.00
-        min-cex-base-reserve:  0
-        tick-interval-ms:      2000
-
-      # ── VIRTUAL / USDC ────────────────────────────────────────────────────
-      # Token de protocolo de agentes de IA (Virtuals Protocol).
-      # Pool Uniswap V4 Base: fee=10000 (1.0%), tickSpacing=200
-      # ⚠ Verificar pool-fee e pool-tick-spacing corretos para a pool V4 real antes de ativar.
-      # CEX: Coinbase Advanced Trade, produto VIRTUAL-USDC
-      - id: "VIRTUAL/USDC"
-        enabled: false              # ← mude para true para ativar
-        # trade-size-usd: 100.00   # ← descomente para usar tamanho fixo em vez do tradeSizeFactor
-        base-token:
-          symbol:   "VIRTUAL"
-          address:  "0x0b3e328455c4059EEb9e3f84b5543F74E24e7E1b"
-          decimals: 18
-        quote-token:
-          symbol:   "USDC"
-          address:  "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
-          decimals: 6
-        pool-fee:          10000    # 1.0%
-        pool-tick-spacing: 200
-        hooks-address:     "0x0000000000000000000000000000000000000000"
-        cex-trading-product-id:   "VIRTUAL-USDC"
-        cex-price-feed-product-id: "VIRTUAL-USD"
+        cex-trading-product-id:    "ONDO-USDC"
+        cex-price-feed-product-id: "ONDO-USD"
         gas-reserve-eth:       0.010
         min-quote-to-buy:      20.00
         min-cex-quote-reserve: 20.00
