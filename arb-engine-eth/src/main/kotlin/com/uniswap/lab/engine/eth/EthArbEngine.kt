@@ -13,6 +13,8 @@ import com.uniswap.lab.core.engine.HedgedExecutionService
 import com.uniswap.lab.core.engine.InventorySnapshot
 import com.uniswap.lab.core.exchange.CexInventoryService
 import com.uniswap.lab.monitor.CoinbasePriceFeed
+import com.uniswap.lab.monitor.UniswapDexPriceFeed
+import jakarta.annotation.PostConstruct
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.boot.context.event.ApplicationReadyEvent
@@ -22,6 +24,7 @@ import org.springframework.stereotype.Service
 import java.math.BigDecimal
 import java.math.BigInteger
 import java.math.RoundingMode
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Orquestrador central do loop de arbitragem CEX/DEX (tick: 500 ms).
@@ -50,6 +53,7 @@ class EthArbEngine(
     private val hedgedExecution:  HedgedExecutionService,
     private val cexInventory:     CexInventoryService,
     private val priceFeed:        CoinbasePriceFeed,
+    private val dexFeed:          UniswapDexPriceFeed,
     private val metrics:          ArbitrageMetrics,
     private val objectMapper:     ObjectMapper,
     @Value("\${arbitrage.max-consecutive-reverts:5}")
@@ -60,8 +64,23 @@ class EthArbEngine(
     private val minCexUsdReserve: BigDecimal = BigDecimal("20.00"),
     @Value("\${hedge.min-cex-eth-reserve:0.005}")
     private val minCexEthReserve: BigDecimal = BigDecimal("0.005"),
+    @Value("\${coinbase.taker-fee-pct:0.006}")
+    private val cexTakerFeePct: BigDecimal = BigDecimal("0.006"),
+    @Value("\${arbitrage.eth-usdc.pool-fee:500}")
+    private val ethUsdcPoolFee: Int = 500,
+    @Value("\${arbitrage.eth-usdc.pool-tick-spacing:10}")
+    private val ethUsdcTickSpacing: Int = 10,
+    @Value("\${arbitrage.cooldown-between-trades-ms:3000}")
+    private val cooldownBetweenTradesMs: Long = 3_000L,
+    @Value("\${blockchain.gas-price-gwei:0.1}")
+    private val gasPriceGwei: Double = 0.1,
 ) {
     private val log = LoggerFactory.getLogger(EthArbEngine::class.java)
+
+    // gas price em wei (lazy: avaliado após Spring injetar gasPriceGwei)
+    private val GAS_PRICE: BigInteger by lazy {
+        BigDecimal(gasPriceGwei.toString()).multiply(BigDecimal("1000000000")).toBigInteger()
+    }
 
     @Volatile private var startupComplete   = false
     @Volatile private var lastTradeTime     = 0L
@@ -70,16 +89,16 @@ class EthArbEngine(
     @Volatile private var consecutiveReverts = 0
     @Volatile private var cooldownUntil     = 0L
 
+    // ─── Throttle para avaliações event-driven ────────────────────────────────
+    private val lastEvaluateMs = AtomicLong(0L)
+    private val THROTTLE_MS    = 100L
+
     companion object {
-        private val GAS_PRICE = BigInteger.valueOf(100_000_000L) // 0.1 gwei
         // Estimativa conservadora para cálculo de custo no dynamic floor.
         // GAS_LIMIT real de envio (2M) fica em ExecutionService.
         private val GAS_LIMIT   = BigInteger.valueOf(200_000L)
         private val WEI_PER_ETH = BigDecimal("1e18")
         private val HUNDRED     = BigDecimal("100")
-
-        // ── Custo da pool de execução ────────────────────────────────────────
-        private val POOL_FEE_PCT = BigDecimal("0.0030")  // 0.3%
 
         // ── Dimensionamento de trades ────────────────────────────────────────
         private val MIN_USDC_TO_BUY = BigDecimal("10.00")  // USDC mínimo para DEX_BUY
@@ -93,9 +112,31 @@ class EthArbEngine(
         private val PRICE_IMPACT_EST_PCT = BigDecimal("0.0005")  // 0.05% (5 bps)
 
         // ── Throttles ────────────────────────────────────────────────────────
-        private const val COOLDOWN_MS          = 10_000L
         private const val SKIP_LOG_INTERVAL_MS = 5_000L
         private const val STATUS_LOG_INTERVAL_MS = 600_000L
+    }
+
+    // ─── Inicialização ────────────────────────────────────────────────────────
+
+    /**
+     * Registra callbacks de atualização de preço nos feeds DEX e CEX.
+     * Chamado automaticamente pelo Spring antes do ApplicationReadyEvent.
+     */
+    @PostConstruct
+    fun init() {
+        dexFeed.onPriceUpdate   = { _ -> throttledEvaluate() }
+        priceFeed.onPriceUpdate = { _ -> throttledEvaluate() }
+    }
+
+    /**
+     * Dispara [evaluate] respeitando o throttle de [THROTTLE_MS] ms.
+     * Evita avaliações redundantes quando DEX e CEX emitem ticks simultâneos.
+     */
+    private fun throttledEvaluate() {
+        val now = System.currentTimeMillis()
+        if (now - lastEvaluateMs.get() < THROTTLE_MS) return
+        lastEvaluateMs.set(now)
+        evaluate()
     }
 
     // ─── Startup ──────────────────────────────────────────────────────────────
@@ -128,12 +169,27 @@ class EthArbEngine(
                     .setScale(8, RoundingMode.HALF_UP)
                 metrics.setInitialBalances(eth, usdc, totalEth)
                 log.info(
-                    "[DELTA] Patrimônio inicial — {} ETH  ({} ETH + {} USDC @ {} USD/ETH)",
+                    "[DELTA] Patrimônio inicial DEX — {} ETH  ({} ETH + {} USDC @ {} USD/ETH)",
                     totalEth.toPlainString(),
                     eth.setScale(6, RoundingMode.HALF_UP),
                     usdc.setScale(2, RoundingMode.HALF_UP),
                     price.setScale(2, RoundingMode.HALF_UP),
                 )
+
+                // Captura saldos CEX iniciais para patrimônio consolidado no dashboard
+                try {
+                    val cexSnap = cexInventory.snapshot() ?: cexInventory.refreshBalances()
+                    if (cexSnap != null) {
+                        metrics.setInitialCexBalances(cexSnap.ethBalance, cexSnap.usdBalance)
+                        log.info(
+                            "[DELTA] Patrimônio inicial CEX — {} ETH  {} USDC",
+                            cexSnap.ethBalance.setScale(6, RoundingMode.HALF_UP),
+                            cexSnap.usdBalance.setScale(2, RoundingMode.HALF_UP),
+                        )
+                    }
+                } catch (ex: Exception) {
+                    log.warn("[DELTA] Falha ao capturar saldos CEX iniciais: {}", ex.message)
+                }
             } else {
                 log.warn("[DELTA] Preço CEX indisponível no startup — fallback via updatePortfolioMetrics em 60 s.")
             }
@@ -167,35 +223,46 @@ class EthArbEngine(
         inventory.updatePortfolioMetrics()
     }
 
-    // ─── Main loop (500 ms) ───────────────────────────────────────────────────
+    // ─── Main loop (event-driven + fallback 2 s) ─────────────────────────────
 
     /**
-     * Loop de avaliação de arbitragem hedge (tick: 500 ms).
+     * Avaliação de arbitragem — disparada por eventos de preço (DEX/CEX) ou pelo fallback.
      *
      * Fluxo:
-     *   1. Lê saldos DEX + preços CEX/DEX
+     *   1. Lê saldos DEX + preço CEX; lê preço DEX do cache [UniswapDexPriceFeed]
      *   2. Calcula spread e direção
      *   3. Filtra: saldo mínimo DEX, dynamicFloor, lucro mínimo
      *   4. Verifica saldo CEX
-     *   5. Guard de spread fresco (pré-assinatura)
+     *   5. Guard de spread fresco via eth_call (pré-assinatura)
      *   6. Executa hedge dual-leg via [HedgedExecutionService]
      */
-    @Scheduled(fixedDelay = 500)
+    @Scheduled(fixedDelay = 2000)
+    fun fallbackEvaluate() = throttledEvaluate()
+
+    @Synchronized
     fun evaluate() {
         if (!startupComplete) return
 
         val now = System.currentTimeMillis()
         if (now < cooldownUntil) {
-            log.info("[IDLE] Em cooldown até {} (faltam {} ms).", cooldownUntil, cooldownUntil - now)
+            val remainingMs = cooldownUntil - now
+            log.info("[IDLE] Em cooldown por {} min ({} ms).", remainingMs / 60_000, remainingMs)
             return
         }
-        if (now - lastTradeTime < COOLDOWN_MS) return
+        if (now - lastTradeTime < cooldownBetweenTradesMs) return
 
         // ── 1. Saldo ETH e preços ─────────────────────────────────────────────
         val ethBalance = execution.withRetry("getEthBalance") { inventory.getEthBalance() } ?: return
         val cexPrice   = priceFeed.getLatestPrice() ?: return
         val start      = System.currentTimeMillis()
-        val dexPrice   = execution.withRetry("fetchDexPrice") { execution.fetchDexPrice() } ?: return
+
+        // Preço DEX lido do cache (zero eth_call no hot-path).
+        // Se o feed estiver stale (>30 s sem swap), aguarda reconexão do WebSocket.
+        if (dexFeed.isStale()) {
+            log.debug("[DEX-FEED] Preço DEX desatualizado — ciclo pausado.")
+            return
+        }
+        val dexPrice = dexFeed.latestPrice().takeIf { it > BigDecimal.ZERO } ?: return
 
         val spread    = cexPrice.subtract(dexPrice).abs().divide(cexPrice, 8, RoundingMode.HALF_UP)
         val direction = TradeDirection.from(cexPrice, dexPrice)
@@ -240,20 +307,22 @@ class EthArbEngine(
         val gasCostUsd   = BigDecimal(GAS_LIMIT.multiply(GAS_PRICE))
             .divide(WEI_PER_ETH, 18, RoundingMode.HALF_UP)
             .multiply(cexPrice).setScale(4, RoundingMode.HALF_UP)
-        val poolFeeUsd   = POOL_FEE_PCT.multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
+        val poolFeePct   = BigDecimal(ethUsdcPoolFee).divide(BigDecimal("1000000"), 8, RoundingMode.HALF_UP)
+        val poolFeeUsd   = poolFeePct.multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
+        val cexFeeUsd    = cexTakerFeePct.multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
 
         // ── 5. Filtro de spread (dynamicFloor puro) ───────────────────────────
-        val dynamicFloor = inventory.calculateDynamicMinSpread(tradeSizeUsd, gasCostUsd, poolFeeUsd)
+        val dynamicFloor = inventory.calculateDynamicMinSpread(tradeSizeUsd, gasCostUsd, poolFeeUsd, cexFeeUsd)
         if (spread <= dynamicFloor) return
 
         // ── 6. Lucro esperado e filtro de mínimo ──────────────────────────────
         val profitUsd      = spread.multiply(cexPrice).multiply(tradeSizeEth).setScale(4, RoundingMode.HALF_UP)
         val priceImpactUsd = PRICE_IMPACT_EST_PCT.multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
         val netProfitUsd   = profitUsd
-            .subtract(poolFeeUsd).subtract(gasCostUsd).subtract(priceImpactUsd)
+            .subtract(poolFeeUsd).subtract(gasCostUsd).subtract(cexFeeUsd).subtract(priceImpactUsd)
             .setScale(4, RoundingMode.HALF_UP)
         if (netProfitUsd < strategySettings.minNetProfitUsd) {
-            logSkipMargin(side, spread, profitUsd, poolFeeUsd.add(gasCostUsd), netProfitUsd,
+            logSkipMargin(side, spread, profitUsd, poolFeeUsd.add(gasCostUsd).add(cexFeeUsd), netProfitUsd,
                 priceImpactUsd, tradeSizeEth, ethBalance, walletUsdc, dexPrice, cexPrice)
             return
         }
@@ -318,8 +387,8 @@ class EthArbEngine(
                 usdcBalanceBefore = walletUsdc.toPlainString(),
                 usdcAllowance     = "N/A",
                 dexPrice          = freshDexPrice.toPlainString(),
-                poolFee           = 3000,
-                poolTickSpacing   = 60,
+                poolFee           = ethUsdcPoolFee,
+                poolTickSpacing   = ethUsdcTickSpacing,
             ),
         )))
 

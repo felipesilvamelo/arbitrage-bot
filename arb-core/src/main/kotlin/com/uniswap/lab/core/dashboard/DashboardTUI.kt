@@ -182,6 +182,51 @@ class DashboardTUI(
                 appendLine(pad("CEX USDC", "\$${cexSnap.usdBalance.setScale(2, RoundingMode.HALF_UP).toPlainString()}"))
             }
 
+            // ── 6. Patrimônio consolidado (DEX + CEX) ─────────────────────────
+            // P&L calculado com o MESMO preço atual nos dois lados (elimina ruído de preço).
+            // Formula: totalAtual = (ethDEX + usdcDEX/P) + (ethCEX + usdcCEX/P)
+            //          totalInicial = (ethDEX₀ + usdcDEX₀/P) + (ethCEX₀ + usdcCEX₀/P)
+            val initCexEth  = metrics.initialCexEthBalance.get()
+            val initCexUsdc = metrics.initialCexUsdcBalance.get()
+
+            appendLine("╠${border}╣")
+            if (cexPrice != null && cexPrice > BigDecimal.ZERO && cexSnap != null) {
+                val cexCurrentEth = cexSnap.ethBalance
+                    .add(cexSnap.usdBalance.divide(cexPrice, 8, RoundingMode.HALF_UP))
+                    .setScale(8, RoundingMode.HALF_UP)
+
+                val totalCurrent = (currentTotal ?: BigDecimal.ZERO).add(cexCurrentEth)
+                    .setScale(8, RoundingMode.HALF_UP)
+
+                appendLine(pad("Total (DEX+CEX)", "${totalCurrent.toPlainString()} ETH"))
+
+                if (initialAtCurrentPrice != null && initCexEth != null && initCexUsdc != null) {
+                    val cexInitialAtCurrentPrice = initCexEth
+                        .add(initCexUsdc.divide(cexPrice, 8, RoundingMode.HALF_UP))
+                        .setScale(8, RoundingMode.HALF_UP)
+                    val totalInitial = initialAtCurrentPrice.add(cexInitialAtCurrentPrice)
+                        .setScale(8, RoundingMode.HALF_UP)
+
+                    if (totalInitial > BigDecimal.ZERO) {
+                        val delta = totalCurrent.subtract(totalInitial).setScale(8, RoundingMode.HALF_UP)
+                        val pct   = delta.divide(totalInitial, 6, RoundingMode.HALF_UP)
+                            .multiply(BigDecimal("100")).setScale(4, RoundingMode.HALF_UP)
+                        appendLine(padColored("P&L Total (Δ)", "${sign(delta)}${delta.toPlainString()} ETH", pnlColor(delta)))
+                        appendLine(padColored("P&L Total (%)", "${sign(pct)}${pct.toPlainString()}%", pnlColor(pct)))
+                    } else {
+                        appendLine(pad("P&L Total (Δ)", "--"))
+                        appendLine(pad("P&L Total (%)", "--"))
+                    }
+                } else {
+                    appendLine(pad("P&L Total (Δ)", "--"))
+                    appendLine(pad("P&L Total (%)", "--"))
+                }
+            } else {
+                appendLine(pad("Total (DEX+CEX)", "--"))
+                appendLine(pad("P&L Total (Δ)", "--"))
+                appendLine(pad("P&L Total (%)", "--"))
+            }
+
             // ── 6. Skips DEX_BUY ──────────────────────────────────────────────
             appendLine("╠${border}╣")
             if (usdcSkips > 0L) {

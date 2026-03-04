@@ -1,0 +1,151 @@
+package com.uniswap.lab.core.config
+
+import com.uniswap.lab.domain.models.PairConfig
+import com.uniswap.lab.domain.models.TokenDescriptor
+import org.springframework.boot.context.properties.ConfigurationProperties
+import org.springframework.stereotype.Component
+import java.math.BigDecimal
+
+/**
+ * Propriedades de configuração para pares de arbitragem alternativos (altcoins).
+ *
+ * Lidas do YAML sob `arbitrage.multi-pair.pairs`.
+ * Cada entrada com `enabled: true` gera um [ArbEngine] ativo via
+ * [com.uniswap.lab.app.config.PairEngineConfig].
+ *
+ * O par ETH/USDC NÃO é configurado aqui — continua gerenciado pelo [EthArbEngine]
+ * com suas constantes hardcoded (backward compat total).
+ *
+ * Exemplo YAML:
+ * ```yaml
+ * arbitrage:
+ *   multi-pair:
+ *     pairs:
+ *       - id: "LINK/USDC"
+ *         enabled: false          # toggle — true para ativar
+ *         base-token:
+ *           symbol: "LINK"
+ *           address: "0x88Fb150BDc53A65fe94Dea0c9BA0a6dAf8C6e19"
+ *           decimals: 18
+ *         ...
+ * ```
+ */
+@Component
+@ConfigurationProperties(prefix = "arbitrage.multi-pair")
+class PairArbitrageProperties {
+
+    /** Lista de pares alternativos configurados. Vazia por padrão (sem altcoins). */
+    var pairs: List<PairProperties> = emptyList()
+
+    /** Converte as propriedades do par para o modelo de domínio [PairConfig]. */
+    fun activePairs(): List<PairConfig> =
+        pairs.filter { it.enabled }.map { it.toDomain() }
+
+    /** Todos os pares (incluindo desativados) — para aprovações no startup. */
+    fun allConfiguredPairs(): List<PairConfig> = pairs.map { it.toDomain() }
+
+    // ─── Propriedades do par ─────────────────────────────────────────────────
+
+    data class PairProperties(
+        /** Identificador único do par (ex: "LINK/USDC"). */
+        var id: String = "",
+
+        /**
+         * Toggle de ativação.
+         * false (padrão) = engine não criado, zero overhead de CPU/memória/RPC.
+         * true           = engine ativo, disputa slots de execução com o par ETH.
+         */
+        var enabled: Boolean = false,
+
+        /** Token base (o que o bot compra/vende no DEX). */
+        var baseToken: TokenProperties = TokenProperties(),
+
+        /** Token cotação — sempre USDC neste bot. */
+        var quoteToken: TokenProperties = TokenProperties(
+            symbol  = "USDC",
+            address = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+            decimals = 6,
+        ),
+
+        // ── Pool Uniswap V4 ──────────────────────────────────────────────────
+
+        /** Fee tier da pool em bps × 100 (500 = 0.05%, 3000 = 0.3%, 10000 = 1%). */
+        var poolFee: Int = 3000,
+
+        /** Tick spacing da pool (10 para 0.05%, 60 para 0.3%, 200 para 1%). */
+        var poolTickSpacing: Int = 60,
+
+        /** Endereço dos hooks (zero address = sem hooks). */
+        var hooksAddress: String = "0x0000000000000000000000000000000000000000",
+
+        // ── CEX ──────────────────────────────────────────────────────────────
+
+        /**
+         * Produto da Advanced Trade API para COLOCAÇÃO DE ORDENS.
+         * Ex: "LINK-USDC", "CBETH-USDC"
+         * ⚠ Verifique disponibilidade em: https://api.coinbase.com/api/v3/brokerage/products
+         */
+        var cexTradingProductId: String = "",
+
+        /**
+         * Produto do WebSocket exchange para LEITURA DE PREÇO.
+         * Usa USD (não USDC) — o exchange WebSocket não tem pares USDC.
+         * Ex: "LINK-USD", "CBETH-USD"
+         */
+        var cexPriceFeedProductId: String = "",
+
+        // ── Limites operacionais ─────────────────────────────────────────────
+
+        /**
+         * ETH mínimo a manter para cobrir gás de qualquer trade.
+         * Aplica-se a todos os pares — gás é sempre ETH na Base.
+         */
+        var gasReserveEth: BigDecimal = BigDecimal("0.010"),
+
+        /** USDC mínimo na carteira DEX para disparar DEX_BUY. */
+        var minQuoteToBuy: BigDecimal = BigDecimal("20.00"),
+
+        /** USDC mínimo a manter na Coinbase após cada trade. */
+        var minCexQuoteReserve: BigDecimal = BigDecimal("20.00"),
+
+        /** Quantidade mínima do token base a manter na Coinbase. */
+        var minCexBaseReserve: BigDecimal = BigDecimal.ZERO,
+
+        /** Intervalo de avaliação em ms. Recomendado: 2000 para altcoins. */
+        var tickIntervalMs: Long = 2_000L,
+
+        /**
+         * Tamanho fixo de trade em USD (ex: 100.00).
+         * null (padrão) = usa tradeSizeFactor do perfil × saldo disponível.
+         * Deve ser ≥ minQuoteToBuy — validado no startup.
+         */
+        var tradeSizeUsd: BigDecimal? = null,
+    ) {
+        /** Converte para o modelo de domínio imutável [PairConfig]. */
+        fun toDomain(): PairConfig = PairConfig(
+            id                   = id,
+            baseToken            = baseToken.toDomain(),
+            quoteToken           = quoteToken.toDomain(),
+            poolFee              = poolFee,
+            poolTickSpacing      = poolTickSpacing,
+            hooksAddress         = hooksAddress,
+            cexTradingProductId  = cexTradingProductId,
+            cexPriceFeedProductId = cexPriceFeedProductId,
+            gasReserveEth        = gasReserveEth,
+            minQuoteToBuy        = minQuoteToBuy,
+            minCexQuoteReserve   = minCexQuoteReserve,
+            minCexBaseReserve    = minCexBaseReserve,
+            tickIntervalMs       = tickIntervalMs,
+            tradeSizeUsd         = tradeSizeUsd,
+            enabled              = enabled,
+        )
+    }
+
+    data class TokenProperties(
+        var symbol:   String = "",
+        var address:  String = "",
+        var decimals: Int    = 18,
+    ) {
+        fun toDomain() = TokenDescriptor(symbol = symbol, address = address, decimals = decimals)
+    }
+}

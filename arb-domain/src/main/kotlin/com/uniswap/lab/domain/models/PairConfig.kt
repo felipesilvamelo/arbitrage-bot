@@ -1,0 +1,158 @@
+package com.uniswap.lab.domain.models
+
+import java.math.BigDecimal
+
+/**
+ * Configuração imutável de um par de arbitragem (ex: ETH/USDC, LINK/USDC, cbETH/USDC).
+ *
+ * Centraliza todos os parâmetros necessários para operar um par específico:
+ *  - Tokens (endereços, decimais, símbolo)
+ *  - Pool Uniswap V4 (fee, tickSpacing, hooksAddress)
+ *  - CEX (produto de trading e de price feed)
+ *  - Limites operacionais (reservas mínimas, tamanho mínimo)
+ *  - Scheduling (intervalo do tick)
+ *
+ * Propriedades derivadas:
+ *  - [baseIsToken0]: determina a ordenação de tokens na pool (address sort)
+ *  - [computeZeroForOne]: calcula a direção do swap para cada [TradeDirection]
+ *  - [baseIsNativeEth]: identifica se o token base é ETH nativo (0x000...000)
+ */
+data class PairConfig(
+    /** Identificador legível do par (ex: "ETH/USDC", "LINK/USDC"). */
+    val id: String,
+
+    /** Token base — o ativo que o bot compra/vende. */
+    val baseToken: TokenDescriptor,
+
+    /** Token cotação — sempre USDC neste bot. */
+    val quoteToken: TokenDescriptor,
+
+    // ── Pool Uniswap V4 ───────────────────────────────────────────────────────
+
+    /** Fee tier da pool (ex: 500 = 0.05%, 3000 = 0.3%, 10000 = 1%). */
+    val poolFee: Int,
+
+    /** Espaçamento de ticks da pool (ex: 10 para 0.05%, 60 para 0.3%). */
+    val poolTickSpacing: Int,
+
+    /** Endereço dos hooks (zero address = sem hooks). */
+    val hooksAddress: String = "0x0000000000000000000000000000000000000000",
+
+    // ── CEX (Coinbase Advanced Trade) ─────────────────────────────────────────
+
+    /**
+     * Produto usado para COLOCAR ORDENS na Advanced Trade API.
+     * Ex: "ETH-USDC", "LINK-USDC", "CBETH-USDC"
+     */
+    val cexTradingProductId: String,
+
+    /**
+     * Produto assinado no WebSocket do exchange para LEITURA DE PREÇO.
+     * Ex: "ETH-USD", "LINK-USD", "CBETH-USD"
+     * (o WebSocket público não tem pares USDC — usa USD como proxy)
+     */
+    val cexPriceFeedProductId: String,
+
+    // ── Limites operacionais ──────────────────────────────────────────────────
+
+    /**
+     * ETH mínimo a manter na carteira DEX para cobrir gas de qualquer operação.
+     * Aplica-se a todos os pares, pois gas é sempre pago em ETH nativo na Base.
+     */
+    val gasReserveEth: BigDecimal,
+
+    /** Valor mínimo em USDC (quote) na carteira DEX para disparar DEX_BUY. */
+    val minQuoteToBuy: BigDecimal,
+
+    /** USDC mínimo a manter na Coinbase após cada trade (buffer de reserva CEX). */
+    val minCexQuoteReserve: BigDecimal,
+
+    /** Quantidade mínima do token base a manter na Coinbase (buffer de reserva CEX). */
+    val minCexBaseReserve: BigDecimal,
+
+    // ── Scheduling ────────────────────────────────────────────────────────────
+
+    /** Intervalo entre avaliações em ms. ETH usa 500; altcoins recomendado: 2000. */
+    val tickIntervalMs: Long,
+
+    /**
+     * Tamanho fixo de trade em USD por avaliação (ex: 100.00).
+     *
+     * null (padrão) = usa [com.uniswap.lab.core.config.ArbitrageProfileConfig.ProfileSettings.tradeSizeFactor]
+     *                 × saldo disponível — comportamento original.
+     * Quando definido, o engine usa exatamente este valor por trade:
+     *   DEX_SELL: converte USD → unidades do token base pelo preço CEX, limitado ao saldo usável.
+     *   DEX_BUY:  usa este valor diretamente como USDC a gastar, limitado ao saldo disponível.
+     *
+     * Deve ser ≥ [minQuoteToBuy] — validado no startup pelo PairEngineConfig.
+     */
+    val tradeSizeUsd: BigDecimal? = null,
+
+    /**
+     * Toggle de ativação do par.
+     * false = engine não é criado, zero overhead.
+     * true  = engine ativo e disputando slots de execução.
+     */
+    val enabled: Boolean = false,
+) {
+    // ── Propriedades derivadas ────────────────────────────────────────────────
+
+    /**
+     * true quando o endereço do baseToken é lexicograficamente menor que o quoteToken.
+     * Determina qual é currency0/currency1 na pool Uniswap V4.
+     *
+     * Uniswap V4 ordena os tokens por endereço (ascending).
+     * Ex: WETH(0x000) < USDC(0x833) → WETH é currency0, USDC é currency1.
+     * Ex: USDC(0x833) < LINK(0x88F) → USDC é currency0, LINK é currency1.
+     */
+    val baseIsToken0: Boolean get() =
+        baseToken.address.lowercase() < quoteToken.address.lowercase()
+
+    /**
+     * Calcula zeroForOne para o swap dado a direção e a ordenação de tokens deste par.
+     *
+     * zeroForOne=true  → vender token0, comprar token1
+     * zeroForOne=false → vender token1, comprar token0
+     *
+     * DEX_SELL (vender base):
+     *   - Se base=token0: zeroForOne=true
+     *   - Se base=token1: zeroForOne=false
+     * DEX_BUY (comprar base, vender quote):
+     *   - Se base=token0: vender token1(quote) → zeroForOne=false
+     *   - Se base=token1: vender token0(quote) → zeroForOne=true
+     */
+    fun computeZeroForOne(direction: TradeDirection): Boolean = when (direction) {
+        TradeDirection.DEX_SELL -> baseIsToken0
+        TradeDirection.DEX_BUY  -> !baseIsToken0
+    }
+
+    /**
+     * true se o baseToken é ETH nativo (endereço 0x000...000).
+     * Quando true, DEX_SELL requer msg.value no Router para liquidar a dívida com o PoolManager.
+     * Para ERC-20 (LINK, cbETH), o Router usa allowance — msg.value deve ser zero.
+     */
+    val baseIsNativeEth: Boolean get() =
+        baseToken.address.lowercase() == "0x0000000000000000000000000000000000000000"
+
+    /**
+     * Fator de ajuste decimal para converter o preço raw (sqrtPriceX96²) em preço humano.
+     *
+     * price_raw = token1_units / token0_units (resultado do sqrtPriceX96)
+     *
+     * Se base=token0: price_human = price_raw × 10^(d_base - d_quote)
+     * Se base=token1: price_human = 10^(d_base - d_quote) / price_raw
+     *
+     * Para todos os pares atuais (base 18 dec / USDC 6 dec): fator = 10^12.
+     */
+    val decimalAdjustment: java.math.BigDecimal get() =
+        java.math.BigDecimal.TEN.pow(baseToken.decimals - quoteToken.decimals)
+}
+
+/**
+ * Descritor de token — endereço on-chain, símbolo legível e precisão decimal.
+ */
+data class TokenDescriptor(
+    val symbol: String,
+    val address: String,
+    val decimals: Int,
+)

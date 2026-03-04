@@ -232,10 +232,11 @@ class InventoryService(
         tradeSizeUsd: BigDecimal,
         gasCostUsd:   BigDecimal,
         poolFeeUsd:   BigDecimal,
+        cexFeeUsd:    BigDecimal = BigDecimal.ZERO,
     ): BigDecimal {
         if (tradeSizeUsd <= BigDecimal.ZERO) return MIN_SPREAD_PCT
         val settings = getCurrentSettings()
-        return gasCostUsd.add(poolFeeUsd).add(settings.minNetProfitUsd)
+        return gasCostUsd.add(poolFeeUsd).add(cexFeeUsd).add(settings.minNetProfitUsd)
             .divide(tradeSizeUsd, 8, RoundingMode.CEILING)
     }
 

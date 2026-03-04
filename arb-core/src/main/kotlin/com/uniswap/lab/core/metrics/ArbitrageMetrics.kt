@@ -36,14 +36,28 @@ class ArbitrageMetrics {
     // Mantido apenas para exibição de referência no dashboard (snapshot no startup).
     val initialTotalEth: AtomicReference<BigDecimal?> = AtomicReference(null)
 
+    // ── Saldos iniciais CEX — para patrimônio consolidado DEX+CEX ───────────
+    val initialCexEthBalance:  AtomicReference<BigDecimal?> = AtomicReference(null)
+    val initialCexUsdcBalance: AtomicReference<BigDecimal?> = AtomicReference(null)
+
     /**
-     * Grava os saldos brutos iniciais. Idempotente: só grava na primeira chamada.
+     * Grava os saldos brutos iniciais DEX. Idempotente: só grava na primeira chamada.
      * [totalEthRef] é o snapshot ETH-equivalente no preço de startup (só para exibição).
      */
     fun setInitialBalances(eth: BigDecimal, usdc: BigDecimal, totalEthRef: BigDecimal) {
         if (initialEthBalance.compareAndSet(null, eth)) {
             initialUsdcBalance.set(usdc)
             initialTotalEth.set(totalEthRef)
+        }
+    }
+
+    /**
+     * Grava os saldos brutos iniciais CEX. Idempotente: só grava na primeira chamada.
+     * Usado pelo dashboard para calcular o patrimônio consolidado (DEX + CEX).
+     */
+    fun setInitialCexBalances(eth: BigDecimal, usdc: BigDecimal) {
+        if (initialCexEthBalance.compareAndSet(null, eth)) {
+            initialCexUsdcBalance.set(usdc)
         }
     }
 
