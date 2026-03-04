@@ -59,6 +59,10 @@ class PairEngineConfig(
     private val maxReverts: Int,
     @Value("\${arbitrage.cooldown-minutes:5}")
     private val cooldownMin: Long,
+    @Value("\${coinbase.taker-fee-pct:0.006}")
+    private val cexTakerFeePct: java.math.BigDecimal,
+    @Value("\${arbitrage.cooldown-between-trades-ms:3000}")
+    private val cooldownBetweenTradesMs: Long,
 ) {
     private val log = LoggerFactory.getLogger(PairEngineConfig::class.java)
 
@@ -113,17 +117,19 @@ class PairEngineConfig(
             )
 
             val engine = ArbEngine(
-                pair          = pair,
-                execution     = execution,
-                hedged        = hedged,
-                pairInventory = pairInventory,
-                cexInventory  = cexInventory,
-                priceFeed     = priceFeed,
-                metrics       = metrics,
-                telegram      = telegram,
-                objectMapper  = objectMapper,
-                maxReverts    = maxReverts,
-                cooldownMin   = cooldownMin,
+                pair           = pair,
+                execution      = execution,
+                hedged         = hedged,
+                pairInventory  = pairInventory,
+                cexInventory   = cexInventory,
+                priceFeed      = priceFeed,
+                metrics        = metrics,
+                telegram       = telegram,
+                objectMapper   = objectMapper,
+                maxReverts              = maxReverts,
+                cooldownMin             = cooldownMin,
+                cexTakerFeePct          = cexTakerFeePct,
+                cooldownBetweenTradesMs = cooldownBetweenTradesMs,
             )
 
             val future = scheduler!!.scheduleWithFixedDelay(

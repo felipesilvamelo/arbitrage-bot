@@ -8,6 +8,7 @@ import com.uniswap.lab.domain.models.PairConfig
 import com.uniswap.lab.domain.models.TradeDirection
 import com.uniswap.lab.domain.models.TradeMetrics
 import org.slf4j.LoggerFactory
+import org.springframework.beans.factory.annotation.Value
 import org.springframework.stereotype.Service
 import java.math.BigDecimal
 import java.math.BigInteger
@@ -49,6 +50,8 @@ class HedgedExecutionService(
     private val cexInventory: CexInventoryService,
     private val telegram: TelegramService,
     private val metrics: ArbitrageMetrics,
+    @Value("\${arbitrage.eth-usdc.pool-fee:500}")
+    private val ethUsdcPoolFee: Int = 500,
 ) {
     private val log = LoggerFactory.getLogger(HedgedExecutionService::class.java)
 
@@ -61,7 +64,6 @@ class HedgedExecutionService(
         private val WEI_PER_ETH  = BigDecimal("1e18")
         private val GAS_PRICE    = BigInteger.valueOf(100_000_000L) // 0.1 gwei
         private val GAS_LIMIT    = BigInteger.valueOf(200_000L)
-        private val POOL_FEE_PCT = BigDecimal("0.003")             // 0.3%
         private val HUNDRED      = BigDecimal("100")
 
         // CEX quote size buffer: BUY uses USD amount, slight over-estimate to ensure fill
@@ -207,11 +209,12 @@ class HedgedExecutionService(
             .multiply(cexPrice)
             .setScale(4, RoundingMode.HALF_UP)
 
+        val ethUsdcPoolFeePct = BigDecimal(ethUsdcPoolFee).divide(BigDecimal("1000000"), 8, RoundingMode.HALF_UP)
         val netProfitUsd: BigDecimal = if (direction == TradeDirection.DEX_SELL) {
             // SELL DEX: receive dexPrice × amount × (1-poolFee)
             // BUY  CEX: pay cexFillValue + cexFee
             val dexReceivedUsd = amount.multiply(dexPrice)
-                .multiply(BigDecimal.ONE.subtract(POOL_FEE_PCT))
+                .multiply(BigDecimal.ONE.subtract(ethUsdcPoolFeePct))
                 .setScale(4, RoundingMode.HALF_UP)
             val cexPaidUsd = cexResult.filledValue.add(cexFee)
                 .setScale(4, RoundingMode.HALF_UP)
@@ -221,7 +224,7 @@ class HedgedExecutionService(
             // BUY DEX: pay dexPrice × amount × (1+poolFee)
             // SELL CEX: receive cexFillValue - cexFee
             val dexPaidUsd = amount.multiply(dexPrice)
-                .multiply(BigDecimal.ONE.add(POOL_FEE_PCT))
+                .multiply(BigDecimal.ONE.add(ethUsdcPoolFeePct))
                 .setScale(4, RoundingMode.HALF_UP)
             val cexReceivedUsd = cexResult.filledValue.subtract(cexFee)
                 .setScale(4, RoundingMode.HALF_UP)
@@ -384,14 +387,15 @@ class HedgedExecutionService(
             .divide(WEI_PER_ETH, 18, RoundingMode.HALF_UP)
             .multiply(cexPrice).setScale(4, RoundingMode.HALF_UP)
 
+        val pairPoolFeePct = BigDecimal(pair.poolFee).divide(BigDecimal("1000000"), 8, RoundingMode.HALF_UP)
         val netProfitUsd: BigDecimal = if (direction == TradeDirection.DEX_SELL) {
             val dexReceivedUsd = amount.multiply(dexPrice)
-                .multiply(BigDecimal.ONE.subtract(POOL_FEE_PCT)).setScale(4, RoundingMode.HALF_UP)
+                .multiply(BigDecimal.ONE.subtract(pairPoolFeePct)).setScale(4, RoundingMode.HALF_UP)
             val cexPaidUsd = cexResult.filledValue.add(cexFee).setScale(4, RoundingMode.HALF_UP)
             dexReceivedUsd.subtract(cexPaidUsd).subtract(gasCostUsd).setScale(4, RoundingMode.HALF_UP)
         } else {
             val dexPaidUsd = amount.multiply(dexPrice)
-                .multiply(BigDecimal.ONE.add(POOL_FEE_PCT)).setScale(4, RoundingMode.HALF_UP)
+                .multiply(BigDecimal.ONE.add(pairPoolFeePct)).setScale(4, RoundingMode.HALF_UP)
             val cexReceivedUsd = cexResult.filledValue.subtract(cexFee).setScale(4, RoundingMode.HALF_UP)
             cexReceivedUsd.subtract(dexPaidUsd).subtract(gasCostUsd).setScale(4, RoundingMode.HALF_UP)
         }

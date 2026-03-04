@@ -5,10 +5,12 @@ plugins {
     kotlin("plugin.spring")
 }
 dependencies {
+    implementation(project(":arb-domain"))
     implementation(project(":arb-core"))
     implementation(project(":arb-monitor"))
     implementation(project(":arb-engine-eth"))
     implementation("org.springframework.boot:spring-boot-starter")
+    implementation("com.fasterxml.jackson.core:jackson-databind")
 }
 
 // Carrega variáveis do .env automaticamente no bootRun.
