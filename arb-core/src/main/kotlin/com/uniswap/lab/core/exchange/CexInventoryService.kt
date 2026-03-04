@@ -5,6 +5,7 @@ import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Service
 import java.math.BigDecimal
 import java.math.RoundingMode
+import java.util.concurrent.ConcurrentHashMap
 
 data class CexSnapshot(
     val ethBalance: BigDecimal,
@@ -31,6 +32,9 @@ class CexInventoryService(
     val cachedEth: BigDecimal get() = _cachedEth
     val cachedUsd: BigDecimal get() = _cachedUsd
 
+    /** Cache de saldo por símbolo de token (para pares altcoin além de ETH/USDC). */
+    private val tokenBalanceCache = ConcurrentHashMap<String, BigDecimal>()
+
     /**
      * Fetches fresh balances from Coinbase and updates the cache.
      * @return the new snapshot, or null on network error.
@@ -55,6 +59,27 @@ class CexInventoryService(
     fun snapshot(): CexSnapshot? {
         if (_cachedEth == BigDecimal.ZERO && _cachedUsd == BigDecimal.ZERO) return null
         return CexSnapshot(ethBalance = _cachedEth, usdBalance = _cachedUsd)
+    }
+
+    /**
+     * Retorna o saldo em cache de [symbol], ou null se nunca foi buscado.
+     * Não faz chamada de rede — use [refreshBaseBalance] para atualizar.
+     */
+    fun getBaseBalance(symbol: String): BigDecimal? = tokenBalanceCache[symbol.uppercase()]
+
+    /**
+     * Busca o saldo de [symbol] na Coinbase, atualiza o cache e retorna o valor.
+     * Retorna null em caso de erro de rede.
+     */
+    fun refreshBaseBalance(symbol: String): BigDecimal? {
+        return try {
+            val balance = client.getAccountBalance(symbol)
+            tokenBalanceCache[symbol.uppercase()] = balance
+            balance
+        } catch (e: Exception) {
+            log.warn("[CEX] Falha ao atualizar saldo {}: {}", symbol, e.message)
+            null
+        }
     }
 
     /**

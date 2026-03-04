@@ -38,6 +38,8 @@ coinbase:
 hedge:
   min-cex-usd-reserve: 20.00   # USD mínimo a manter após cada trade CEX
   min-cex-eth-reserve: 0.005   # ETH mínimo a manter após cada trade CEX
+  journal:
+    path: ./hedge-journal.json  # arquivo de recuperação de hedge órfão (relativo ao diretório de execução)
 
 arbitrage:
   max-consecutive-reverts: 5
@@ -83,7 +85,7 @@ arbitrage:
       target-eth-pct: 0.50       # Alvo: 50% ETH / 50% USDC
       threshold-pct:  0.38       # Desvio tolerado antes de rebalancear
 
-  profile: AGGRESSIVE # Opções: CONSERVATIVE, MODERATE, AGGRESSIVE
+  profile: MODERATE # Opções: CONSERVATIVE, MODERATE, AGGRESSIVE
 
   # ──────────────────────────────────────────────────────────────────────────
   # PERFIS DE ESTRATÉGIA — Como calibrar sem causar prejuízo
@@ -183,6 +185,7 @@ arbitrage:
         min-quote-to-buy:      20.00
         min-cex-quote-reserve: 20.00
         min-cex-base-reserve:  0
+        cex-base-decimals:     6        # cbBTC: base_increment=0.000001 na Coinbase
         tick-interval-ms:      2000
 
       # ── UNI / USDC ────────────────────────────────────────────────────────
@@ -191,7 +194,7 @@ arbitrage:
       # CEX: Coinbase Advanced Trade, produto UNI-USDC
       # ✅ Endereço verificado: basescan.org/token/0xc3de830ea07524a0761646a6a4e4be0e114a3c83
       - id: "UNI/USDC"
-        enabled: true              # ← mude para true para ativar
+        enabled: false              # ← mude para true para ativar
         trade-size-usd: 50.00   # ← descomente para tamanho fixo em USD
         base-token:
           symbol:   "UNI"
@@ -219,7 +222,7 @@ arbitrage:
       # Pool Uniswap V4 Base: fee provável 3000 (1%) — o startup valida on-chain.
       # CEX: Coinbase Advanced Trade, produto MORPHO-USDC
       - id: "MORPHO/USDC"
-        enabled: true
+        enabled: false
         trade-size-usd: 50.00
         base-token:
           symbol:   "MORPHO"
@@ -248,7 +251,7 @@ arbitrage:
       # CEX: Coinbase Advanced Trade, produto AERO-USDC
       - id: "AERO/USDC"
         enabled: true
-        trade-size-usd: 50.00
+        trade-size-usd: 60.00
         base-token:
           symbol:   "AERO"
           address:  "0x940181a94A35A4569E4529A3CDfB74e38FD98631"  # ✅ verificado na Base mainnet
@@ -264,8 +267,9 @@ arbitrage:
         cex-price-feed-product-id: "AERO-USD"
         gas-reserve-eth:       0.010
         min-quote-to-buy:      20.00
-        min-cex-quote-reserve: 20.00
+        min-cex-quote-reserve: 15.00
         min-cex-base-reserve:  0
+        cex-base-decimals:     0        # AERO: base_increment=1 na Coinbase (inteiros apenas)
         tick-interval-ms:      2000
 
 logging:

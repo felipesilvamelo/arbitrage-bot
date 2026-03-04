@@ -120,6 +120,12 @@ class PairArbitrageProperties {
          * Deve ser ≥ minQuoteToBuy — validado no startup.
          */
         var tradeSizeUsd: BigDecimal? = null,
+
+        /**
+         * Casas decimais aceitas pela Coinbase para o base token (base_increment).
+         * Ex: AERO/UNI/MORPHO = 2, cbBTC = 6. Padrão: 2.
+         */
+        var cexBaseDecimals: Int = 2,
     ) {
         /** Converte para o modelo de domínio imutável [PairConfig]. */
         fun toDomain(): PairConfig = PairConfig(
@@ -137,6 +143,7 @@ class PairArbitrageProperties {
             minCexBaseReserve    = minCexBaseReserve,
             tickIntervalMs       = tickIntervalMs,
             tradeSizeUsd         = tradeSizeUsd,
+            cexBaseDecimals      = cexBaseDecimals,
             enabled              = enabled,
         )
     }

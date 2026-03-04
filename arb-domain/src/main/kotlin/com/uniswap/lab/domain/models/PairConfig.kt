@@ -89,6 +89,16 @@ data class PairConfig(
     val tradeSizeUsd: BigDecimal? = null,
 
     /**
+     * Precisão decimal aceita pela Coinbase para o base token neste par.
+     *
+     * Coinbase rejeita ordens com mais casas decimais do que o `base_increment`
+     * do produto (erro PREVIEW_INVALID_SIZE_PRECISION).
+     * Exemplos: AERO/UNI/MORPHO = 2, cbBTC = 6.
+     * Padrão conservador: 2.
+     */
+    val cexBaseDecimals: Int = 2,
+
+    /**
      * Toggle de ativação do par.
      * false = engine não é criado, zero overhead.
      * true  = engine ativo e disputando slots de execução.

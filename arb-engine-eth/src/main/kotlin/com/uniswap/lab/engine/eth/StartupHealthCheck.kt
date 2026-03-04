@@ -2,6 +2,7 @@ package com.uniswap.lab.engine.eth
 
 import com.uniswap.lab.core.blockchain.WalletManager
 import com.uniswap.lab.core.engine.ExecutionService
+import com.uniswap.lab.core.engine.HedgedExecutionService
 import com.uniswap.lab.core.exchange.CexInventoryService
 import com.uniswap.lab.monitor.CoinbasePriceFeed
 import org.slf4j.LoggerFactory
@@ -31,6 +32,7 @@ import java.math.RoundingMode
 class StartupHealthCheck(
     private val walletManager: WalletManager,
     private val execution: ExecutionService,
+    private val hedged: HedgedExecutionService,
     private val cexInventory: CexInventoryService,
     private val priceFeed: CoinbasePriceFeed,
     @Value("\${arbitrage.tokens.usdc}")
@@ -54,21 +56,24 @@ class StartupHealthCheck(
         log.info("[PREFLIGHT]     Verificando conexões antes de iniciar   ")
         log.info("[PREFLIGHT] ════════════════════════════════════════════")
 
-        val results = listOf(
+        val criticalResults = listOf(
             checkRpc(),
             checkWallet(),
             checkCoinbase(),
             checkPriceFeed(),
         )
+        val orphanResult = checkOrphanedHedge()
+        val allResults   = criticalResults + orphanResult
 
         log.info("[PREFLIGHT] ────────────────────────────────────────────")
-        results.forEach { r ->
+        allResults.forEach { r ->
             if (r.ok) log.info( "[PREFLIGHT]  OK  {}  {}", r.label.padEnd(12), r.detail)
             else      log.error("[PREFLIGHT]  FALHA {}  {}", r.label.padEnd(9), r.detail)
         }
         log.info("[PREFLIGHT] ────────────────────────────────────────────")
 
-        val failed = results.filter { !it.ok }
+        // Apenas os checks críticos bloqueiam o startup; o check de hedge órfão é informativo.
+        val failed = criticalResults.filter { !it.ok }
         if (failed.isNotEmpty()) {
             throw IllegalStateException(
                 "[PREFLIGHT] Bot não iniciou — ${failed.size} check(s) falharam: " +
@@ -150,5 +155,20 @@ class StartupHealthCheck(
         }
         return CheckResult("Feed CEX", false,
             "sem preço após ${FEED_WAIT_ATTEMPTS}s — WebSocket desconectado?")
+    }
+
+    /**
+     * Verifica se há posição CEX órfã persistida no journal e tenta revertê-la.
+     * Check não bloqueante — uma falha aqui gera alerta mas não impede o startup.
+     */
+    private fun checkOrphanedHedge(): CheckResult = runCatching {
+        val found = hedged.reconcileOrphanedEntry()
+        if (found)
+            CheckResult("Orphan", true, "posição órfã encontrada e processada — veja Telegram")
+        else
+            CheckResult("Orphan", true, "nenhuma posição órfã")
+    }.getOrElse { ex ->
+        log.error("[PREFLIGHT] Falha na reconciliação de hedge órfão: {}", ex.message, ex)
+        CheckResult("Orphan", false, "falha na reconciliação: ${ex.message}")
     }
 }
