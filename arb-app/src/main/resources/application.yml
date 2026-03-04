@@ -5,8 +5,7 @@ spring:
     banner-mode: off
 
 blockchain:
-  rpc-url:     ${BASE_RPC_URL:}
-  wss-url:     ${BASE_WSS_URL:}              # wss:// Alchemy/QuickNode — feed DEX event-driven
+  rpc-url:     ${BASE_RPC_URL:}   # https:// — também usado como wss:// para o feed DEX (scheme derivado)
   private-key: ${WALLET_PK}
   chain-id: 8453
   router-address: "0x79e48210f10Cf3A83c3c0A6ee538719294f97287"

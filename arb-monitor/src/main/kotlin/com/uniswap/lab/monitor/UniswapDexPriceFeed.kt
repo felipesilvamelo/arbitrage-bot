@@ -30,15 +30,19 @@ import java.util.concurrent.atomic.AtomicReference
  * A cada swap on-chain, decodifica sqrtPriceX96 do calldata do log e converte
  * para preço ETH/USDC, notificando [onPriceUpdate].
  *
+ * A URL WebSocket é derivada automaticamente de [rpcUrl] (BASE_RPC_URL):
+ *   https:// → wss://    http:// → ws://
+ * Providers Alchemy e QuickNode expõem o mesmo path para HTTP e WSS.
+ *
  * - Preço armazenado em [AtomicReference] — zero eth_call no hot-path
  * - Guard de stale: [isStale] detecta feed inativo (padrão 30 s)
  * - Reconexão automática com backoff exponencial (5 s → 60 s)
- * - Desativado graciosamente se [wssUrl] estiver em branco
+ * - Desativado graciosamente se [rpcUrl] estiver em branco
  */
 @Component
 class UniswapDexPriceFeed(
-    @Value("\${blockchain.wss-url:}")
-    private val wssUrl: String,
+    @Value("\${blockchain.rpc-url:}")
+    private val rpcUrl: String,
     @Value("\${blockchain.pool-manager-address:0x498581ff718922c3f8e6a244956af099b2652b2b}")
     private val poolManagerAddress: String,
     @Value("\${arbitrage.eth-usdc.pool-fee:500}")
@@ -109,10 +113,15 @@ class UniswapDexPriceFeed(
     @PostConstruct
     fun connect() {
         if (shuttingDown) return
-        if (wssUrl.isBlank()) {
-            log.warn("[DEX-FEED] blockchain.wss-url não configurado — feed DEX via WebSocket desativado.")
+        if (rpcUrl.isBlank()) {
+            log.warn("[DEX-FEED] blockchain.rpc-url não configurado — feed DEX via WebSocket desativado.")
             return
         }
+
+        // Deriva URL WebSocket do RPC HTTP: https:// → wss://, http:// → ws://
+        val wssUrl = rpcUrl
+            .replaceFirst("https://", "wss://")
+            .replaceFirst("http://",  "ws://")
 
         // Computa poolId e tópicos de filtragem uma vez por sessão de conexão.
         val poolIdBytes = txFactory.computePoolId(

@@ -13,6 +13,8 @@ import com.uniswap.lab.core.engine.HedgedExecutionService
 import com.uniswap.lab.core.engine.InventorySnapshot
 import com.uniswap.lab.core.exchange.CexInventoryService
 import com.uniswap.lab.monitor.CoinbasePriceFeed
+import com.uniswap.lab.monitor.UniswapDexPriceFeed
+import jakarta.annotation.PostConstruct
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.boot.context.event.ApplicationReadyEvent
@@ -22,6 +24,7 @@ import org.springframework.stereotype.Service
 import java.math.BigDecimal
 import java.math.BigInteger
 import java.math.RoundingMode
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Orquestrador central do loop de arbitragem CEX/DEX (tick: 500 ms).
@@ -50,6 +53,7 @@ class EthArbEngine(
     private val hedgedExecution:  HedgedExecutionService,
     private val cexInventory:     CexInventoryService,
     private val priceFeed:        CoinbasePriceFeed,
+    private val dexFeed:          UniswapDexPriceFeed,
     private val metrics:          ArbitrageMetrics,
     private val objectMapper:     ObjectMapper,
     @Value("\${arbitrage.max-consecutive-reverts:5}")
@@ -78,6 +82,10 @@ class EthArbEngine(
     @Volatile private var consecutiveReverts = 0
     @Volatile private var cooldownUntil     = 0L
 
+    // ─── Throttle para avaliações event-driven ────────────────────────────────
+    private val lastEvaluateMs = AtomicLong(0L)
+    private val THROTTLE_MS    = 100L
+
     companion object {
         private val GAS_PRICE = BigInteger.valueOf(100_000_000L) // 0.1 gwei
         // Estimativa conservadora para cálculo de custo no dynamic floor.
@@ -100,6 +108,29 @@ class EthArbEngine(
         // ── Throttles ────────────────────────────────────────────────────────
         private const val SKIP_LOG_INTERVAL_MS = 5_000L
         private const val STATUS_LOG_INTERVAL_MS = 600_000L
+    }
+
+    // ─── Inicialização ────────────────────────────────────────────────────────
+
+    /**
+     * Registra callbacks de atualização de preço nos feeds DEX e CEX.
+     * Chamado automaticamente pelo Spring antes do ApplicationReadyEvent.
+     */
+    @PostConstruct
+    fun init() {
+        dexFeed.onPriceUpdate   = { _ -> throttledEvaluate() }
+        priceFeed.onPriceUpdate = { _ -> throttledEvaluate() }
+    }
+
+    /**
+     * Dispara [evaluate] respeitando o throttle de [THROTTLE_MS] ms.
+     * Evita avaliações redundantes quando DEX e CEX emitem ticks simultâneos.
+     */
+    private fun throttledEvaluate() {
+        val now = System.currentTimeMillis()
+        if (now - lastEvaluateMs.get() < THROTTLE_MS) return
+        lastEvaluateMs.set(now)
+        evaluate()
     }
 
     // ─── Startup ──────────────────────────────────────────────────────────────
@@ -171,20 +202,22 @@ class EthArbEngine(
         inventory.updatePortfolioMetrics()
     }
 
-    // ─── Main loop (500 ms) ───────────────────────────────────────────────────
+    // ─── Main loop (event-driven + fallback 2 s) ─────────────────────────────
 
     /**
-     * Loop de avaliação de arbitragem hedge (tick: 500 ms).
+     * Avaliação de arbitragem — disparada por eventos de preço (DEX/CEX) ou pelo fallback.
      *
      * Fluxo:
-     *   1. Lê saldos DEX + preços CEX/DEX
+     *   1. Lê saldos DEX + preço CEX; lê preço DEX do cache [UniswapDexPriceFeed]
      *   2. Calcula spread e direção
      *   3. Filtra: saldo mínimo DEX, dynamicFloor, lucro mínimo
      *   4. Verifica saldo CEX
-     *   5. Guard de spread fresco (pré-assinatura)
+     *   5. Guard de spread fresco via eth_call (pré-assinatura)
      *   6. Executa hedge dual-leg via [HedgedExecutionService]
      */
-    @Scheduled(fixedDelay = 500)
+    @Scheduled(fixedDelay = 2000)
+    fun fallbackEvaluate() = throttledEvaluate()
+
     fun evaluate() {
         if (!startupComplete) return
 
@@ -199,7 +232,14 @@ class EthArbEngine(
         val ethBalance = execution.withRetry("getEthBalance") { inventory.getEthBalance() } ?: return
         val cexPrice   = priceFeed.getLatestPrice() ?: return
         val start      = System.currentTimeMillis()
-        val dexPrice   = execution.withRetry("fetchDexPrice") { execution.fetchDexPrice() } ?: return
+
+        // Preço DEX lido do cache (zero eth_call no hot-path).
+        // Se o feed estiver stale (>30 s sem swap), aguarda reconexão do WebSocket.
+        if (dexFeed.isStale()) {
+            log.debug("[DEX-FEED] Preço DEX desatualizado — ciclo pausado.")
+            return
+        }
+        val dexPrice = dexFeed.latestPrice().takeIf { it > BigDecimal.ZERO } ?: return
 
         val spread    = cexPrice.subtract(dexPrice).abs().divide(cexPrice, 8, RoundingMode.HALF_UP)
         val direction = TradeDirection.from(cexPrice, dexPrice)
