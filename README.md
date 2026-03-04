@@ -1,6 +1,8 @@
 # arb-engine — Motor de Arbitragem CEX/DEX
 
-Motor de arbitragem **delta-neutro** escrito em **Kotlin + Spring Boot 3**, operando sobre **Uniswap V4 na Base mainnet**. Captura o spread entre o preço Coinbase (CEX) e a pool ETH/USDC no PoolManager V4 (DEX) executando ambas as pernas simultaneamente — sem acúmulo direcional de inventário.
+Motor de arbitragem **delta-neutro** escrito em **Kotlin + Spring Boot 3**, operando sobre **Uniswap V4 na Base mainnet**. Captura o spread entre o preço Coinbase (CEX) e pools V4 no PoolManager (DEX) executando ambas as pernas simultaneamente — sem acúmulo direcional de inventário.
+
+Suporta o par principal **ETH/USDC** (loop event-driven + polling 500 ms) e pares alternativos de **altcoins** configuráveis via YAML (LINK, cbETH, AERO, DEGEN, VIRTUAL, etc.).
 
 ---
 
@@ -10,28 +12,29 @@ Motor de arbitragem **delta-neutro** escrito em **Kotlin + Spring Boot 3**, oper
 2. [Arquitetura de módulos](#2-arquitetura-de-módulos)
 3. [Componentes](#3-componentes)
 4. [Configuração](#4-configuração)
-5. [Perfis de estratégia](#5-perfis-de-estratégia)
-6. [Loop de arbitragem](#6-loop-de-arbitragem)
-7. [Stack técnica](#7-stack-técnica)
-8. [Glossário](#8-glossário)
+5. [Multi-par (altcoins)](#5-multi-par-altcoins)
+6. [Perfis de estratégia](#6-perfis-de-estratégia)
+7. [Loop de arbitragem](#7-loop-de-arbitragem)
+8. [Stack técnica](#8-stack-técnica)
+9. [Glossário](#9-glossário)
 
 ---
 
 ## 1. Como funciona
 
-O bot opera em modo **hedge dual-leg**: cada oportunidade detectada dispara duas ordens de forma simultânea, neutralizando a exposição direcional ao preço do ETH.
+O bot opera em modo **hedge dual-leg**: cada oportunidade detectada dispara duas ordens de forma simultânea, neutralizando a exposição direcional ao preço do ativo.
 
 ```
 cexPrice > dexPrice  →  DEX_BUY  + CEX SELL
-                         compra ETH no DEX   |   vende ETH na CEX
+                         compra no DEX      |   vende na CEX
                          (DEX está barato)
 
 dexPrice > cexPrice  →  DEX_SELL + CEX BUY
-                         vende ETH no DEX    |   compra ETH na CEX
+                         vende no DEX       |   compra na CEX
                          (DEX está caro)
 ```
 
-O lucro é o spread travado entre os dois preços, menos pool fee (0,3% DEX), custo de gás e taxa CEX. O portfolio de ETH e USDC permanece neutro após cada par de trades.
+O lucro é o spread travado entre os dois preços, menos pool fee DEX, custo de gás e taxa CEX. O portfolio permanece neutro após cada par de trades.
 
 ---
 
@@ -41,19 +44,20 @@ O lucro é o spread travado entre os dois preços, menos pool fee (0,3% DEX), cu
 arb-domain
     └── arb-core
             └── arb-monitor
-                    ├── arb-engine-eth   ← loop principal (500 ms)
-                    └── arb-engine-alt   ← stub altcoins
+                    ├── arb-engine-eth   ← EthArbEngine (ETH/USDC, 500 ms)
+                    │                      ArbEngine (multi-par genérico)
+                    └── arb-engine-alt   ← AltArbEngine (stub)
                                 └── arb-app
 ```
 
 | Módulo | Responsabilidade |
 |---|---|
-| `arb-domain` | Modelos puros sem framework: `TradeEvent`, `TradeMetrics`, `TradeContext`, `TradeError`, `TradeDirection` |
-| `arb-core` | Infraestrutura: execução on-chain, hedge CEX/DEX, inventário, métricas, dashboard |
-| `arb-monitor` | Feeds de mercado: WebSocket Coinbase, radar passivo de altcoins |
-| `arb-engine-eth` | Orquestrador do loop ETH/USDC: `EthArbEngine` |
-| `arb-engine-alt` | Motor secundário de altcoins (stub) |
-| `arb-app` | Entrypoint Spring Boot |
+| `arb-domain` | Modelos puros sem framework: `TradeEvent`, `TradeMetrics`, `TradeContext`, `TradeError`, `TradeDirection`, `PairConfig`, `TokenDescriptor` |
+| `arb-core` | Infraestrutura: execução on-chain, hedge CEX/DEX, inventário, métricas, dashboard, Telegram |
+| `arb-monitor` | Feeds de mercado: WebSocket Coinbase (CEX), `eth_subscribe` Swap events (DEX), heartbeat |
+| `arb-engine-eth` | `EthArbEngine` (par ETH/USDC) e `ArbEngine` (motor genérico multi-par) |
+| `arb-engine-alt` | `AltArbEngine` — stub para extensão futura |
+| `arb-app` | Entrypoint Spring Boot + `PairEngineConfig` (factory de engines altcoin) |
 
 > `arb-domain` não tem dependências de runtime — único módulo framework-agnostic.
 
@@ -67,14 +71,13 @@ Enum que representa a direção da perna DEX. Substitui strings mágicas "BUY"/"
 
 | Valor | Ação DEX | Ação CEX | Sinal de mercado |
 |---|---|---|---|
-| `DEX_BUY` | Compra ETH (USDC → ETH) | Vende ETH | cexPrice > dexPrice |
-| `DEX_SELL` | Vende ETH (ETH → USDC) | Compra ETH | dexPrice > cexPrice |
+| `DEX_BUY` | Compra token base (USDC → base) | Vende token base | cexPrice > dexPrice |
+| `DEX_SELL` | Vende token base (base → USDC) | Compra token base | dexPrice > cexPrice |
 
 ```kotlin
-// Helpers
-direction.label     // "BUY" ou "SELL" — para logs e telemetria
-direction.zeroForOne // booleano para calldata Uniswap
-direction.cexSide   // lado oposto para a perna Coinbase
+direction.label       // "BUY" ou "SELL" — para logs e telemetria
+direction.zeroForOne  // booleano para calldata Uniswap
+direction.cexSide     // lado oposto para a perna Coinbase
 TradeDirection.from(cexPrice, dexPrice) // factory a partir dos preços
 ```
 
@@ -82,27 +85,63 @@ TradeDirection.from(cexPrice, dexPrice) // factory a partir dos preços
 
 ### `EthArbEngine` (arb-engine-eth)
 
-Orquestrador do loop de 500 ms. Fluxo de cada ciclo:
+Orquestrador do par ETH/USDC. Loop event-driven acionado por eventos de Swap na pool V4 com fallback de polling a cada 500 ms. Fluxo de cada ciclo:
 
-1. Lê saldo ETH + preços CEX (em memória) e DEX (RPC)
+1. Lê saldo ETH + preços CEX (WebSocket, em memória) e DEX (cache de eventos)
 2. Calcula spread e determina direção via `TradeDirection.from()`
-3. Verifica saldo mínimo DEX (USDC para DEX_BUY, ETH para DEX_SELL)
-4. Filtra: `spread > dynamicFloor` e `netProfit > minNetProfitUsd`
-5. Verifica saldo CEX suficiente para a perna oposta
-6. Valida saldo DEX pré-trade via `ExecutionService.checkTradeBalance()`
-7. Busca preço DEX fresco (guard pré-assinatura) — cancela se spread expirou
-8. Executa hedge via `HedgedExecutionService.executeHedgedTrade()`
+3. Filtra: saldo mínimo DEX, `spread > dynamicFloor`, `netProfit > minNetProfitUsd`
+4. Verifica saldo CEX suficiente para a perna oposta
+5. Valida saldo DEX pré-trade via `ExecutionService.checkTradeBalance()`
+6. Guard: busca preço DEX fresco — cancela se spread expirou ou inverteu
+7. Executa hedge via `HedgedExecutionService.executeHedgedTrade()`
 
 **Proteções:**
-- `GAS_RESERVE_ETH` = 0,010 ETH — DEX_SELL bloqueado se o saldo ficaria abaixo disso
-- Kill-switch: cooldown de N minutos após K reverts consecutivos
-- Cooldown de 10 s após cada trade executado
+- `GAS_RESERVE_ETH` = 0,010 ETH — DEX_SELL bloqueado se saldo ficaria abaixo disso
+- Kill-switch: cooldown de N min após K reverts consecutivos
+- Cooldown pós-trade: configurável via `arbitrage.cooldown-between-trades-ms` (padrão 3 s)
+
+---
+
+### `ArbEngine` (arb-engine-eth)
+
+Motor genérico para pares altcoin (LINK/USDC, cbETH/USDC, AERO/USDC, etc.). Espelha o `EthArbEngine` mas é parametrizado por `PairConfig` — tokens, pool V4, produto CEX e limites operacionais são todos configuráveis via YAML.
+
+**Diferenças em relação ao `EthArbEngine`:**
+- Não é um `@Service` Spring — instanciado programaticamente pelo `PairEngineConfig`
+- Tick configurável por par (`tick-interval-ms`; padrão: 2000 ms)
+- Decimais do token base variáveis (18 para LINK/AERO, 18 para cbETH, etc.)
+- USDC compartilhado via `SharedUsdcReserve` — pool atômica entre todos os pares ativos
+- Estado isolado por instância (kill-switch e cooldown independentes por par)
+
+---
+
+### `PairConfig` (arb-domain)
+
+Modelo imutável que centraliza todos os parâmetros de um par:
+
+| Campo | Descrição |
+|---|---|
+| `baseToken` / `quoteToken` | Endereço, símbolo e decimais de cada token |
+| `poolFee` / `poolTickSpacing` | Fee tier da pool V4 (ex: 500 = 0,05%, 3000 = 0,3%) |
+| `cexTradingProductId` | Produto para colocar ordens (ex: `"LINK-USDC"`) |
+| `cexPriceFeedProductId` | Produto para leitura de preço no WebSocket (ex: `"LINK-USD"`) |
+| `gasReserveEth` | ETH mínimo a preservar para gás |
+| `minQuoteToBuy` | USDC mínimo na DEX para disparar DEX_BUY |
+| `tradeSizeUsd` | Tamanho fixo em USD por trade (opcional — ver [Multi-par](#5-multi-par-altcoins)) |
+| `tickIntervalMs` | Intervalo entre avaliações (ms) |
+| `enabled` | Toggle de ativação |
+
+---
+
+### `PairInventoryService` e `SharedUsdcReserve` (arb-core)
+
+`PairInventoryService` gerencia saldos para um par específico. `SharedUsdcReserve` é um singleton thread-safe que representa o pool de USDC compartilhado entre todos os engines de altcoin — evita que dois engines compitam pelo mesmo USDC com `reserve()` / `release()` atômicos via CAS.
 
 ---
 
 ### `HedgedExecutionService` (arb-core)
 
-Coordena as duas pernas de forma a minimizar a janela de exposição.
+Coordena as duas pernas minimizando a janela de exposição:
 
 ```
 1. Submete perna DEX em thread background (retorna imediatamente)
@@ -124,10 +163,9 @@ Execução on-chain da perna DEX.
 |---|---|
 | `executeTrade(direction, ...)` | Simulação via `eth_call` → dispatch → polling de receipt (15× 2 s) |
 | `checkTradeBalance(direction, ...)` | Valida saldo, allowance e reserva de gás pré-trade |
-| `fetchDexPrice()` | Preço DEX via `StateView.getSlot0()` — decodifica `sqrtPriceX96` |
+| `fetchDexPrice(pair)` | Preço DEX via `StateView.getSlot0(poolId)` — decodifica `sqrtPriceX96` |
+| `discoverActivePool(pair)` | Descobre o fee tier real da pool V4 on-chain (startup) |
 | `withRetry(label, ...)` | Wrapper de resiliência: 3 tentativas, backoff 200 ms |
-
-**Constante imutável:** `MIN_GAS_RESERVE` = 0,010 ETH — DEX_SELL bloqueado se o saldo pós-trade ficaria abaixo disso.
 
 ---
 
@@ -135,10 +173,12 @@ Execução on-chain da perna DEX.
 
 REST client para a **Coinbase Advanced Trade API v3**.
 
-- Autenticação: HMAC-SHA256 com chaves Legacy
+- **Autenticação CDP (JWT ES256):** chave EC P-256, header `Authorization: Bearer <jwt>`. O JWT carrega `kid`, `iss="cdp"`, `exp=now+120` e `uri="METHOD api.coinbase.com/path"`.
 - Ordens a mercado IOC (`market_market_ioc`)
 - Polling de preenchimento com até 5 tentativas (200 ms entre cada)
-- `getAccountBalance()` para leitura de saldos ETH e USD
+- `getAccountBalance()` para leitura de saldos
+
+> **Produto de trading:** `ETH-USDC`, `LINK-USDC`, etc. (pares USDC, não USD fiat).
 
 ---
 
@@ -154,50 +194,29 @@ Cache de saldos Coinbase, atualizado após cada trade e a cada 60 s via schedule
 |---|---|
 | `refreshBalances()` | Leitura atômica ETH + USDC com cache via `@Volatile` |
 | `snapshot()` | `InventorySnapshot` imutável para delta pós-trade sem RPC extra |
-| `calculateDynamicMinSpread()` | Floor dinâmico: `(gasCost + poolFee + minNetProfit) / tradeSize` |
-| `updatePortfolioMetrics()` | `@Scheduled(60s)` — mantém `lastKnownEthPct` atualizado |
-
----
-
-### `WalletManager` (arb-core)
-
-Gerenciamento de carteira e saúde de fundos.
-
-| Método | Descrição |
-|---|---|
-| `ensureStartupApprovals()` | Aprovação MAX_UINT256 para USDC, com polling de confirmação on-chain |
-| `rescueRouterFunds()` | Recupera dust (USDC/ETH) preso no RouterV2 |
-| `emergencyWithdraw()` | Saque completo de fundos em emergência |
+| `calculateDynamicMinSpread(tradeSizeUsd, gasCostUsd, poolFeeUsd, cexFeeUsd)` | Floor dinâmico que incorpora todas as taxas |
+| `MIN_SPREAD_PCT` | 0,15% — fallback quando `tradeSizeUsd ≤ 0` |
 
 ---
 
 ### `CoinbasePriceFeed` (arb-monitor)
 
-WebSocket para `wss://ws-feed.exchange.coinbase.com`. Preço CEX armazenado em `AtomicReference` — zero RPC no hot-path do evaluate().
+WebSocket para `wss://ws-feed.exchange.coinbase.com`. Preços CEX armazenados em `AtomicReference` — zero RPC no hot-path.
 
-- **Reconnect automático** — backoff exponencial (5 s → 10 s → 20 s → máx 60 s) em `onFailure` e em fechamentos não-intencionais
-- **Stale guard** — `getLatestPrice()` retorna `null` se o último tick foi recebido há mais de 30 s, forçando o loop a pausar em vez de operar com preço antigo
-
----
-
-### `ArbitrageMetrics` (arb-core)
-
-Métricas thread-safe via `AtomicLong` / `AtomicReference`. Rastreia: total de trades, latência média, balances iniciais para cálculo de delta de patrimônio, sucessos/falhas de hedge.
+- **Reconnect automático** — backoff exponencial (5 s → 10 s → 20 s → máx 60 s)
+- **Stale guard** — `getLatestPrice()` retorna `null` se o último tick tem mais de 30 s
 
 ---
 
-### `DashboardTUI` (arb-core)
+### `UniswapDexPriceFeed` (arb-monitor)
 
-Interface terminal (ANSI). Seções exibidas:
+Assina eventos `Swap` via `eth_subscribe` WebSocket. Atualiza cache de preço DEX com zero `eth_call` no hot-path. Fallback automático para polling via `fetchDexPrice()` caso a subscrição falhe.
 
-| Seção | Conteúdo |
-|---|---|
-| Status | Trades executados, latência média, modo `HEDGE / PERFIL` |
-| P&L hedge | Lucro acumulado (USD), P&L do último trade, contagem OK / Falhas |
-| Patrimônio DEX | Inicial vs atual em ETH-equivalente, delta e variação % |
-| Gas Tank | Barra colorida: OK (verde ≥ 0,02 ETH) · LOW (amarelo) · CRIT (vermelho) |
-| Saldos CEX | ETH e USD disponíveis na Coinbase |
-| Skips DEX_BUY | Contador e último USDC necessário que faltou |
+---
+
+### `ArbitrageMetrics` e `DashboardTUI` (arb-core)
+
+Métricas thread-safe via `AtomicLong` / `AtomicReference`. O `DashboardTUI` exibe no terminal: trades, latência, modo `HEDGE / PERFIL`, P&L acumulado/último, patrimônio DEX, gas tank e saldos CEX.
 
 ---
 
@@ -206,32 +225,30 @@ Interface terminal (ANSI). Seções exibidas:
 ### Passo 1: arquivo `.env`
 
 ```env
-BASE_RPC_URL="sua_url_rpc_base_mainnet"
+BASE_RPC_URL="sua_url_rpc_base_mainnet"         # https:// ou wss://
 WALLET_PK="sua_private_key_hex"
-COINBASE_KEY_ID="campo_id_do_json_coinbase"
-COINBASE_PRIVATE_KEY="campo_privateKey_do_json_coinbase"
+COINBASE_KEY_ID="organizations/{orgId}/apiKeys/{keyId}"  # campo "name" do JSON CDP
+COINBASE_PRIVATE_KEY="-----BEGIN EC PRIVATE KEY-----\n...\n-----END EC PRIVATE KEY-----"
 TELEGRAM_BOT_TOKEN="token_opcional"
 TELEGRAM_CHAT_ID="chat_id_opcional"
 ```
 
-> As credenciais Coinbase são **obrigatórias**. O bot falha no startup com mensagem clara se não estiverem configuradas.
+> As credenciais Coinbase são **obrigatórias**. O bot falha no startup com mensagem clara se ausentes.
 >
-> Para gerar as chaves: Coinbase Advanced Trade → API → Criar chave do tipo **Legacy** → baixar JSON.
+> Para gerar as chaves: [developer.coinbase.com](https://developer.coinbase.com) → **API Keys → Create** → tipo **CDP** → baixar JSON. Use o campo `"name"` como `COINBASE_KEY_ID` e `"privateKey"` como `COINBASE_PRIVATE_KEY` (manter `\n` escapados numa única linha no `.env`).
 
-### Passo 2: saldo inicial e balanceamento
+### Passo 2: saldo inicial
 
-O bot opera nos dois sentidos, por isso é necessário saldo em **ambos os lados**:
+O bot opera nos dois sentidos — é necessário saldo em **ambos os lados**:
 
 | Lado | Onde | Para quê |
 |---|---|---|
-| USDC (on-chain) | Carteira DEX (EOA) | Perna DEX_BUY — comprar ETH no DEX |
+| USDC (on-chain) | Carteira DEX (EOA) | Perna DEX_BUY — comprar token no DEX |
 | ETH (on-chain) | Carteira DEX (EOA) | Perna DEX_SELL + pagamento de gás |
-| USD | Conta Coinbase | Perna CEX BUY |
-| ETH | Conta Coinbase | Perna CEX SELL |
+| USDC | Conta Coinbase | Perna CEX BUY |
+| Token base | Conta Coinbase | Perna CEX SELL |
 
-Saldo mínimo sugerido por lado: **$100–200** para que o dynamicFloor seja atingido com frequência razoável.
-
-> **Importante:** o bot não realiza rebalanceamento automático. Se o portfólio estiver muito desbalanceado (ex: 90% ETH / 10% USDC), o bot operará apenas na direção disponível e emitirá um aviso no startup. Rebalanceie manualmente antes de iniciar.
+Saldo mínimo sugerido por lado: **$100–200** para que o dynamic floor seja atingido com frequência razoável.
 
 ### Passo 3: compilar e executar
 
@@ -242,20 +259,120 @@ Saldo mínimo sugerido por lado: **$100–200** para que o dynamicFloor seja ati
 
 **Requisitos:** Java 21+ · Kotlin 2.1.20+
 
+### Parâmetros principais (`application.yml`)
+
+```yaml
+arbitrage:
+  profile: AGGRESSIVE           # CONSERVATIVE | MODERATE | AGGRESSIVE
+
+  eth-usdc:
+    pool-fee: 500               # 0.05% — verificar liquidez antes de trocar
+    pool-tick-spacing: 10
+
+  cooldown-between-trades-ms: 3000   # pausa pós-trade (ms)
+  max-consecutive-reverts: 5
+  cooldown-minutes: 5
+
+coinbase:
+  taker-fee-pct: 0.006          # 0.60% tier base; ajustar conforme volume
+
+hedge:
+  min-cex-usd-reserve: 20.00
+  min-cex-eth-reserve: 0.005
+```
+
 ---
 
-## 5. Perfis de estratégia
+## 5. Multi-par (altcoins)
+
+O bot suporta múltiplos pares além de ETH/USDC. Cada par tem um engine independente, configurável individualmente no YAML.
+
+### Ativando um par
+
+```yaml
+arbitrage:
+  multi-pair:
+    pairs:
+      - id: "LINK/USDC"
+        enabled: true             # ← mude para true para ativar
+        base-token:
+          symbol:   "LINK"
+          address:  "0x88Fb150BDc53A65fe94Dea0c9BA0a6dAf8C6e19"
+          decimals: 18
+        quote-token:
+          symbol:   "USDC"
+          address:  "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+          decimals: 6
+        pool-fee:          3000
+        pool-tick-spacing: 60
+        cex-trading-product-id:    "LINK-USDC"
+        cex-price-feed-product-id: "LINK-USD"
+        gas-reserve-eth:       0.010
+        min-quote-to-buy:      20.00
+        min-cex-quote-reserve: 20.00
+        min-cex-base-reserve:  0
+        tick-interval-ms:      2000
+        # trade-size-usd: 100.00   # opcional — ver abaixo
+```
+
+**Antes de ativar um par:**
+1. Confirme que `pool-fee` + `pool-tick-spacing` correspondem à pool V4 real no Base (o startup valida isso on-chain automaticamente).
+2. Verifique que `cex-trading-product-id` existe na Advanced Trade API v3.
+3. Garanta saldo do token base **e** USDC na carteira DEX e na Coinbase.
+
+### Pares pré-configurados
+
+| Par | Pool fee | Produto CEX | Observação |
+|---|---|---|---|
+| LINK/USDC | 0,3% | LINK-USDC | — |
+| cbETH/USDC | 0,05% | CBETH-USDC | pegged a ETH, spread menor |
+| AERO/USDC | 1,0% | AERO-USDC | verificar pool antes de ativar |
+| DEGEN/USDC | 1,0% | DEGEN-USDC | verificar pool antes de ativar |
+| VIRTUAL/USDC | 1,0% | VIRTUAL-USDC | verificar pool antes de ativar |
+
+### Tamanho fixo por trade (`trade-size-usd`)
+
+Por padrão, o tamanho do trade é calculado como `tradeSizeFactor × saldo disponível` (conforme o perfil global). Para controle absoluto, use `trade-size-usd`:
+
+```yaml
+- id: "LINK/USDC"
+  enabled: true
+  trade-size-usd: 100.00   # sempre $100/trade, independente do perfil
+```
+
+Comportamento quando definido:
+- **DEX_SELL:** converte o valor USD para unidades do token base pelo preço CEX; limitado ao saldo usável.
+- **DEX_BUY:** gasta exatamente esse valor em USDC; limitado ao saldo disponível.
+
+> Restrição: `trade-size-usd` deve ser ≥ `min-quote-to-buy` — validado no startup (fail-fast).
+
+### Validação automática de pool no startup
+
+Ao iniciar, o `PairEngineConfig` consulta a `StateView` on-chain para cada par ativo. Se o `pool-fee` no YAML divergir do fee tier real, o startup falha com mensagem de correção:
+
+```
+[MULTI-PAR][LINK/USDC] FEE TIER DIVERGENTE —
+  YAML: pool-fee=3000 pool-tick-spacing=60 |
+  On-chain: pool-fee=500 pool-tick-spacing=10 |
+  Preço atual: 14.2300 USDC.
+  Corrija o application.yml antes de iniciar.
+```
+
+---
+
+## 6. Perfis de estratégia
 
 O bot só executa quando o spread supera o **dynamic floor**:
 
 ```
-dynamicFloor = (gasCostUsd + poolFeeUsd + minNetProfitUsd) / tradeSizeUsd
+dynamicFloor = (gasCostUsd + poolFeeUsd + cexFeeUsd + minNetProfitUsd) / tradeSizeUsd
 ```
 
 | Variável | Referência (Base mainnet) |
 |---|---|
 | `gasCostUsd` | ~$0,05 (200k gas × 0,1 gwei × preço ETH) |
-| `poolFeeUsd` | 0,3% × tradeSizeUsd (pool ETH/USDC fee tier 3000) |
+| `poolFeeUsd` | fee tier × tradeSizeUsd (ex: 0,05% para ETH/USDC) |
+| `cexFeeUsd` | `coinbase.taker-fee-pct` × tradeSizeUsd (padrão 0,6%) |
 | `minNetProfitUsd` | configurável por perfil |
 
 | Perfil | Tamanho/trade | Min. lucro | Spread mínimo | Frequência |
@@ -264,24 +381,28 @@ dynamicFloor = (gasCostUsd + poolFeeUsd + minNetProfitUsd) / tradeSizeUsd
 | `MODERATE` | 30% do saldo | $0,10 | ~0,47% | Média |
 | `AGGRESSIVE` | 40% do saldo | $0,05 | ~0,33% | Alta |
 
-> Spreads típicos ETH/USDC (CEX vs DEX) ficam entre 0,1% e 0,8%.
+> Spreads típicos CEX/DEX ficam entre 0,1% e 0,8%.
+>
+> O `tradeSizeFactor` do perfil é ignorado para pares que usam `trade-size-usd`.
 
 **Calibração segura:**
-- Não reduza `min-net-profit-usd` abaixo de $0,05 — o custo de gás por tx é ~$0,05.
+- Não reduza `min-net-profit-usd` abaixo de $0,05 — custo de gás por tx é ~$0,05.
 - `slippage-bps` entre 50–150: abaixo de 50 causa reverts em mercados movimentados.
 - `trade-size-factor` alto (> 70%) maximiza lucro absoluto mas aumenta price impact.
 
 ---
 
-## 6. Loop de arbitragem
+## 7. Loop de arbitragem
+
+### Par ETH/USDC (EthArbEngine)
 
 ```
-[500 ms tick]
+[Evento Swap DEX ou 500 ms]
       │
       ▼
   ETH balance (on-chain, RPC)
-  CEX price (WebSocket, em memória — zero RPC)
-  DEX price (StateView.getSlot0, RPC)
+  CEX price   (WebSocket, em memória)
+  DEX price   (cache de eventos — zero eth_call)
       │
       ▼
   TradeDirection.from(cexPrice, dexPrice)
@@ -289,7 +410,7 @@ dynamicFloor = (gasCostUsd + poolFeeUsd + minNetProfitUsd) / tradeSizeUsd
       │
       ▼
   Pré-filtros:
-    ├─ saldo DEX suficiente? (USDC ≥ $10 para DEX_BUY, ETH > reserva para DEX_SELL)
+    ├─ saldo DEX suficiente?
     ├─ spread > dynamicFloor?
     └─ netProfit > minNetProfitUsd?
       │
@@ -298,28 +419,33 @@ dynamicFloor = (gasCostUsd + poolFeeUsd + minNetProfitUsd) / tradeSizeUsd
   Verificação de saldo DEX (checkTradeBalance)
       │
       ▼
-  Guard: busca DEX price fresco — cancela se spread expirou ou inverteu
+  Guard: DEX price fresco — cancela se spread expirou/inverteu
       │
       ▼
   HedgedExecutionService.executeHedgedTrade()
-    ├── DEX leg (background thread)  →  ExecutionService.executeTrade()
-    │     eth_call (simulação) → sendRawTransaction → polling receipt (15× 2s)
-    └── CEX leg (síncrono)     →  CoinbaseTradeClient.placeMarketOrder()
-          IOC a mercado → polling fill (5× 200ms)
+    ├── DEX leg (background)  →  eth_call → sendRaw → polling receipt (15× 2s)
+    └── CEX leg (síncrono)    →  IOC a mercado → polling fill (5× 200ms)
       │
       ▼
-  DEX falhou + CEX preenchida → reverter posição CEX
-  DEX ok + CEX vazia          → alerta SPLIT_FILL (Telegram)
-  Ambas ok                    → log lucro travado + refresh saldos
+  Resultado:
+    DEX falhou + CEX ok  → reverte posição CEX
+    DEX ok + CEX vazia   → alerta SPLIT_FILL (Telegram)
+    Ambas ok             → log lucro travado + refresh saldos
       │
       ▼
-  Cooldown 10 s
-  Kill-switch: K reverts → pause N min
+  Cooldown (padrão 3 s) · Kill-switch: K reverts → pause N min
 ```
+
+### Pares altcoin (ArbEngine)
+
+Mesmo fluxo, com diferenças:
+- Tick a cada `tick-interval-ms` (padrão 2000 ms) via `ScheduledExecutorService`
+- `reserveUsdc()` atômico antes de DEX_BUY — evita race-condition entre pares
+- `releaseUsdc()` no bloco `finally` — garante liberação em qualquer cenário
 
 ---
 
-## 7. Stack técnica
+## 8. Stack técnica
 
 | Componente | Tecnologia |
 |---|---|
@@ -329,9 +455,10 @@ dynamicFloor = (gasCostUsd + poolFeeUsd + minNetProfitUsd) / tradeSizeUsd
 | JVM | Java 21 |
 | Blockchain | Web3j 4.10.3 |
 | CEX feed | Coinbase WebSocket `wss://ws-feed.exchange.coinbase.com` |
-| CEX trading | Coinbase Advanced Trade API v3 (HMAC-SHA256) |
+| CEX trading | Coinbase Advanced Trade API v3 (JWT ES256, CDP key) |
 | DEX | Uniswap V4 PoolManager — Base mainnet (chain ID 8453) |
-| Preço DEX | `StateView.getSlot0(poolId)` → decodifica `sqrtPriceX96` |
+| Preço DEX (hot-path) | Cache de eventos `eth_subscribe` Swap — zero eth_call |
+| Preço DEX (guard) | `StateView.getSlot0(poolId)` → decodifica `sqrtPriceX96` |
 | Smart contract | `ArbitrageRouterV2.sol` (custom) |
 | Notificações | Telegram Bot API (async, fail-safe) |
 | HTTP | OkHttp 4.12.0 |
@@ -339,7 +466,7 @@ dynamicFloor = (gasCostUsd + poolFeeUsd + minNetProfitUsd) / tradeSizeUsd
 
 ---
 
-## 8. Glossário
+## 9. Glossário
 
 ### Arbitragem e spread
 
@@ -348,16 +475,18 @@ dynamicFloor = (gasCostUsd + poolFeeUsd + minNetProfitUsd) / tradeSizeUsd
 spread = |preçoCEX - preçoDEX| / preçoCEX
 ```
 
-**Arbitragem CEX/DEX** — Explorar a diferença de preço comprando no mercado mais barato e vendendo no mais caro, simultaneamente, sem exposição direcional.
+**Arbitragem CEX/DEX** — Explorar a diferença de preço comprando no mercado mais barato e vendendo no mais caro simultaneamente, sem exposição direcional.
 
 **Delta-neutro** — Portfolio que não acumula risco direcional: cada compra tem uma venda correspondente no outro mercado.
 
 **Dynamic Floor** — Spread mínimo calculado por ciclo que garante lucro real após todos os custos:
 ```
-dynamicFloor = (gasCostUsd + poolFeeUsd + minNetProfitUsd) / tradeSizeUsd
+dynamicFloor = (gasCostUsd + poolFeeUsd + cexFeeUsd + minNetProfitUsd) / tradeSizeUsd
 ```
 
 **Split fill** — Situação de risco: perna DEX confirmada mas perna CEX não preenchida. O portfolio fica com exposição direcional até resolução manual.
+
+**trade-size-usd** — Tamanho fixo em USD por trade por par, configurável individualmente no YAML. Alternativa ao `tradeSizeFactor` percentual do perfil global.
 
 ---
 
@@ -371,11 +500,13 @@ dynamicFloor = (gasCostUsd + poolFeeUsd + minNetProfitUsd) / tradeSizeUsd
 
 **sqrtPriceX96** — Preço interno do Uniswap V4 armazenado como `√preço × 2^96`.
 
-**Pool fee** — Taxa paga aos provedores de liquidez a cada swap. Neste projeto: 0,3% (fee tier 3000).
+**Pool fee** — Taxa paga aos provedores de liquidez a cada swap. Exemplos: 500 = 0,05% · 3000 = 0,3% · 10000 = 1,0%.
 
-**Allowance** — Permissão ERC-20 concedida ao Router para gastar USDC. Aprovada como MAX_UINT256 no startup.
+**Allowance** — Permissão ERC-20 concedida ao Router para gastar tokens. Aprovada como MAX_UINT256 no startup.
 
 **Revert** — Falha de execução on-chain. Estado revertido ao ponto anterior; gás consumido é cobrado.
+
+**SharedUsdcReserve** — Pool de USDC compartilhado entre todos os engines de altcoin. Operações `reserve()` / `release()` são atômicas via CAS — evita que dois pares gastem o mesmo USDC simultaneamente.
 
 ---
 
@@ -389,7 +520,9 @@ dynamicFloor = (gasCostUsd + poolFeeUsd + minNetProfitUsd) / tradeSizeUsd
 
 **Stale guard (preço CEX)** — Se o WebSocket da Coinbase ficar silencioso por mais de 30 s, o preço é considerado desatualizado e os ciclos são pausados automaticamente até a reconexão.
 
-**Erro 401 na Coinbase (WSL2)** — O WSL2 pode perder sincronia de relógio após o Windows hibernar. Como a autenticação HMAC-SHA256 usa timestamp, um drift >30 s causa HTTP 401. Corrija com:
+**Validação de pool no startup** — O `PairEngineConfig` consulta a `StateView` on-chain antes de iniciar qualquer engine de altcoin. Se a pool não existir ou o `pool-fee` divergir, o startup falha com mensagem de correção (fail-fast).
+
+**Erro 401 na Coinbase (WSL2)** — O WSL2 pode perder sincronia de relógio após o Windows hibernar. Como a autenticação JWT usa timestamp, um drift > 120 s causa HTTP 401. Corrija com:
 ```bash
 sudo hwclock --hctosys
 ```
