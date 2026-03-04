@@ -97,6 +97,12 @@ class ExecutionService(
 
         private val USDC_COST_BUFFER = BigDecimal("1.01") // +1% de margem no custo USDC esperado
 
+        /**
+         * Fee tiers padrão do Uniswap V4 e seus tick spacings correspondentes.
+         * Usados pela descoberta automática de pool no startup.
+         */
+        val KNOWN_FEE_TIERS = listOf(100 to 1, 500 to 10, 3000 to 60, 10000 to 200)
+
         private const val MAX_UINT256 =
             "115792089237316195423570985008687907853269984665640564039457584007913129639935"
 
@@ -639,6 +645,16 @@ class ExecutionService(
     // ═══════════════════════════════════════════════════════════════════════════
 
     /**
+     * Resultado da descoberta automática de pool via [discoverActivePool].
+     * Contém o fee tier real encontrado on-chain e o preço atual da pool.
+     */
+    data class PoolDiscovery(
+        val feeTier: Int,
+        val tickSpacing: Int,
+        val price: BigDecimal,
+    )
+
+    /**
      * Resultado de [executePairTrade] — encapsula sucesso/falha sem acoplamento a ETH.
      */
     data class PairTradeResult(
@@ -690,6 +706,58 @@ class ExecutionService(
         } else {
             pair.decimalAdjustment.divide(priceRaw, 4, RoundingMode.HALF_UP)
         }
+    }
+
+    /**
+     * Descobre o fee tier ativo da pool V4 para [pair] tentando todos os tiers conhecidos.
+     *
+     * Percorre [KNOWN_FEE_TIERS] em ordem crescente (mais barato primeiro) e retorna
+     * o primeiro tier onde [StateView.getSlot0] retorna sqrtPriceX96 > 0.
+     *
+     * Uso principal: validação de startup em [com.uniswap.lab.app.config.PairEngineConfig]
+     * para detectar divergência entre o fee configurado no YAML e o pool real on-chain.
+     *
+     * @return [PoolDiscovery] com fee tier ativo e preço atual, ou null se nenhuma pool existir
+     */
+    fun discoverActivePool(pair: PairConfig): PoolDiscovery? {
+        val (c0, c1) = sortedTokens(pair)
+        for ((fee, tickSpacing) in KNOWN_FEE_TIERS) {
+            val sqrt = probePoolSqrtPrice(c0, c1, fee, tickSpacing, pair.hooksAddress)
+                ?: continue
+            if (sqrt == BigInteger.ZERO) continue
+
+            val sqrtRatio = BigDecimal(sqrt).divide(TWO_POW_96, 30, RoundingMode.HALF_UP)
+            val priceRaw  = sqrtRatio.multiply(sqrtRatio).setScale(30, RoundingMode.HALF_UP)
+            val price = if (pair.baseIsToken0)
+                priceRaw.multiply(pair.decimalAdjustment).setScale(4, RoundingMode.HALF_UP)
+            else
+                pair.decimalAdjustment.divide(priceRaw, 4, RoundingMode.HALF_UP)
+
+            return PoolDiscovery(fee, tickSpacing, price)
+        }
+        return null
+    }
+
+    /**
+     * Tenta ler sqrtPriceX96 de uma pool V4 específica via [StateView.getSlot0].
+     * Retorna null (sem lançar exceção) se a pool não existir ou se ocorrer erro de RPC.
+     */
+    private fun probePoolSqrtPrice(
+        c0: String, c1: String, fee: Int, tickSpacing: Int, hooks: String,
+    ): BigInteger? {
+        return try {
+            val poolId   = txFactory.computePoolId(c0, c1, fee, tickSpacing, hooks)
+            val selector = Hash.sha3("getSlot0(bytes32)".toByteArray()).copyOf(4)
+            val calldata = "0x" + (selector + poolId).joinToString("") { "%02x".format(it) }
+            val response = web3j.ethCall(
+                Transaction.createEthCallTransaction(null, STATE_VIEW_ADDRESS, calldata),
+                DefaultBlockParameterName.LATEST,
+            ).send()
+            if (response.hasError() || response.value.isNullOrEmpty()) return null
+            val hex = response.value.removePrefix("0x")
+            if (hex.length < 64) return null
+            BigInteger(1, hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray().copyOfRange(0, 32))
+        } catch (_: Exception) { null }
     }
 
     /**

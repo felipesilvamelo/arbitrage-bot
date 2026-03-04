@@ -101,6 +101,9 @@ class PairEngineConfig(
         // para que a carteira já esteja aprovada quando ativados)
         ensureApprovalsForConfiguredPairs(sharedUsdc)
 
+        // Valida que cada par ativo tem pool V4 real on-chain com fee tier correto
+        validateActivePairPools(activePairs)
+
         // Pool de threads: 1 thread por par ativo (sem contenção)
         var threadIdx = 0
         scheduler = Executors.newScheduledThreadPool(activePairs.size) { r ->
@@ -165,6 +168,85 @@ class PairEngineConfig(
         } catch (e: Exception) {
             log.error("[MULTI-PAR][{}] Exceção não tratada no evaluate(): {}",
                 engine.pair.id, e.message, e)
+        }
+    }
+
+    /**
+     * Valida que cada par ativo tem uma pool V4 real on-chain com sqrtPriceX96 > 0,
+     * e que o fee tier configurado no YAML corresponde ao fee tier real da pool.
+     *
+     * Comportamento:
+     *  - Fee tier correto → log INFO com preço atual
+     *  - Pool encontrada com fee tier diferente → lança [IllegalStateException] com a correção
+     *  - Pool não encontrada em nenhum tier → lança [IllegalStateException]
+     *
+     * Falha no startup (fail-fast) é preferível a silêncio: uma pool com fee tier errado
+     * nunca recebe eventos do [UniswapDexPriceFeed] e nunca retorna preço via [fetchDexPrice].
+     */
+    private fun validateActivePairPools(activePairs: List<com.uniswap.lab.domain.models.PairConfig>) {
+        if (activePairs.isEmpty()) return
+        log.info("[MULTI-PAR] Validando pools V4 para {} par(es) ativo(s)...", activePairs.size)
+
+        val failures = mutableListOf<String>()
+
+        for (pair in activePairs) {
+            val discovery = try {
+                execution.discoverActivePool(pair)
+            } catch (e: Exception) {
+                log.error("[MULTI-PAR][{}] Falha ao consultar StateView: {}", pair.id, e.message)
+                failures.add("${pair.id}: RPC error — ${e.message}")
+                continue
+            }
+
+            when {
+                discovery == null -> {
+                    log.error(
+                        "[MULTI-PAR][{}] POOL NÃO ENCONTRADA — nenhum fee tier conhecido " +
+                        "({}) retornou sqrtPriceX96 > 0. Verifique se a pool existe na " +
+                        "Uniswap V4 Base e se hooks-address está correto.",
+                        pair.id,
+                        com.uniswap.lab.core.engine.ExecutionService.KNOWN_FEE_TIERS
+                            .map { (f, t) -> "fee=$f/tick=$t" },
+                    )
+                    failures.add("${pair.id}: pool ausente em todos os fee tiers")
+                }
+
+                discovery.feeTier != pair.poolFee || discovery.tickSpacing != pair.poolTickSpacing -> {
+                    log.error(
+                        "[MULTI-PAR][{}] FEE TIER DIVERGENTE — " +
+                        "YAML: pool-fee={} pool-tick-spacing={} | " +
+                        "On-chain: pool-fee={} pool-tick-spacing={} | " +
+                        "Preço atual: {} USDC. " +
+                        "Corrija o application.yml antes de iniciar.",
+                        pair.id,
+                        pair.poolFee, pair.poolTickSpacing,
+                        discovery.feeTier, discovery.tickSpacing,
+                        discovery.price.setScale(4, java.math.RoundingMode.HALF_UP),
+                    )
+                    failures.add(
+                        "${pair.id}: pool-fee=${pair.poolFee} no YAML, " +
+                        "real on-chain é fee=${discovery.feeTier} tickSpacing=${discovery.tickSpacing}"
+                    )
+                }
+
+                else -> log.info(
+                    "[MULTI-PAR][{}] Pool V4 OK — fee={} ({}%)  tickSpacing={}  preço={} USDC",
+                    pair.id,
+                    discovery.feeTier,
+                    java.math.BigDecimal(discovery.feeTier)
+                        .divide(java.math.BigDecimal("10000"), 2, java.math.RoundingMode.HALF_UP),
+                    discovery.tickSpacing,
+                    discovery.price.setScale(4, java.math.RoundingMode.HALF_UP),
+                )
+            }
+        }
+
+        if (failures.isNotEmpty()) {
+            throw IllegalStateException(
+                "[MULTI-PAR] ${failures.size} par(es) com configuração de pool inválida — " +
+                "corrija o application.yml antes de iniciar:\n" +
+                failures.joinToString("\n") { "  • $it" }
+            )
         }
     }
 
