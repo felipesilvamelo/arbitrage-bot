@@ -108,7 +108,7 @@ approve_token() {
 
     # Aguarda confirmação
     local status
-    status=$(cast receipt "$tx_hash" --rpc-url "$RPC_URL" --field status 2>/dev/null || echo "timeout")
+    status=$(cast receipt --rpc-url "$RPC_URL" "$tx_hash" status 2>/dev/null || echo "timeout")
 
     if [[ "$status" == "1" ]]; then
         echo "   ✅ $name aprovado com sucesso"
