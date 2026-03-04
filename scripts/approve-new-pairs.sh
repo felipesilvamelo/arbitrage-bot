@@ -2,7 +2,7 @@
 # =============================================================================
 # approve-new-pairs.sh
 #
-# Aprova os 4 novos tokens base (cbBTC, UNI, MORPHO, ONDO) ao ArbitrageRouterV2
+# Aprova os 4 tokens base (cbBTC, UNI, MORPHO, AERO) ao ArbitrageRouterV2
 # na Base mainnet com allowance MAX_UINT256.
 #
 # Requisito: Foundry instalado (https://getfoundry.sh)
@@ -53,14 +53,14 @@ fi
 # ── Tokens a aprovar (symbol → address) ──────────────────────────────────────
 # cbBTC  ✅ verificado em basescan.org
 # UNI    ✅ verificado em basescan.org
-# MORPHO ⚠  verifique o endereço em basescan.org antes de executar
-# ONDO   ⚠  verifique o endereço Base em basescan.org antes de executar
+# MORPHO ✅ verificado: Coinbase Assets + Basescan + Uniswap explorer
+# AERO   ✅ verificado: Coinbase Assets (tweet 1750317527761109086) + Basescan
 
 declare -A TOKENS
 TOKENS["cbBTC"]="0xcbB7C0000aB88B473b1f5AFd9ef808440eed33Bf"
 TOKENS["UNI"]="0xc3de830ea07524a0761646a6a4e4be0e114a3c83"
-TOKENS["MORPHO"]="0xBAa5CC21fd487B8Fcc2F632f8F4E3A9B8fC6b21B"  # ⚠ confirmar
-TOKENS["ONDO"]="0xfAbA6f8e4a5E8Ab82F62fe7C39859FA577269BE3"     # ⚠ confirmar versão Base
+TOKENS["MORPHO"]="0xBAa5CC21fd487B8Fcc2F632f3F4E8D37262a0842"  # ✅ verificado na Base mainnet
+TOKENS["AERO"]="0x940181a94A35A4569E4529A3CDfB74e38FD98631"    # ✅ verificado na Base mainnet
 
 # ── Funções ───────────────────────────────────────────────────────────────────
 get_allowance() {
@@ -133,13 +133,11 @@ echo "Carteira: $WALLET_ADDR"
 approve_token "cbBTC"  "${TOKENS[cbBTC]}"
 approve_token "UNI"    "${TOKENS[UNI]}"
 approve_token "MORPHO" "${TOKENS[MORPHO]}"
-approve_token "ONDO"   "${TOKENS[ONDO]}"
+approve_token "AERO"   "${TOKENS[AERO]}"
 
 echo ""
 echo "══════════════════════════════════════════════════════"
 echo "Próximos passos:"
-echo "  1. Verifique os endereços ⚠ em basescan.org"
-echo "  2. Corrija addresses em application.yml se necessário"
-echo "  3. Mude 'enabled: true' nos pares desejados"
-echo "  4. Reinicie o bot: ./gradlew :arb-app:bootRun"
+echo "  1. Mude 'enabled: true' nos pares desejados (cbBTC, UNI, MORPHO, AERO)"
+echo "  2. Reinicie o bot: ./gradlew :arb-app:bootRun"
 echo "══════════════════════════════════════════════════════"

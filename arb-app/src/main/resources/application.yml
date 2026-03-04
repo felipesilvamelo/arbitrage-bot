@@ -154,7 +154,7 @@ arbitrage:
   multi-pair:
     # Feeds adicionais além do padrão (ETH-USD, CBETH-USD, LINK-USD, UNI-USD, ENA-USD).
     # UNI-USD já é padrão — não precisa repetir aqui.
-    extra-price-feed-products: "CBBTC-USD,MORPHO-USD,ONDO-USD"
+    extra-price-feed-products: "CBBTC-USD,MORPHO-USD,AERO-USD"
 
     pairs:
       # ── cbBTC / USDC ──────────────────────────────────────────────────────
@@ -240,27 +240,28 @@ arbitrage:
         min-cex-base-reserve:  0
         tick-interval-ms:      2000
 
-      # ── ONDO / USDC ───────────────────────────────────────────────────────
-      # ❌ ONDO NÃO EXISTE NA BASE MAINNET.
-      # O token oficial (0xfAbA6f8e4a5E8Ab82F62fe7C39859FA577269BE3) só existe
-      # na Ethereum mainnet. Todos os contratos "ONDO" encontrados na Base são
-      # tokens não autorizados ou scam (verificado em docs.ondo.finance/addresses).
-      # Par mantido desabilitado como referência. Não ativar.
-      - id: "ONDO/USDC"
+      # ── AERO / USDC ───────────────────────────────────────────────────────
+      # Token nativo da Aerodrome Finance — maior DEX da Base por TVL e volume.
+      # ✅ Endereço verificado: basescan.org/token/0x940181a94A35A4569E4529A3CDfB74e38FD98631
+      #    Fonte: Coinbase Assets (twitter.com/CoinbaseAssets/status/1750317527761109086) + Basescan
+      # Pool Uniswap V4 Base: fee provável 3000 (0.3%) — o startup valida on-chain.
+      # CEX: Coinbase Advanced Trade, produto AERO-USDC
+      - id: "AERO/USDC"
         enabled: false
+        # trade-size-usd: 50.00
         base-token:
-          symbol:   "ONDO"
-          address:  "0xfAbA6f8e4a5E8Ab82F62fe7C39859FA577269BE3"  # ❌ Ethereum mainnet — sem versão Base oficial
+          symbol:   "AERO"
+          address:  "0x940181a94A35A4569E4529A3CDfB74e38FD98631"  # ✅ verificado na Base mainnet
           decimals: 18
         quote-token:
           symbol:   "USDC"
           address:  "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
           decimals: 6
-        pool-fee:          3000
+        pool-fee:          3000     # 0.30% — startup corrige se divergir
         pool-tick-spacing: 60
         hooks-address:     "0x0000000000000000000000000000000000000000"
-        cex-trading-product-id:    "ONDO-USDC"
-        cex-price-feed-product-id: "ONDO-USD"
+        cex-trading-product-id:    "AERO-USDC"
+        cex-price-feed-product-id: "AERO-USD"
         gas-reserve-eth:       0.010
         min-quote-to-buy:      20.00
         min-cex-quote-reserve: 20.00

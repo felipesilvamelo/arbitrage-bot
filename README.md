@@ -2,7 +2,7 @@
 
 Motor de arbitragem **delta-neutro** escrito em **Kotlin + Spring Boot 3**, operando sobre **Uniswap V4 na Base mainnet**. Captura o spread entre o preço Coinbase (CEX) e pools V4 no PoolManager (DEX) executando ambas as pernas simultaneamente — sem acúmulo direcional de inventário.
 
-Suporta o par principal **ETH/USDC** (loop event-driven + polling 500 ms) e pares alternativos de **altcoins** configuráveis via YAML (cbBTC, UNI, MORPHO, ONDO, etc.). Todos os pares — ETH e altcoins — recebem preços DEX via **WebSocket event-driven** (`eth_subscribe`), sem polling HTTP.
+Suporta o par principal **ETH/USDC** (loop event-driven + polling 500 ms) e pares alternativos de **altcoins** configuráveis via YAML (cbBTC, UNI, MORPHO, AERO, etc.). Todos os pares — ETH e altcoins — recebem preços DEX via **WebSocket event-driven** (`eth_subscribe`), sem polling HTTP.
 
 ---
 
@@ -335,9 +335,9 @@ arbitrage:
 | Par | Pool fee | Produto CEX | Observação |
 |---|---|---|---|
 | cbBTC/USDC | 0,05% | CBBTC-USDC | token base 8 decimais |
-| UNI/USDC | 0,3% | UNI-USDC | — |
+| UNI/USDC | 0,01% | UNI-USDC | fee confirmado on-chain |
 | MORPHO/USDC | 0,3% | MORPHO-USDC | — |
-| ONDO/USDC | 0,3% | ONDO-USDC | verificar liquidez antes de ativar |
+| AERO/USDC | 0,3% | AERO-USDC | token nativo da Aerodrome Finance (maior DEX da Base) |
 
 ### Tamanho fixo por trade (`trade-size-usd`)
 
