@@ -119,7 +119,7 @@ data class PairConfig(
      * Para ERC-20 (LINK, cbETH), o Router usa allowance — msg.value deve ser zero.
      */
     val baseIsNativeEth: Boolean get() =
-        baseToken.address == "0x0000000000000000000000000000000000000000"
+        baseToken.address.lowercase() == "0x0000000000000000000000000000000000000000"
 
     /**
      * Fator de ajuste decimal para converter o preço raw (sqrtPriceX96²) em preço humano.

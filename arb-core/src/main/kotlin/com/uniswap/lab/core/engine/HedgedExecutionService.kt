@@ -52,6 +52,8 @@ class HedgedExecutionService(
     private val metrics: ArbitrageMetrics,
     @Value("\${arbitrage.eth-usdc.pool-fee:500}")
     private val ethUsdcPoolFee: Int = 500,
+    @Value("\${blockchain.gas-price-gwei:0.1}")
+    private val gasPriceGwei: Double = 0.1,
 ) {
     private val log = LoggerFactory.getLogger(HedgedExecutionService::class.java)
 
@@ -62,7 +64,6 @@ class HedgedExecutionService(
 
     companion object {
         private val WEI_PER_ETH  = BigDecimal("1e18")
-        private val GAS_PRICE    = BigInteger.valueOf(100_000_000L) // 0.1 gwei
         private val GAS_LIMIT    = BigInteger.valueOf(200_000L)
         private val HUNDRED      = BigDecimal("100")
 
@@ -72,6 +73,11 @@ class HedgedExecutionService(
         private const val DEX_TIMEOUT_S   = 30L
         private const val CEX_RETRY_COUNT = 3
         private val CEX_RETRY_DELAYS_MS   = longArrayOf(100L, 300L, 900L)
+    }
+
+    // gas price em wei (lido do YAML via @Value, avaliado na primeira chamada)
+    private val GAS_PRICE: BigInteger by lazy {
+        BigDecimal(gasPriceGwei.toString()).multiply(BigDecimal("1000000000")).toBigInteger()
     }
 
     /**
@@ -145,13 +151,13 @@ class HedgedExecutionService(
 
         // ── CEX retry if initial placement failed ─────────────────────────────
         if (cexResult == null) {
-            cexResult = retryCexOrder(cexSide, amount, cexPrice, clientOrderId)
+            cexResult = retryCexOrderEth(cexSide, amount, cexPrice, clientOrderId)
         }
 
         // ── Failure handling ──────────────────────────────────────────────────
         if (!dexSuccess && cexResult != null && cexResult.filled) {
             // DEX failed — reverse CEX to restore flat inventory
-            reverseCexPosition(cexSide, cexResult.filledSize, cexResult.avgFillPrice)
+            reverseCexPositionEth(cexSide, cexResult.filledSize, cexResult.avgFillPrice)
             telegram.sendTradeNotification(
                 side      = "HEDGE_FAIL_DEX_REVERSED[${direction.label}]",
                 amount    = amount.setScale(6, RoundingMode.HALF_UP),
@@ -489,7 +495,8 @@ class HedgedExecutionService(
         }
     }
 
-    private fun retryCexOrder(
+    /** Retry exclusivo para o par ETH/USDC (product id hardcoded = "ETH-USDC"). */
+    private fun retryCexOrderEth(
         cexSide: String,
         amount: BigDecimal,
         cexPrice: BigDecimal,
@@ -526,7 +533,8 @@ class HedgedExecutionService(
         return null
     }
 
-    private fun reverseCexPosition(
+    /** Reversão exclusiva para o par ETH/USDC (product id hardcoded = "ETH-USDC"). */
+    private fun reverseCexPositionEth(
         originalCexSide: String,
         filledSize: BigDecimal,
         avgFillPrice: BigDecimal,

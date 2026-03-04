@@ -59,6 +59,7 @@ class ArbEngine(
     private val cooldownMin:             Long       = 5L,
     private val cexTakerFeePct:         BigDecimal = BigDecimal("0.006"),
     private val cooldownBetweenTradesMs: Long       = 3_000L,
+    private val gasPriceGwei:           Double     = 0.1,
 ) {
     private val log = LoggerFactory.getLogger("ArbEngine[${pair.id}]")
 
@@ -69,8 +70,11 @@ class ArbEngine(
     @Volatile private var consecutiveReverts = 0
     @Volatile private var cooldownUntil      = 0L
 
+    // gas price em wei derivada do parâmetro configurável gasPriceGwei
+    private val gasPrice: BigInteger =
+        BigDecimal(gasPriceGwei.toString()).multiply(BigDecimal("1000000000")).toBigInteger()
+
     companion object {
-        private val GAS_PRICE   = BigInteger.valueOf(100_000_000L)   // 0.1 gwei
         private val GAS_LIMIT   = BigInteger.valueOf(200_000L)        // estimativa conservadora p/ custo
         private val WEI_PER_ETH = BigDecimal("1e18")
         private val HUNDRED     = BigDecimal("100")
@@ -153,7 +157,7 @@ class ArbEngine(
         if (tradeSizeBase <= BigDecimal.ZERO) return
 
         val tradeSizeUsd = tradeSizeBase.multiply(cexPrice).setScale(4, RoundingMode.HALF_UP)
-        val gasCostUsd   = BigDecimal(GAS_LIMIT.multiply(GAS_PRICE))
+        val gasCostUsd   = BigDecimal(GAS_LIMIT.multiply(gasPrice))
             .divide(WEI_PER_ETH, 18, RoundingMode.HALF_UP)
             .multiply(cexPrice).setScale(4, RoundingMode.HALF_UP)
 
@@ -210,13 +214,14 @@ class ArbEngine(
         // Protege contra race-condition quando dois engines competem pelo mesmo USDC.
         val usdcToReserve = tradeSizeBase.multiply(cexPrice)
             .multiply(BigDecimal("1.01")).setScale(2, RoundingMode.UP)
-        val usdcReserved = if (direction == TradeDirection.DEX_BUY) {
+        var usdcReserved = false
+        if (direction == TradeDirection.DEX_BUY) {
             if (!pairInventory.reserveUsdc(usdcToReserve)) {
                 log.warn("[{}] USDC insuficiente no pool compartilhado — trade pulado.", pair.id)
                 return
             }
-            true
-        } else false
+            usdcReserved = true
+        }
 
         try {
             // ── 9. Guard de spread fresco (pré-assinatura) ────────────────────

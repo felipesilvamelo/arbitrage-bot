@@ -10,6 +10,7 @@ blockchain:
   chain-id: 8453
   router-address: "0x79e48210f10Cf3A83c3c0A6ee538719294f97287"
   pool-manager-address: "0x498581ff718922c3f8e6a244956af099b2652b2b"  # PoolManager V4 Base mainnet
+  gas-price-gwei: 0.1  # gwei — ajustar conforme congestionamento da Base (típico: 0.05–1.0 gwei)
 
 telegram:
   bot-token: ${TELEGRAM_BOT_TOKEN:}
@@ -143,7 +144,7 @@ arbitrage:
   #   Separados por vírgula. Ex: "SOL-USD,DOGE-USD"
   # ──────────────────────────────────────────────────────────────────────────
   multi-pair:
-    extra-price-feed-products: ""   # Deixe vazio — padrão já inclui LINK-USD e CBETH-USD
+    extra-price-feed-products: "AERO-USD,DEGEN-USD,VIRTUAL-USD"  # produtos CEX para feeds dos novos pares
 
     pairs:
       # ── LINK / USDC ──────────────────────────────────────────────────────
@@ -189,6 +190,84 @@ arbitrage:
         hooks-address:     "0x0000000000000000000000000000000000000000"
         cex-trading-product-id:   "CBETH-USDC"
         cex-price-feed-product-id: "CBETH-USD"
+        gas-reserve-eth:       0.010
+        min-quote-to-buy:      20.00
+        min-cex-quote-reserve: 20.00
+        min-cex-base-reserve:  0
+        tick-interval-ms:      2000
+
+      # ── AERO / USDC ───────────────────────────────────────────────────────
+      # Token nativo do Aerodrome Finance (Base mainnet).
+      # Pool Uniswap V4 Base: fee=10000 (1.0%), tickSpacing=200
+      # ⚠ Verificar pool-fee e pool-tick-spacing corretos para a pool V4 real antes de ativar.
+      # CEX: Coinbase Advanced Trade, produto AERO-USDC
+      - id: "AERO/USDC"
+        enabled: false              # ← mude para true para ativar
+        base-token:
+          symbol:   "AERO"
+          address:  "0x940181a94A35A4569E4529A3CDfB74e38FD98631"
+          decimals: 18
+        quote-token:
+          symbol:   "USDC"
+          address:  "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+          decimals: 6
+        pool-fee:          10000    # 1.0%
+        pool-tick-spacing: 200
+        hooks-address:     "0x0000000000000000000000000000000000000000"
+        cex-trading-product-id:   "AERO-USDC"
+        cex-price-feed-product-id: "AERO-USD"
+        gas-reserve-eth:       0.010
+        min-quote-to-buy:      20.00
+        min-cex-quote-reserve: 20.00
+        min-cex-base-reserve:  0
+        tick-interval-ms:      2000
+
+      # ── DEGEN / USDC ──────────────────────────────────────────────────────
+      # Token memético da Base (farcaster community token).
+      # Pool Uniswap V4 Base: fee=10000 (1.0%), tickSpacing=200
+      # ⚠ Verificar pool-fee e pool-tick-spacing corretos para a pool V4 real antes de ativar.
+      # CEX: Coinbase Advanced Trade, produto DEGEN-USDC
+      - id: "DEGEN/USDC"
+        enabled: false              # ← mude para true para ativar
+        base-token:
+          symbol:   "DEGEN"
+          address:  "0x4ed4E862860beD51a9570b96d89aF5E1B0Efefed"
+          decimals: 18
+        quote-token:
+          symbol:   "USDC"
+          address:  "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+          decimals: 6
+        pool-fee:          10000    # 1.0%
+        pool-tick-spacing: 200
+        hooks-address:     "0x0000000000000000000000000000000000000000"
+        cex-trading-product-id:   "DEGEN-USDC"
+        cex-price-feed-product-id: "DEGEN-USD"
+        gas-reserve-eth:       0.010
+        min-quote-to-buy:      20.00
+        min-cex-quote-reserve: 20.00
+        min-cex-base-reserve:  0
+        tick-interval-ms:      2000
+
+      # ── VIRTUAL / USDC ────────────────────────────────────────────────────
+      # Token de protocolo de agentes de IA (Virtuals Protocol).
+      # Pool Uniswap V4 Base: fee=10000 (1.0%), tickSpacing=200
+      # ⚠ Verificar pool-fee e pool-tick-spacing corretos para a pool V4 real antes de ativar.
+      # CEX: Coinbase Advanced Trade, produto VIRTUAL-USDC
+      - id: "VIRTUAL/USDC"
+        enabled: false              # ← mude para true para ativar
+        base-token:
+          symbol:   "VIRTUAL"
+          address:  "0x0b3e328455c4059EEb9e3f84b5543F74E24e7E1b"
+          decimals: 18
+        quote-token:
+          symbol:   "USDC"
+          address:  "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+          decimals: 6
+        pool-fee:          10000    # 1.0%
+        pool-tick-spacing: 200
+        hooks-address:     "0x0000000000000000000000000000000000000000"
+        cex-trading-product-id:   "VIRTUAL-USDC"
+        cex-price-feed-product-id: "VIRTUAL-USD"
         gas-reserve-eth:       0.010
         min-quote-to-buy:      20.00
         min-cex-quote-reserve: 20.00

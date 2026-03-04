@@ -63,6 +63,8 @@ class PairEngineConfig(
     private val cexTakerFeePct: java.math.BigDecimal,
     @Value("\${arbitrage.cooldown-between-trades-ms:3000}")
     private val cooldownBetweenTradesMs: Long,
+    @Value("\${blockchain.gas-price-gwei:0.1}")
+    private val gasPriceGwei: Double,
 ) {
     private val log = LoggerFactory.getLogger(PairEngineConfig::class.java)
 
@@ -100,11 +102,10 @@ class PairEngineConfig(
         ensureApprovalsForConfiguredPairs(sharedUsdc)
 
         // Pool de threads: 1 thread por par ativo (sem contenção)
+        var threadIdx = 0
         scheduler = Executors.newScheduledThreadPool(activePairs.size) { r ->
-            Thread(r).also {
-                it.name = "alt-arb-${it.id}"
-                it.isDaemon = true
-            }
+            val pairId = activePairs.getOrNull(threadIdx++)?.id ?: "unknown"
+            Thread(r, "alt-arb-$pairId").also { it.isDaemon = true }
         }
 
         return activePairs.map { pair ->
@@ -130,6 +131,7 @@ class PairEngineConfig(
                 cooldownMin             = cooldownMin,
                 cexTakerFeePct          = cexTakerFeePct,
                 cooldownBetweenTradesMs = cooldownBetweenTradesMs,
+                gasPriceGwei            = gasPriceGwei,
             )
 
             val future = scheduler!!.scheduleWithFixedDelay(

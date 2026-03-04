@@ -220,6 +220,7 @@ class UniswapDexPriceFeed(
 
     private fun scheduleReconnect() {
         if (shuttingDown) return
+        if (rpcUrl.isBlank()) return
         val delayMs = minOf(5_000L shl reconnectAttempt, MAX_RECONNECT_DELAY_MS)
         reconnectAttempt++
         log.info("[DEX-FEED] Reconectando em {} ms (tentativa #{}).", delayMs, reconnectAttempt)

@@ -72,8 +72,15 @@ class EthArbEngine(
     private val ethUsdcTickSpacing: Int = 10,
     @Value("\${arbitrage.cooldown-between-trades-ms:3000}")
     private val cooldownBetweenTradesMs: Long = 3_000L,
+    @Value("\${blockchain.gas-price-gwei:0.1}")
+    private val gasPriceGwei: Double = 0.1,
 ) {
     private val log = LoggerFactory.getLogger(EthArbEngine::class.java)
+
+    // gas price em wei (lazy: avaliado após Spring injetar gasPriceGwei)
+    private val GAS_PRICE: BigInteger by lazy {
+        BigDecimal(gasPriceGwei.toString()).multiply(BigDecimal("1000000000")).toBigInteger()
+    }
 
     @Volatile private var startupComplete   = false
     @Volatile private var lastTradeTime     = 0L
@@ -87,7 +94,6 @@ class EthArbEngine(
     private val THROTTLE_MS    = 100L
 
     companion object {
-        private val GAS_PRICE = BigInteger.valueOf(100_000_000L) // 0.1 gwei
         // Estimativa conservadora para cálculo de custo no dynamic floor.
         // GAS_LIMIT real de envio (2M) fica em ExecutionService.
         private val GAS_LIMIT   = BigInteger.valueOf(200_000L)
@@ -218,12 +224,14 @@ class EthArbEngine(
     @Scheduled(fixedDelay = 2000)
     fun fallbackEvaluate() = throttledEvaluate()
 
+    @Synchronized
     fun evaluate() {
         if (!startupComplete) return
 
         val now = System.currentTimeMillis()
         if (now < cooldownUntil) {
-            log.info("[IDLE] Em cooldown até {} (faltam {} ms).", cooldownUntil, cooldownUntil - now)
+            val remainingMs = cooldownUntil - now
+            log.info("[IDLE] Em cooldown por {} min ({} ms).", remainingMs / 60_000, remainingMs)
             return
         }
         if (now - lastTradeTime < cooldownBetweenTradesMs) return

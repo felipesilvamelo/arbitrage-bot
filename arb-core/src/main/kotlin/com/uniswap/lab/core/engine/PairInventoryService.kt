@@ -205,8 +205,9 @@ class SharedUsdcReserve(
 
     /** Devolve [amount] USDC ao pool compartilhado. */
     fun release(amount: BigDecimal) {
+        // RoundingMode.UP: consistente com reserve() — evita acúmulo de micro-USDC "pendurado"
         val amountMicro = amount.multiply(BigDecimal(MICRO_PER_USDC))
-            .setScale(0, RoundingMode.HALF_UP).toLong()
+            .setScale(0, RoundingMode.UP).toLong()
         balanceMicro.addAndGet(amountMicro)
     }
 
