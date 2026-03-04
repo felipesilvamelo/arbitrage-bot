@@ -169,12 +169,27 @@ class EthArbEngine(
                     .setScale(8, RoundingMode.HALF_UP)
                 metrics.setInitialBalances(eth, usdc, totalEth)
                 log.info(
-                    "[DELTA] Patrimônio inicial — {} ETH  ({} ETH + {} USDC @ {} USD/ETH)",
+                    "[DELTA] Patrimônio inicial DEX — {} ETH  ({} ETH + {} USDC @ {} USD/ETH)",
                     totalEth.toPlainString(),
                     eth.setScale(6, RoundingMode.HALF_UP),
                     usdc.setScale(2, RoundingMode.HALF_UP),
                     price.setScale(2, RoundingMode.HALF_UP),
                 )
+
+                // Captura saldos CEX iniciais para patrimônio consolidado no dashboard
+                try {
+                    val cexSnap = cexInventory.snapshot() ?: cexInventory.refreshBalances()
+                    if (cexSnap != null) {
+                        metrics.setInitialCexBalances(cexSnap.ethBalance, cexSnap.usdBalance)
+                        log.info(
+                            "[DELTA] Patrimônio inicial CEX — {} ETH  {} USDC",
+                            cexSnap.ethBalance.setScale(6, RoundingMode.HALF_UP),
+                            cexSnap.usdBalance.setScale(2, RoundingMode.HALF_UP),
+                        )
+                    }
+                } catch (ex: Exception) {
+                    log.warn("[DELTA] Falha ao capturar saldos CEX iniciais: {}", ex.message)
+                }
             } else {
                 log.warn("[DELTA] Preço CEX indisponível no startup — fallback via updatePortfolioMetrics em 60 s.")
             }
