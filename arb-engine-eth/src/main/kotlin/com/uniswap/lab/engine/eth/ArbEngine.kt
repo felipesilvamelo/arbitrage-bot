@@ -66,11 +66,12 @@ class ArbEngine(
     private val log = LoggerFactory.getLogger("ArbEngine[${pair.id}]")
 
     /** Estado isolado por par — cada engine tem seu próprio kill-switch e cooldown. */
-    @Volatile private var lastTradeTime      = 0L
-    @Volatile private var lastSkipLogTime    = 0L
-    @Volatile private var lastStatusLogTime  = 0L
-    @Volatile private var consecutiveReverts = 0
-    @Volatile private var cooldownUntil      = 0L
+    @Volatile private var lastTradeTime          = 0L
+    @Volatile private var lastSkipLogTime        = 0L
+    @Volatile private var lastStatusLogTime      = 0L
+    @Volatile private var consecutiveReverts     = 0
+    @Volatile private var cooldownUntil          = 0L
+    @Volatile private var lastCexBaseRefreshMs   = 0L
 
     // gas price em wei derivada do parâmetro configurável gasPriceGwei
     private val gasPrice: BigInteger =
@@ -169,7 +170,12 @@ class ArbEngine(
         }
         if (tradeSizeBase <= BigDecimal.ZERO) return
 
-        val tradeSizeUsd = tradeSizeBase.multiply(cexPrice).setScale(4, RoundingMode.HALF_UP)
+        // DEX_BUY: usa dexPrice (USDC realmente gasto no DEX = fixedTradeUsd exato)
+        // DEX_SELL: usa cexPrice (base token vendido → USD = fixedTradeUsd exato)
+        val tradeSizeUsd = when (direction) {
+            TradeDirection.DEX_BUY  -> tradeSizeBase.multiply(dexPrice)
+            TradeDirection.DEX_SELL -> tradeSizeBase.multiply(cexPrice)
+        }.setScale(4, RoundingMode.HALF_UP)
         val gasCostUsd   = BigDecimal(GAS_LIMIT.multiply(gasPrice))
             .divide(WEI_PER_ETH, 18, RoundingMode.HALF_UP)
             .multiply(cexPrice).setScale(4, RoundingMode.HALF_UP)
@@ -225,8 +231,9 @@ class ArbEngine(
 
         // ── 8. Reserva atômica de USDC (apenas DEX_BUY) ──────────────────────
         // Protege contra race-condition quando dois engines competem pelo mesmo USDC.
-        val usdcToReserve = tradeSizeBase.multiply(cexPrice)
-            .multiply(BigDecimal("1.01")).setScale(2, RoundingMode.UP)
+        // Usa tradeSizeUsd (= tradeSizeBase × dexPrice = fixedTradeUsd) para reservar exatamente
+        // o valor que será gasto no DEX + buffer de 1% para variação de preço.
+        val usdcToReserve = tradeSizeUsd.multiply(BigDecimal("1.01")).setScale(2, RoundingMode.UP)
         var usdcReserved = false
         if (direction == TradeDirection.DEX_BUY) {
             if (!pairInventory.reserveUsdc(usdcToReserve)) {
@@ -307,6 +314,13 @@ class ArbEngine(
                     log.info("[{}] lockedSpread={}%  net=\${}  cexOrder={}",
                         pair.id, hedgeResult.lockedSpreadPct,
                         hedgeResult.netProfitUsd, hedgeResult.cexOrderId)
+                    telegram.sendTradeNotification(
+                        side     = "HEDGE_SUCCESS[${pair.id}/${direction.label}]",
+                        amount   = tradeSizeUsd.setScale(2, RoundingMode.HALF_UP),
+                        deltaUsd = hedgeResult.netProfitUsd,
+                        totalUsd = BigDecimal.ZERO,
+                        txHash   = hedgeResult.dexTxHash ?: "N/A",
+                    )
                 }
                 hedgeResult.splitFill -> {
                     log.warn("[{}] Split fill — DEX confirmado, CEX não preenchido.", pair.id)
@@ -360,11 +374,18 @@ class ArbEngine(
             }
             TradeDirection.DEX_BUY -> {
                 val required = tradeSizeBase.add(pair.minCexBaseReserve).setScale(8, RoundingMode.HALF_UP)
-                // CexInventoryService.cachedEth é usado para qualquer base token (naming histórico)
-                val ok = snap.ethBalance >= required
+                val now = System.currentTimeMillis()
+                if (now - lastCexBaseRefreshMs > 60_000L) {
+                    cexInventory.refreshBaseBalance(pair.baseToken.symbol)
+                    lastCexBaseRefreshMs = now
+                }
+                val baseBalance = cexInventory.getBaseBalance(pair.baseToken.symbol)
+                    ?: cexInventory.refreshBaseBalance(pair.baseToken.symbol)
+                    ?: BigDecimal.ZERO
+                val ok = baseBalance >= required
                 if (!ok) log.warn("[{}] CEX {} insuficiente — disp={} req={}",
                     pair.id, pair.baseToken.symbol,
-                    snap.ethBalance.setScale(6, RoundingMode.HALF_UP), required)
+                    baseBalance.setScale(6, RoundingMode.HALF_UP), required)
                 ok
             }
         }

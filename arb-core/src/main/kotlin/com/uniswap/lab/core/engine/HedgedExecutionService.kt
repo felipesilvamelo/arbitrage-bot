@@ -186,8 +186,8 @@ class HedgedExecutionService(
             telegram.sendTradeNotification(
                 side      = "HEDGE_FAIL_DEX_REVERSED[${direction.label}]",
                 amount    = amount.setScale(6, RoundingMode.HALF_UP),
-                deltaEth  = BigDecimal.ZERO,
-                totalEth  = BigDecimal.ZERO,
+                deltaUsd  = BigDecimal.ZERO,
+                totalUsd  = BigDecimal.ZERO,
                 txHash    = "CEX:${cexResult.orderId}",
             )
             metrics.recordHedgeTrade(BigDecimal.ZERO, false)
@@ -205,8 +205,8 @@ class HedgedExecutionService(
             telegram.sendTradeNotification(
                 side     = "HEDGE_SPLIT_FILL[${direction.label}]",
                 amount   = amount.setScale(6, RoundingMode.HALF_UP),
-                deltaEth = BigDecimal.ZERO,
-                totalEth = BigDecimal.ZERO,
+                deltaUsd = BigDecimal.ZERO,
+                totalUsd = BigDecimal.ZERO,
                 txHash   = "CEX:$orderId",
             )
             metrics.recordHedgeTrade(BigDecimal.ZERO, false)
@@ -403,8 +403,8 @@ class HedgedExecutionService(
             telegram.sendTradeNotification(
                 side     = "HEDGE_FAIL_DEX_REVERSED[${pair.id}/${direction.label}]",
                 amount   = amount.setScale(6, RoundingMode.HALF_UP),
-                deltaEth = BigDecimal.ZERO,
-                totalEth = BigDecimal.ZERO,
+                deltaUsd = BigDecimal.ZERO,
+                totalUsd = BigDecimal.ZERO,
                 txHash   = "CEX:${cexResult.orderId}",
             )
             metrics.recordHedgeTrade(BigDecimal.ZERO, false)
@@ -418,8 +418,8 @@ class HedgedExecutionService(
             telegram.sendTradeNotification(
                 side     = "HEDGE_SPLIT_FILL[${pair.id}/${direction.label}]",
                 amount   = amount.setScale(6, RoundingMode.HALF_UP),
-                deltaEth = BigDecimal.ZERO,
-                totalEth = BigDecimal.ZERO,
+                deltaUsd = BigDecimal.ZERO,
+                totalUsd = BigDecimal.ZERO,
                 txHash   = "CEX:$orderId",
             )
             metrics.recordHedgeTrade(BigDecimal.ZERO, false)
@@ -516,8 +516,8 @@ class HedgedExecutionService(
         telegram.sendTradeNotification(
             side     = "HEDGE_CEX_EXHAUSTED[${pair.id}/$cexSide]",
             amount   = amount.setScale(6, RoundingMode.HALF_UP),
-            deltaEth = BigDecimal.ZERO,
-            totalEth = BigDecimal.ZERO,
+            deltaUsd = BigDecimal.ZERO,
+            totalUsd = BigDecimal.ZERO,
             txHash   = "N/A",
         )
         return null
@@ -585,8 +585,8 @@ class HedgedExecutionService(
         telegram.sendTradeNotification(
             side     = "HEDGE_CEX_EXHAUSTED[$cexSide]",
             amount   = amount.setScale(6, RoundingMode.HALF_UP),
-            deltaEth = BigDecimal.ZERO,
-            totalEth = BigDecimal.ZERO,
+            deltaUsd = BigDecimal.ZERO,
+            totalUsd = BigDecimal.ZERO,
             txHash   = "N/A",
         )
         return null
@@ -639,8 +639,8 @@ class HedgedExecutionService(
                 telegram.sendTradeNotification(
                     side     = "HEDGE_ORPHAN_REVERSE_FAILED[${entry.pair}]",
                     amount   = entry.filledSize.setScale(6, RoundingMode.HALF_UP),
-                    deltaEth = BigDecimal.ZERO,
-                    totalEth = BigDecimal.ZERO,
+                    deltaUsd = BigDecimal.ZERO,
+                    totalUsd = BigDecimal.ZERO,
                     txHash   = "CEX:$cexOrderId",
                 )
                 return true
@@ -686,8 +686,8 @@ class HedgedExecutionService(
         telegram.sendTradeNotification(
             side     = "HEDGE_ORPHAN_DETECTED[${entry.pair}/${entry.cexSide}]",
             amount   = filledOrder.filledSize.setScale(6, RoundingMode.HALF_UP),
-            deltaEth = BigDecimal.ZERO,
-            totalEth = BigDecimal.ZERO,
+            deltaUsd = BigDecimal.ZERO,
+            totalUsd = BigDecimal.ZERO,
             txHash   = "CEX:${filledOrder.orderId}",
         )
         val reverseSide = if (entry.cexSide == "BUY") "SELL" else "BUY"
@@ -716,8 +716,8 @@ class HedgedExecutionService(
             telegram.sendTradeNotification(
                 side     = "HEDGE_ORPHAN_REVERSED[${entry.pair}/$reverseSide]",
                 amount   = sizeForReverse.setScale(6, RoundingMode.HALF_UP),
-                deltaEth = BigDecimal.ZERO,
-                totalEth = BigDecimal.ZERO,
+                deltaUsd = BigDecimal.ZERO,
+                totalUsd = BigDecimal.ZERO,
                 txHash   = "CEX:${filledOrder.orderId}",
             )
         } catch (e: Exception) {
@@ -725,8 +725,8 @@ class HedgedExecutionService(
             telegram.sendTradeNotification(
                 side     = "HEDGE_ORPHAN_REVERSE_FAILED[${entry.pair}]",
                 amount   = filledOrder.filledSize.setScale(6, RoundingMode.HALF_UP),
-                deltaEth = BigDecimal.ZERO,
-                totalEth = BigDecimal.ZERO,
+                deltaUsd = BigDecimal.ZERO,
+                totalUsd = BigDecimal.ZERO,
                 txHash   = "CEX:${filledOrder.orderId}",
             )
         }

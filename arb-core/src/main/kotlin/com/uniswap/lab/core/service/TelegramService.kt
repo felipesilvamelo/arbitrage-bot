@@ -18,19 +18,18 @@ class TelegramService(
 
     @Async
     fun sendTradeNotification(
-        side:         String,
-        amount:       BigDecimal,
-        deltaEth:     BigDecimal, // Atualizado: Agora recebe a variação em ETH
-        totalEth:     BigDecimal, // Patrimônio atualizado
-        txHash:       String,
+        side:     String,
+        amount:   BigDecimal,  // volume em USD
+        deltaUsd: BigDecimal,  // P&L em USD (positivo = lucro, negativo = perda)
+        totalUsd: BigDecimal,  // patrimônio total em USD
+        txHash:   String,
     ) {
-        // Mudado para log.warn para você ver no console se as chaves estão vindo vazias
         if (botToken.isBlank() || chatId.isBlank()) {
             log.warn("[TELEGRAM] Credenciais não encontradas. Verifique se as chaves estão no application.yml (profile default)")
             return
         }
 
-        val text = buildMessage(side, amount, deltaEth, totalEth, txHash)
+        val text = buildMessage(side, amount, deltaUsd, totalUsd, txHash)
 
         try {
             val url  = "https://api.telegram.org/bot$botToken/sendMessage"
@@ -40,30 +39,31 @@ class TelegramService(
                 "parse_mode" to "HTML",
             )
             rest.postForObject(url, body, Map::class.java)
-            log.info("[TELEGRAM] Notificação enviada! Delta: {} ETH", deltaEth.toPlainString())
+            log.info("[TELEGRAM] Notificação enviada! P&L: \${}", deltaUsd.toPlainString())
         } catch (ex: Exception) {
             log.error("[TELEGRAM] Erro fatal ao enviar: {}", ex.message)
         }
     }
 
     private fun buildMessage(
-        side:      String,
-        amount:    BigDecimal,
-        deltaEth:  BigDecimal,
-        totalEth:  BigDecimal,
-        txHash:    String,
+        side:     String,
+        amount:   BigDecimal,
+        deltaUsd: BigDecimal,
+        totalUsd: BigDecimal,
+        txHash:   String,
     ): String {
-        val emoji = if (deltaEth >= BigDecimal.ZERO) "✅" else "⚠️"
-        val trend = if (deltaEth >= BigDecimal.ZERO) "GANHO" else "PERDA"
+        val emoji = if (deltaUsd >= BigDecimal.ZERO) "✅" else "⚠️"
+        val trend = if (deltaUsd >= BigDecimal.ZERO) "GANHO" else "PERDA"
+        val sign  = if (deltaUsd >= BigDecimal.ZERO) "+" else ""
 
         return """
             🚀 <b>TRADE CONFIRMADO (BASE)</b>
 
             🔹 <b>Lado:</b> $side
-            🔹 <b>Volume:</b> ${amount.toPlainString()} ETH
+            🔹 <b>Volume:</b> ${'$'}${amount.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString()}
 
-            $emoji <b>Resultado:</b> $trend de ${deltaEth.toPlainString()} ETH
-            💰 <b>Patrimônio Total:</b> ${totalEth.toPlainString()} ETH
+            $emoji <b>P&L:</b> $trend $sign${'$'}${deltaUsd.abs().setScale(4, java.math.RoundingMode.HALF_UP).toPlainString()}
+            💰 <b>Patrimônio Total:</b> ${'$'}${totalUsd.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString()}
 
             🔗 <a href='https://basescan.org/tx/$txHash'>Ver no Basescan</a>
         """.trimIndent()

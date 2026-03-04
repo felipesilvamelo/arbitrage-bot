@@ -465,11 +465,12 @@ class ExecutionService(
 
                 // render() lê inventory.cachedEthBalance / cachedUsdcBalance → já atualizados acima
                 dashboard.render()
+                val p = priceNow ?: BigDecimal.ZERO
                 telegram.sendTradeNotification(
                     side     = side,
-                    amount   = amount,
-                    deltaEth = deltaEth,
-                    totalEth = totalEthNow,
+                    amount   = amount.multiply(p).setScale(2, RoundingMode.HALF_UP),
+                    deltaUsd = deltaEth.multiply(p).setScale(4, RoundingMode.HALF_UP),
+                    totalUsd = totalEthNow.multiply(p).setScale(2, RoundingMode.HALF_UP),
                     txHash   = txHash,
                 )
                 return true
@@ -910,6 +911,7 @@ class ExecutionService(
             metrics = expectedMetrics?.copy(txHash = txHash)
         )))
 
+        dashboard.render()
         return PairTradeResult(success = true, txHash = txHash)
     }
 
