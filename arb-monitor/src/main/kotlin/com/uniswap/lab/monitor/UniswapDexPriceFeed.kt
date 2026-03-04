@@ -3,6 +3,7 @@ package com.uniswap.lab.monitor
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.module.kotlin.registerKotlinModule
 import com.uniswap.lab.core.engine.TransactionFactory
+import com.uniswap.lab.domain.models.PairConfig
 import jakarta.annotation.PostConstruct
 import jakarta.annotation.PreDestroy
 import okhttp3.OkHttpClient
@@ -17,6 +18,7 @@ import org.web3j.crypto.Hash
 import java.math.BigDecimal
 import java.math.BigInteger
 import java.math.RoundingMode
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
@@ -57,8 +59,16 @@ class UniswapDexPriceFeed(
     private val latestPrice  = AtomicReference<BigDecimal>(BigDecimal.ZERO)
     private val lastUpdateMs = AtomicLong(0L)
 
-    /** Callback invocado a cada swap detectado on-chain com o novo preço ETH/USDC. */
+    /** Callback invocado a cada swap ETH/USDC detectado on-chain com o novo preço. */
     var onPriceUpdate: ((BigDecimal) -> Unit)? = null
+
+    // ── Suporte multi-pool (pares alt) ────────────────────────────────────────
+    private val altPrices       = ConcurrentHashMap<String, BigDecimal>() // poolIdHex → preço
+    private val altLastUpdate   = ConcurrentHashMap<String, Long>()       // poolIdHex → timestamp
+    private val altPoolIdToPair = ConcurrentHashMap<String, PairConfig>() // poolIdHex → par
+    private val pairIdToPoolId  = ConcurrentHashMap<String, String>()     // pair.id   → poolIdHex
+
+    @Volatile private var currentEthPoolIdHex = ""
 
     @Volatile private var reconnectAttempt = 0
     @Volatile private var shuttingDown     = false
@@ -123,16 +133,21 @@ class UniswapDexPriceFeed(
             .replaceFirst("https://", "wss://")
             .replaceFirst("http://",  "ws://")
 
-        // Computa poolId e tópicos de filtragem uma vez por sessão de conexão.
+        // Pool ETH/USDC — sempre incluído
         val poolIdBytes = txFactory.computePoolId(
             ETH_ADDRESS, USDC_ADDRESS, ethUsdcPoolFee, ethUsdcTickSpacing, POOL_HOOKS
         )
         val poolIdHex  = "0x" + poolIdBytes.joinToString("") { "%02x".format(it) }
+        currentEthPoolIdHex = poolIdHex
+
         val swapTopic  = "0x" + Hash.sha3(SWAP_EVENT_SIG.toByteArray())
             .joinToString("") { "%02x".format(it) }
 
+        // Todos os pool IDs a assinar: ETH/USDC + pares alt registrados (filtro OR no topics[1])
+        val allPoolIds = listOf(poolIdHex) + altPoolIdToPair.keys.toList()
+
         log.info("[DEX-FEED] Conectando ao WebSocket: {}", wssUrl)
-        log.info("[DEX-FEED] PoolManager={} | poolId={}", poolManagerAddress, poolIdHex)
+        log.info("[DEX-FEED] PoolManager={} | pools={}", poolManagerAddress, allPoolIds)
 
         val request = Request.Builder().url(wssUrl).build()
         socket = client.newWebSocket(request, object : WebSocketListener() {
@@ -147,12 +162,13 @@ class UniswapDexPriceFeed(
                         "logs",
                         mapOf(
                             "address" to poolManagerAddress,
-                            "topics"  to listOf(swapTopic, poolIdHex),
+                            // Array de pool IDs → Alchemy/QuickNode aplica filtro OR em topics[1]
+                            "topics"  to listOf(swapTopic, allPoolIds),
                         )
                     )
                 ))
                 ws.send(msg)
-                log.info("[DEX-FEED] Conectado — assinando pool ETH/USDC (poolId={})", poolIdHex)
+                log.info("[DEX-FEED] Conectado — assinando {} pool(s): {}", allPoolIds.size, allPoolIds)
             }
 
             override fun onMessage(ws: WebSocket, text: String) {
@@ -161,14 +177,15 @@ class UniswapDexPriceFeed(
 
                     // Resposta ao eth_subscribe (id=1) — confirma subscrição
                     if (node["id"]?.asInt() == 1 && node["result"] != null) {
-                        log.info("[DEX-FEED] Assinado pool ETH/USDC (subscriptionId={})",
-                            node["result"].asText())
+                        log.info("[DEX-FEED] Assinado {} pool(s) (subscriptionId={})",
+                            allPoolIds.size, node["result"].asText())
                         return
                     }
 
                     // Notificação de log (eth_subscription)
-                    val data = node["params"]?.get("result")?.get("data")?.asText() ?: return
-                    val hex  = data.removePrefix("0x")
+                    val result = node["params"]?.get("result") ?: return
+                    val data   = result["data"]?.asText() ?: return
+                    val hex    = data.removePrefix("0x")
 
                     // Dados mínimos: 3 slots de 32 bytes (amount0 + amount1 + sqrtPriceX96)
                     if (hex.length < (SQRT_PRICE_OFFSET + SQRT_PRICE_SLOT) * 2) return
@@ -181,14 +198,31 @@ class UniswapDexPriceFeed(
 
                     val sqrtRatio = BigDecimal(sqrtPriceX96)
                         .divide(TWO_POW_96, 30, RoundingMode.HALF_UP)
-                    val price = sqrtRatio.multiply(sqrtRatio)
-                        .multiply(DECIMAL_ADJUSTMENT)
-                        .setScale(2, RoundingMode.HALF_UP)
 
-                    log.debug("[DEX-FEED] Swap detectado: sqrtPriceX96={} → preço={}", sqrtPriceX96, price)
-                    latestPrice.set(price)
-                    lastUpdateMs.set(System.currentTimeMillis())
-                    onPriceUpdate?.invoke(price)
+                    // Identifica o par pelo poolId (topics[1] = parâmetro indexed do evento Swap)
+                    val incomingPoolId = result["topics"]?.get(1)?.asText()
+
+                    if (incomingPoolId == null || incomingPoolId == currentEthPoolIdHex) {
+                        // ── ETH/USDC — caminho original ──────────────────────
+                        val price = sqrtRatio.multiply(sqrtRatio)
+                            .multiply(DECIMAL_ADJUSTMENT)
+                            .setScale(2, RoundingMode.HALF_UP)
+                        log.debug("[DEX-FEED] Swap ETH/USDC: sqrtPriceX96={} → preço={}", sqrtPriceX96, price)
+                        latestPrice.set(price)
+                        lastUpdateMs.set(System.currentTimeMillis())
+                        onPriceUpdate?.invoke(price)
+                    } else {
+                        // ── Par alt — fórmula genérica via PairConfig ─────────
+                        val pair     = altPoolIdToPair[incomingPoolId] ?: return
+                        val priceRaw = sqrtRatio.multiply(sqrtRatio).setScale(30, RoundingMode.HALF_UP)
+                        val price    = if (pair.baseIsToken0)
+                            priceRaw.multiply(pair.decimalAdjustment).setScale(4, RoundingMode.HALF_UP)
+                        else
+                            pair.decimalAdjustment.divide(priceRaw, 4, RoundingMode.HALF_UP)
+                        log.debug("[DEX-FEED][{}] Swap: sqrtPriceX96={} → preço={}", pair.id, sqrtPriceX96, price)
+                        altPrices[incomingPoolId]     = price
+                        altLastUpdate[incomingPoolId] = System.currentTimeMillis()
+                    }
 
                 } catch (ex: Exception) {
                     log.debug("[DEX-FEED] Frame ignorado: {}", ex.message)
@@ -214,6 +248,55 @@ class UniswapDexPriceFeed(
         reconnectScheduler.shutdown()
         socket?.close(1000, "Application shutdown")
         client.dispatcher.executorService.shutdown()
+    }
+
+    // ─── Multi-pool API ────────────────────────────────────────────────────────
+
+    /**
+     * Registra pares alt e reconecta o WebSocket incluindo os novos pool IDs na assinatura.
+     *
+     * Deve ser chamado por [com.uniswap.lab.app.config.PairEngineConfig] após instanciar os engines.
+     * O pool ETH/USDC continua sendo assinado independentemente — não precisa ser passado aqui.
+     */
+    fun registerAltPairs(pairs: List<PairConfig>) {
+        if (pairs.isEmpty()) return
+        pairs.forEach { pair ->
+            val c0 = if (pair.baseIsToken0) pair.baseToken.address else pair.quoteToken.address
+            val c1 = if (pair.baseIsToken0) pair.quoteToken.address else pair.baseToken.address
+            val poolIdBytes = txFactory.computePoolId(c0, c1, pair.poolFee, pair.poolTickSpacing, pair.hooksAddress)
+            val poolIdHex   = "0x" + poolIdBytes.joinToString("") { "%02x".format(it) }
+            altPoolIdToPair[poolIdHex] = pair
+            pairIdToPoolId[pair.id]    = poolIdHex
+            log.info("[DEX-FEED] Par alt registrado: {} → poolId={}", pair.id, poolIdHex)
+        }
+        reconnect()
+    }
+
+    /**
+     * Preço mais recente de um par alt capturado via Swap on-chain (WebSocket cache).
+     * Retorna null se nenhum swap foi recebido ainda para este par (pool de baixa atividade).
+     * Nesse caso, o caller deve fazer fallback para [ExecutionService.fetchDexPrice].
+     */
+    fun latestPriceFor(pair: PairConfig): BigDecimal? {
+        val poolIdHex = pairIdToPoolId[pair.id] ?: return null
+        return altPrices[poolIdHex]?.takeIf { it > BigDecimal.ZERO }
+    }
+
+    /**
+     * true se o feed do par alt está stale (sem swap há mais de [maxAgeMs] ms ou nunca recebido).
+     */
+    fun isStaleFor(pair: PairConfig, maxAgeMs: Long = STALE_TIMEOUT_MS): Boolean {
+        val poolIdHex = pairIdToPoolId[pair.id] ?: return true
+        val last      = altLastUpdate[poolIdHex] ?: return true
+        return System.currentTimeMillis() - last > maxAgeMs
+    }
+
+    /** Fecha o socket atual e reabre com a lista de pool IDs atualizada. */
+    private fun reconnect() {
+        if (shuttingDown) return
+        socket?.close(1000, "Reconnecting with updated pool list")
+        socket = null
+        connect()
     }
 
     // ─── Reconexão com backoff exponencial ────────────────────────────────────

@@ -14,6 +14,7 @@ import com.uniswap.lab.domain.models.TradeError
 import com.uniswap.lab.domain.models.TradeEvent
 import com.uniswap.lab.domain.models.TradeMetrics
 import com.uniswap.lab.monitor.CoinbasePriceFeed
+import com.uniswap.lab.monitor.UniswapDexPriceFeed
 import org.slf4j.LoggerFactory
 import java.math.BigDecimal
 import java.math.BigInteger
@@ -52,6 +53,7 @@ class ArbEngine(
     private val pairInventory:   PairInventoryService,
     private val cexInventory:    CexInventoryService,
     private val priceFeed:       CoinbasePriceFeed,
+    private val dexFeed:         UniswapDexPriceFeed,
     private val metrics:         ArbitrageMetrics,
     private val telegram:        TelegramService,
     private val objectMapper:    ObjectMapper,
@@ -97,12 +99,13 @@ class ArbEngine(
         if (now < cooldownUntil) return
         if (now - lastTradeTime < cooldownBetweenTradesMs) return
 
-        // ── 1. Preços CEX (WebSocket) e DEX (RPC) ────────────────────────────
+        // ── 1. Preços CEX (WebSocket) e DEX (WebSocket cache → fallback RPC) ─
         val cexPrice = priceFeed.getLatestPriceFor(pair.cexPriceFeedProductId) ?: return
         val start    = System.currentTimeMillis()
-        val dexPrice = execution.withRetry("fetchDexPrice[${pair.id}]") {
-            execution.fetchDexPrice(pair)
-        } ?: return
+        // Hot-path: cache do WebSocket (zero eth_call); fallback RPC para pools de baixa atividade
+        val dexPrice = dexFeed.latestPriceFor(pair)
+            ?: execution.withRetry("fetchDexPrice[${pair.id}]") { execution.fetchDexPrice(pair) }
+            ?: return
 
         val spread    = cexPrice.subtract(dexPrice).abs().divide(cexPrice, 8, RoundingMode.HALF_UP)
         val direction = TradeDirection.from(cexPrice, dexPrice)

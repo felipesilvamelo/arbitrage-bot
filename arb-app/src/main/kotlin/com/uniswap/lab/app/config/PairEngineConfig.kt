@@ -14,6 +14,7 @@ import com.uniswap.lab.core.monitor.PriceFeed
 import com.uniswap.lab.core.service.TelegramService
 import com.uniswap.lab.engine.eth.ArbEngine
 import com.uniswap.lab.monitor.CoinbasePriceFeed
+import com.uniswap.lab.monitor.UniswapDexPriceFeed
 import jakarta.annotation.PreDestroy
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
@@ -50,6 +51,7 @@ class PairEngineConfig(
     private val hedged:       HedgedExecutionService,
     private val cexInventory: CexInventoryService,
     private val priceFeed:    CoinbasePriceFeed,
+    private val dexFeed:      UniswapDexPriceFeed,
     private val metrics:      ArbitrageMetrics,
     private val telegram:     TelegramService,
     private val objectMapper: ObjectMapper,
@@ -113,6 +115,10 @@ class PairEngineConfig(
         // Valida que cada par ativo tem pool V4 real on-chain com fee tier correto
         validateActivePairPools(activePairs)
 
+        // Registra os pool IDs dos pares alt no feed DEX WebSocket e reconecta
+        // para que os preços passem a ser recebidos via eth_subscribe em vez de polling RPC.
+        dexFeed.registerAltPairs(activePairs)
+
         // Pool de threads: 1 thread por par ativo (sem contenção)
         var threadIdx = 0
         scheduler = Executors.newScheduledThreadPool(activePairs.size) { r ->
@@ -136,6 +142,7 @@ class PairEngineConfig(
                 pairInventory  = pairInventory,
                 cexInventory   = cexInventory,
                 priceFeed      = priceFeed,
+                dexFeed        = dexFeed,
                 metrics        = metrics,
                 telegram       = telegram,
                 objectMapper   = objectMapper,

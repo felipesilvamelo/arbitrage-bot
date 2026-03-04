@@ -2,7 +2,7 @@
 
 Motor de arbitragem **delta-neutro** escrito em **Kotlin + Spring Boot 3**, operando sobre **Uniswap V4 na Base mainnet**. Captura o spread entre o preço Coinbase (CEX) e pools V4 no PoolManager (DEX) executando ambas as pernas simultaneamente — sem acúmulo direcional de inventário.
 
-Suporta o par principal **ETH/USDC** (loop event-driven + polling 500 ms) e pares alternativos de **altcoins** configuráveis via YAML (LINK, cbETH, AERO, DEGEN, VIRTUAL, etc.).
+Suporta o par principal **ETH/USDC** (loop event-driven + polling 500 ms) e pares alternativos de **altcoins** configuráveis via YAML (cbBTC, UNI, MORPHO, ONDO, etc.). Todos os pares — ETH e altcoins — recebem preços DEX via **WebSocket event-driven** (`eth_subscribe`), sem polling HTTP.
 
 ---
 
@@ -108,8 +108,9 @@ Motor genérico para pares altcoin (LINK/USDC, cbETH/USDC, AERO/USDC, etc.). Esp
 
 **Diferenças em relação ao `EthArbEngine`:**
 - Não é um `@Service` Spring — instanciado programaticamente pelo `PairEngineConfig`
+- **Preço DEX via WebSocket** — hot-path lê do cache `UniswapDexPriceFeed.latestPriceFor(pair)` (zero `eth_call`); fallback automático para RPC em pools de baixa atividade
 - Tick configurável por par (`tick-interval-ms`; padrão: 2000 ms)
-- Decimais do token base variáveis (18 para LINK/AERO, 18 para cbETH, etc.)
+- Decimais do token base variáveis (18 para a maioria; 8 para cbBTC, etc.)
 - USDC compartilhado via `SharedUsdcReserve` — pool atômica entre todos os pares ativos
 - Estado isolado por instância (kill-switch e cooldown independentes por par)
 
@@ -210,7 +211,13 @@ WebSocket para `wss://ws-feed.exchange.coinbase.com`. Preços CEX armazenados em
 
 ### `UniswapDexPriceFeed` (arb-monitor)
 
-Assina eventos `Swap` via `eth_subscribe` WebSocket. Atualiza cache de preço DEX com zero `eth_call` no hot-path. Fallback automático para polling via `fetchDexPrice()` caso a subscrição falhe.
+Assina eventos `Swap` via `eth_subscribe` WebSocket. Atualiza cache de preço DEX com zero `eth_call` no hot-path.
+
+- **Multi-pool:** um único `eth_subscribe` cobre ETH/USDC + todos os pares alt ativos, usando filtro OR em `topics[1]` (poolId). Cada swap recebido é roteado pelo poolId para o par correto.
+- `registerAltPairs(pairs)` — chamado pelo `PairEngineConfig` no startup; reconecta o WebSocket incluindo os novos pool IDs.
+- `latestPriceFor(pair)` — preço do par alt em cache; retorna `null` se nenhum swap foi recebido ainda (pool nova ou de baixa atividade), permitindo fallback RPC no `ArbEngine`.
+- **Fórmula genérica:** decodifica `sqrtPriceX96` com `pair.baseIsToken0` + `pair.decimalAdjustment` para calcular o preço humano correto para qualquer par.
+- **Reconnect automático** — backoff exponencial (5 s → máx 60 s) após falha de rede.
 
 ---
 
@@ -324,11 +331,10 @@ arbitrage:
 
 | Par | Pool fee | Produto CEX | Observação |
 |---|---|---|---|
-| LINK/USDC | 0,3% | LINK-USDC | — |
-| cbETH/USDC | 0,05% | CBETH-USDC | pegged a ETH, spread menor |
-| AERO/USDC | 1,0% | AERO-USDC | verificar pool antes de ativar |
-| DEGEN/USDC | 1,0% | DEGEN-USDC | verificar pool antes de ativar |
-| VIRTUAL/USDC | 1,0% | VIRTUAL-USDC | verificar pool antes de ativar |
+| cbBTC/USDC | 0,05% | CBBTC-USDC | token base 8 decimais |
+| UNI/USDC | 0,3% | UNI-USDC | — |
+| MORPHO/USDC | 0,3% | MORPHO-USDC | — |
+| ONDO/USDC | 0,3% | ONDO-USDC | verificar liquidez antes de ativar |
 
 ### Tamanho fixo por trade (`trade-size-usd`)
 
@@ -439,6 +445,7 @@ dynamicFloor = (gasCostUsd + poolFeeUsd + cexFeeUsd + minNetProfitUsd) / tradeSi
 ### Pares altcoin (ArbEngine)
 
 Mesmo fluxo, com diferenças:
+- **Preço DEX via WebSocket** — `dexFeed.latestPriceFor(pair)` lê do cache de eventos; se `null` (pool sem swap recente), fallback para `execution.fetchDexPrice(pair)` via RPC
 - Tick a cada `tick-interval-ms` (padrão 2000 ms) via `ScheduledExecutorService`
 - `reserveUsdc()` atômico antes de DEX_BUY — evita race-condition entre pares
 - `releaseUsdc()` no bloco `finally` — garante liberação em qualquer cenário
@@ -457,7 +464,7 @@ Mesmo fluxo, com diferenças:
 | CEX feed | Coinbase WebSocket `wss://ws-feed.exchange.coinbase.com` |
 | CEX trading | Coinbase Advanced Trade API v3 (JWT ES256, CDP key) |
 | DEX | Uniswap V4 PoolManager — Base mainnet (chain ID 8453) |
-| Preço DEX (hot-path) | Cache de eventos `eth_subscribe` Swap — zero eth_call |
+| Preço DEX (hot-path) | Cache de eventos `eth_subscribe` Swap — zero eth_call (ETH **e** altcoins) |
 | Preço DEX (guard) | `StateView.getSlot0(poolId)` → decodifica `sqrtPriceX96` |
 | Smart contract | `ArbitrageRouterV2.sol` (custom) |
 | Notificações | Telegram Bot API (async, fail-safe) |
