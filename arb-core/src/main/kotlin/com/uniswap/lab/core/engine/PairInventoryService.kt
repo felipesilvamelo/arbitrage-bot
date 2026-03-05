@@ -134,14 +134,15 @@ class PairInventoryService(
      * @return [MIN_SPREAD_PCT] como fallback se tradeSizeUsd ≤ 0
      */
     fun calculateDynamicMinSpread(
-        tradeSizeUsd: BigDecimal,
-        gasCostUsd:   BigDecimal,
-        poolFeeUsd:   BigDecimal,
-        cexFeeUsd:    BigDecimal = BigDecimal.ZERO,
+        tradeSizeUsd:        BigDecimal,
+        gasCostUsd:          BigDecimal,
+        poolFeeUsd:          BigDecimal,
+        cexFeeUsd:           BigDecimal = BigDecimal.ZERO,
+        minNetProfitOverride: BigDecimal? = null,
     ): BigDecimal {
         if (tradeSizeUsd <= BigDecimal.ZERO) return MIN_SPREAD_PCT
-        val settings = profileConfig.current()
-        return gasCostUsd.add(poolFeeUsd).add(cexFeeUsd).add(settings.minNetProfitUsd)
+        val minProfit = minNetProfitOverride ?: profileConfig.current().minNetProfitUsd
+        return gasCostUsd.add(poolFeeUsd).add(cexFeeUsd).add(minProfit)
             .divide(tradeSizeUsd, 8, RoundingMode.CEILING)
     }
 

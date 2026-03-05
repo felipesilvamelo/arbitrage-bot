@@ -28,6 +28,7 @@ telegram:
 coinbase:
   key-id:      ${COINBASE_KEY_ID:}       # campo "name" do JSON CDP
   private-key: ${COINBASE_PRIVATE_KEY:}  # campo "privateKey" do JSON CDP (PEM EC, \n escapado)
+  taker-fee-pct: 0.0075                  # 0.75% — Coinbase Intro 2 (atualizado em 03/2026)
 
 # ──────────────────────────────────────────────────────────────────────────────
 # HEDGE — Limites de reserva na Coinbase
@@ -88,7 +89,7 @@ arbitrage:
       target-eth-pct: 0.50       # Alvo: 50% ETH / 50% USDC
       threshold-pct:  0.38       # Desvio tolerado antes de rebalancear
 
-  profile: MODERATE # Opções: CONSERVATIVE, MODERATE, AGGRESSIVE
+  profile: AGGRESSIVE # Opções: CONSERVATIVE, MODERATE, AGGRESSIVE
 
   # ──────────────────────────────────────────────────────────────────────────
   # PERFIS DE ESTRATÉGIA — Como calibrar sem causar prejuízo
@@ -276,8 +277,10 @@ arbitrage:
         min-cex-base-reserve:  0
         cex-base-decimals:     0        # AERO: base_increment=1 na Coinbase (inteiros apenas)
         tick-interval-ms:      2000
-        rebalance-target-base-pct: 0.50   # descomente para ativar rebalance automático CEX
-        rebalance-threshold-pct:   0.25
+        min-net-profit-usd:      0.10   # floor mais conservador — pool AERO tem liquidez rasa
+        price-impact-est-pct:  0.0035  # 0.35% impacto real observado (era 0.05% hardcoded)
+        #rebalance-target-base-pct: 0.50
+        #rebalance-threshold-pct:   0.25
 
 logging:
   level:

@@ -117,6 +117,20 @@ Motor genérico para pares altcoin (LINK/USDC, cbETH/USDC, AERO/USDC, etc.). Esp
 - Decimais do token base variáveis (18 para a maioria; 8 para cbBTC, etc.)
 - USDC compartilhado via `SharedUsdcReserve` — pool atômica entre todos os pares ativos
 - Estado isolado por instância (kill-switch e cooldown independentes por par)
+- **Impacto de preço em tempo real** — lê a liquidez ativa da pool V4 via `StateView.getLiquidity()` a cada 30 s e usa a fórmula de reservas virtuais para calcular o impacto exato do trade (ver [Impacto de preço em tempo real](#impacto-de-preço-em-tempo-real))
+
+#### Impacto de preço em tempo real
+
+O `ArbEngine` consulta a liquidez ativa (`uint128 L`) da pool V4 a cada 30 s via `ExecutionService.fetchPoolLiquidity()` e calcula o impacto de primeira ordem usando a fórmula de reservas virtuais do Uniswap V3/V4:
+
+```
+vReserve0 = L / √priceRaw        (reserva virtual do token 0)
+vReserve1 = L × √priceRaw        (reserva virtual do token 1)
+
+impact = amountIn_raw / vReserve_gasto
+```
+
+Esse valor é incorporado ao filtro de P&L como `priceImpactCostUsd`, evitando trades que pareciam lucrativos mas consumiam margem em pools com pouca liquidez. Se a consulta RPC falhar, usa o valor configurado em `price-impact-est-pct` como fallback conservador.
 
 ---
 
@@ -132,8 +146,10 @@ Modelo imutável que centraliza todos os parâmetros de um par:
 | `cexPriceFeedProductId` | Produto para leitura de preço no WebSocket (ex: `"LINK-USD"`) |
 | `gasReserveEth` | ETH mínimo a preservar para gás |
 | `minQuoteToBuy` | USDC mínimo na DEX para disparar DEX_BUY |
-| `tradeSizeUsd` | Tamanho fixo em USD por trade (opcional — ver [Multi-par](#5-multi-par-altcoins)) |
+| `tradeSizeUsd` | Tamanho fixo em USD por trade (opcional — ver [Multi-par](#6-multi-par-altcoins)) |
 | `tickIntervalMs` | Intervalo entre avaliações (ms) |
+| `minNetProfitUsd` | Piso de lucro líquido por trade em USD — substitui o valor do perfil global para este par |
+| `priceImpactEstPct` | Estimativa de impacto de preço como fallback (padrão 0,05%) — usado quando RPC falha |
 | `enabled` | Toggle de ativação |
 
 ---
@@ -174,6 +190,7 @@ Execução on-chain da perna DEX.
 | `executeTrade(direction, ...)` | Simulação via `eth_call` → dispatch → polling de receipt (15× 2 s) |
 | `checkTradeBalance(direction, ...)` | Valida saldo, allowance e reserva de gás pré-trade |
 | `fetchDexPrice(pair)` | Preço DEX via `StateView.getSlot0(poolId)` — decodifica `sqrtPriceX96` |
+| `fetchPoolLiquidity(pair)` | Lê `uint128 L` (liquidez ativa) via `StateView.getLiquidity(poolId)` — usado pelo `ArbEngine` para calcular impacto em tempo real |
 | `discoverActivePool(pair)` | Descobre o fee tier real da pool V4 on-chain (startup) |
 | `withRetry(label, ...)` | Wrapper de resiliência: 3 tentativas, backoff 200 ms |
 
@@ -187,6 +204,7 @@ REST client para a **Coinbase Advanced Trade API v3**.
 - Ordens a mercado IOC (`market_market_ioc`)
 - Polling de preenchimento com até 5 tentativas (200 ms entre cada)
 - `getAccountBalance()` para leitura de saldos
+- `getTakerFeeRate()` — consulta a taxa real de taker na conta via `/transaction_summary` e retorna como `BigDecimal` (ex: `0.006` para 0,6%)
 
 > **Produto de trading:** `ETH-USDC`, `LINK-USDC`, etc. (pares USDC, não USD fiat).
 
@@ -194,7 +212,20 @@ REST client para a **Coinbase Advanced Trade API v3**.
 
 ### `CexInventoryService` (arb-core/exchange)
 
-Cache de saldos Coinbase, atualizado após cada trade e a cada 60 s via scheduler.
+Cache de saldos Coinbase, atualizado após cada trade e a cada 60 s via scheduler. Expõe `fetchTakerFeeRate()` que delega para `CoinbaseTradeClient.getTakerFeeRate()`.
+
+---
+
+### `StartupHealthCheck` (arb-engine-eth)
+
+Validações executadas antes do loop principal do `EthArbEngine`:
+
+| Verificação | Descrição |
+|---|---|
+| `checkWallet()` | Confirma que a carteira tem ETH suficiente para gás |
+| `checkAllowance()` | Aprova `MAX_UINT256` para o Router se necessário |
+| `checkCexConnectivity()` | Verifica credenciais Coinbase fazendo uma leitura de saldo |
+| `checkTakerFee()` | **Novo** — compara a taxa configurada (`coinbase.taker-fee-pct`) com a taxa real da conta via `/transaction_summary`. Emite aviso se a diferença for ≥ 0,1 pp, para evitar que um tier errado cause cálculos de P&L incorretos |
 
 ---
 
@@ -488,12 +519,15 @@ arbitrage:
   cooldown-minutes: 5
 
 coinbase:
-  taker-fee-pct: 0.006          # 0.60% tier base; ajustar conforme volume
+  taker-fee-pct: 0.0075         # 0.75% Coinbase Intro 2 — ajustar conforme volume
+                                 # checkTakerFee() alerta no startup se divergir
 
 hedge:
   min-cex-usd-reserve: 20.00
   min-cex-eth-reserve: 0.005
 ```
+
+> **`coinbase.taker-fee-pct`** deve refletir o tier real da conta. O `StartupHealthCheck.checkTakerFee()` consulta a Coinbase e emite aviso se a diferença entre o valor configurado e o real for ≥ 0,1 pp.
 
 ---
 
@@ -526,8 +560,14 @@ arbitrage:
         min-cex-quote-reserve: 20.00
         min-cex-base-reserve:  0
         tick-interval-ms:      2000
-        # trade-size-usd: 100.00   # opcional — ver abaixo
+        # trade-size-usd: 100.00        # opcional — ver abaixo
+        # min-net-profit-usd: 0.10      # piso por trade (sobrescreve perfil global)
+        # price-impact-est-pct: 0.0035  # fallback de impacto se RPC falhar (0.05% padrão)
 ```
+
+**`min-net-profit-usd`** — piso de lucro líquido específico para este par (em USD). Quando ausente, usa o valor do perfil global (`CONSERVATIVE/MODERATE/AGGRESSIVE`). Útil para pools com liquidez rasa onde a margem necessária é maior.
+
+**`price-impact-est-pct`** — estimativa de impacto de preço usada como fallback quando a consulta RPC de liquidez falha. O `ArbEngine` tenta calcular o impacto real a cada 30 s; este valor é o mínimo garantido. Pools com baixa liquidez exigem valor maior (ex: AERO = 0,35%).
 
 **Antes de ativar um par:**
 1. Confirme que `pool-fee` + `pool-tick-spacing` correspondem à pool V4 real no Base (o startup valida isso on-chain automaticamente).
@@ -538,10 +578,10 @@ arbitrage:
 
 | Par | Pool fee | Produto CEX | Observação |
 |---|---|---|---|
-| cbBTC/USDC | 0,05% | CBBTC-USDC | token base 8 decimais |
-| UNI/USDC | 0,01% | UNI-USDC | fee confirmado on-chain |
-| MORPHO/USDC | 0,3% | MORPHO-USDC | — |
-| AERO/USDC | 0,3% | AERO-USDC | token nativo da Aerodrome Finance (maior DEX da Base) |
+| cbBTC/USDC | 0,01% (fee=100) | CBBTC-USDC | token base 8 decimais, `cex-base-decimals: 6` |
+| UNI/USDC | 0,01% (fee=100) | UNI-USDC | fee confirmado on-chain |
+| MORPHO/USDC | 0,05% (fee=500) | MORPHO-USDC | — |
+| AERO/USDC | 0,01% (fee=100) | AERO-USDC | token nativo da Aerodrome Finance; `cex-base-decimals: 0` (inteiros); `price-impact-est-pct: 0.0035` (pool rasa) |
 
 ### Tamanho fixo por trade (`trade-size-usd`)
 
@@ -842,3 +882,20 @@ sudo hwclock --hctosys
 **Mid-price** — Preço médio calculado como `(melhor bid + melhor ask) / 2`, obtido via endpoint REST `/best_bid_ask` da Coinbase. Usado pelo rebalance para estimar o valor em USDC do token base sem executar nenhuma ordem de teste.
 
 **Drift de portfólio** — Acúmulo progressivo de desvio de alocação causado por assimetrias nos fills das duas pernas do hedge (slippage, arredondamento, fills parciais). O auto-rebalance corrige esse drift periodicamente antes que inviabilize novos trades.
+
+---
+
+### Impacto de preço e liquidez
+
+**Liquidez ativa (`L`)** — `uint128` retornado por `StateView.getLiquidity(poolId)` da Uniswap V4. Representa a liquidez concentrada no tick corrente, equivalente ao produto `√(x·y)` das reservas virtuais. Quanto menor o `L`, maior o impacto de qualquer trade.
+
+**Reservas virtuais** — Representação equivalente à AMM V2 para o tick ativo de uma pool V3/V4:
+```
+vReserve0 = L / √priceRaw
+vReserve1 = L × √priceRaw
+impact    = amountIn_raw / vReserve_do_token_gasto
+```
+
+**`price-impact-est-pct`** — Fallback conservador de impacto de preço configurado por par no YAML. Usado quando a consulta RPC de liquidez falha. O valor padrão (0,05%) é adequado para pools profundas; pools rasas exigem valores maiores (ex: AERO = 0,35%).
+
+**`checkTakerFee()`** — Verificação de startup do `StartupHealthCheck` que consulta a taxa real de taker via `/transaction_summary` da Coinbase e compara com o valor configurado em `coinbase.taker-fee-pct`. Taxa incorreta causa underestimation do custo CEX e pode fazer o bot executar trades que parecem lucrativos mas não são.

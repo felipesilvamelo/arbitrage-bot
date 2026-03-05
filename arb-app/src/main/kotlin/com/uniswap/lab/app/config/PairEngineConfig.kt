@@ -61,7 +61,7 @@ class PairEngineConfig(
     private val maxReverts: Int,
     @Value("\${arbitrage.cooldown-minutes:5}")
     private val cooldownMin: Long,
-    @Value("\${coinbase.taker-fee-pct:0.006}")
+    @Value("\${coinbase.taker-fee-pct:0.0075}")
     private val cexTakerFeePct: java.math.BigDecimal,
     @Value("\${arbitrage.cooldown-between-trades-ms:3000}")
     private val cooldownBetweenTradesMs: Long,

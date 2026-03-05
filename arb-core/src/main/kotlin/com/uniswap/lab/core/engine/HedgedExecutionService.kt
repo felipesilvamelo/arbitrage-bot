@@ -50,6 +50,7 @@ class HedgedExecutionService(
     private val dex: ExecutionService,
     private val cex: CoinbaseTradeClient,
     private val cexInventory: CexInventoryService,
+    private val inventory: InventoryService,
     private val telegram: TelegramService,
     private val metrics: ArbitrageMetrics,
     private val journal: HedgeJournal,
@@ -246,25 +247,25 @@ class HedgedExecutionService(
             .multiply(cexPrice)
             .setScale(4, RoundingMode.HALF_UP)
 
-        // Coinbase retorna filled_value = filledSize × avgFillPrice onde avgFillPrice já é o
-        // preço efetivo líquido (fee embutido). total_fees é informativo — NÃO somar/subtrair.
+        // Coinbase filled_value = filledSize × avgFillPrice (BRUTO, antes das taxas).
+        // total_fees deve ser subtraído para obter o valor líquido real recebido/pago.
         val ethUsdcPoolFeePct = BigDecimal(ethUsdcPoolFee).divide(BigDecimal("1000000"), 8, RoundingMode.HALF_UP)
         val netProfitUsd: BigDecimal = if (direction == TradeDirection.DEX_SELL) {
             // SELL DEX: receive dexPrice × amount × (1-poolFee)
-            // BUY  CEX: pay cexFillValue (já líquido de fee)
+            // BUY  CEX: pay cexFillValue + fee
             val dexReceivedUsd = amount.multiply(dexPrice)
                 .multiply(BigDecimal.ONE.subtract(ethUsdcPoolFeePct))
                 .setScale(4, RoundingMode.HALF_UP)
-            val cexPaidUsd = cexResult.filledValue.setScale(4, RoundingMode.HALF_UP)
+            val cexPaidUsd = cexResult.filledValue.add(cexResult.fee).setScale(4, RoundingMode.HALF_UP)
             dexReceivedUsd.subtract(cexPaidUsd).subtract(gasCostUsd)
                 .setScale(4, RoundingMode.HALF_UP)
         } else {
             // BUY DEX: pay dexPrice × amount × (1+poolFee)
-            // SELL CEX: receive cexFillValue (já líquido de fee)
+            // SELL CEX: receive cexFillValue - fee
             val dexPaidUsd = amount.multiply(dexPrice)
                 .multiply(BigDecimal.ONE.add(ethUsdcPoolFeePct))
                 .setScale(4, RoundingMode.HALF_UP)
-            val cexReceivedUsd = cexResult.filledValue.setScale(4, RoundingMode.HALF_UP)
+            val cexReceivedUsd = cexResult.filledValue.subtract(cexResult.fee).setScale(4, RoundingMode.HALF_UP)
             cexReceivedUsd.subtract(dexPaidUsd).subtract(gasCostUsd)
                 .setScale(4, RoundingMode.HALF_UP)
         }
@@ -456,18 +457,18 @@ class HedgedExecutionService(
             .divide(WEI_PER_ETH, 18, RoundingMode.HALF_UP)
             .multiply(cexPrice).setScale(4, RoundingMode.HALF_UP)
 
-        // Coinbase retorna filled_value = filledSize × avgFillPrice onde avgFillPrice já é o
-        // preço efetivo líquido (fee embutido). total_fees é informativo — NÃO somar/subtrair.
+        // Coinbase filled_value = filledSize × avgFillPrice (BRUTO, antes das taxas).
+        // total_fees deve ser subtraído para obter o valor líquido real recebido/pago.
         val pairPoolFeePct = BigDecimal(pair.poolFee).divide(BigDecimal("1000000"), 8, RoundingMode.HALF_UP)
         val netProfitUsd: BigDecimal = if (direction == TradeDirection.DEX_SELL) {
             val dexReceivedUsd = amount.multiply(dexPrice)
                 .multiply(BigDecimal.ONE.subtract(pairPoolFeePct)).setScale(4, RoundingMode.HALF_UP)
-            val cexPaidUsd = cexResult.filledValue.setScale(4, RoundingMode.HALF_UP)
+            val cexPaidUsd = cexResult.filledValue.add(cexResult.fee).setScale(4, RoundingMode.HALF_UP)
             dexReceivedUsd.subtract(cexPaidUsd).subtract(gasCostUsd).setScale(4, RoundingMode.HALF_UP)
         } else {
             val dexPaidUsd = amount.multiply(dexPrice)
                 .multiply(BigDecimal.ONE.add(pairPoolFeePct)).setScale(4, RoundingMode.HALF_UP)
-            val cexReceivedUsd = cexResult.filledValue.setScale(4, RoundingMode.HALF_UP)
+            val cexReceivedUsd = cexResult.filledValue.subtract(cexResult.fee).setScale(4, RoundingMode.HALF_UP)
             cexReceivedUsd.subtract(dexPaidUsd).subtract(gasCostUsd).setScale(4, RoundingMode.HALF_UP)
         }
 
@@ -482,6 +483,10 @@ class HedgedExecutionService(
 
         journal.clear()
         cexInventory.refreshBalances()
+        // Atualiza cache DEX (USDC) para trades de altcoins: a venda no DEX aumenta o saldo
+        // USDC da carteira, mas InventoryService._cachedUsdc não é notificado pelo
+        // PairInventoryService. Sem isso o dashboard mostra patrimônio defasado em -tradeSize.
+        inventory.refreshBalances()
         dashboard.render()
 
         return HedgeResult(

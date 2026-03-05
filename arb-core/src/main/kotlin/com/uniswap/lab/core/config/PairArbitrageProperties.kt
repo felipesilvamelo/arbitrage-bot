@@ -139,6 +139,19 @@ class PairArbitrageProperties {
          * Ignorado se rebalanceTargetBasePct for null.
          */
         var rebalanceThresholdPct: Double = 0.15,
+
+        /**
+         * Lucro líquido mínimo por trade em USD para este par.
+         * null (padrão) = usa o valor do perfil global.
+         */
+        var minNetProfitUsd: BigDecimal? = null,
+
+        /**
+         * Estimativa de impacto de preço usada no filtro de P&L.
+         * Pools com baixa liquidez exigem valor maior (ex: 0.0035 = 0.35%).
+         * Padrão: 0.0005 (0.05%) — adequado para pools profundas.
+         */
+        var priceImpactEstPct: BigDecimal = BigDecimal("0.0005"),
     ) {
         /** Converte para o modelo de domínio imutável [PairConfig]. */
         fun toDomain(): PairConfig = PairConfig(
@@ -161,6 +174,8 @@ class PairArbitrageProperties {
             rebalance            = rebalanceTargetBasePct?.let {
                 PairRebalanceConfig(targetBasePct = it, thresholdPct = rebalanceThresholdPct)
             },
+            minNetProfitUsd      = minNetProfitUsd,
+            priceImpactEstPct    = priceImpactEstPct,
         )
     }
 

@@ -64,8 +64,8 @@ class EthArbEngine(
     private val minCexUsdReserve: BigDecimal = BigDecimal("20.00"),
     @Value("\${hedge.min-cex-eth-reserve:0.005}")
     private val minCexEthReserve: BigDecimal = BigDecimal("0.005"),
-    @Value("\${coinbase.taker-fee-pct:0.006}")
-    private val cexTakerFeePct: BigDecimal = BigDecimal("0.006"),
+    @Value("\${coinbase.taker-fee-pct:0.0075}")
+    private val cexTakerFeePct: BigDecimal = BigDecimal("0.0075"),
     @Value("\${arbitrage.eth-usdc.pool-fee:500}")
     private val ethUsdcPoolFee: Int = 500,
     @Value("\${arbitrage.eth-usdc.pool-tick-spacing:10}")

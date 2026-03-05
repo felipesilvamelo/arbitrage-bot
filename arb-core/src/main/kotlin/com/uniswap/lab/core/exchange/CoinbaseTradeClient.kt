@@ -171,6 +171,20 @@ class CoinbaseTradeClient(
         }
     }
 
+    /**
+     * Consulta o fee tier atual da conta via `/api/v3/brokerage/transaction_summary`.
+     * @return taker fee rate como BigDecimal (ex: 0.0075 para 0.75%), ou null em caso de erro.
+     */
+    fun getTakerFeeRate(): BigDecimal? {
+        return try {
+            val root = objectMapper.readValue(get("/transaction_summary"), TransactionSummaryResponse::class.java)
+            root.feeTier?.takerFeeRate?.toBigDecimalOrNull()
+        } catch (e: Exception) {
+            log.warn("[CEX] Falha ao consultar transaction_summary: {}", e.message)
+            null
+        }
+    }
+
     fun cancelOrder(orderId: String): Boolean {
         val bodyJson = objectMapper.writeValueAsString(mapOf("order_ids" to listOf(orderId)))
         val root = objectMapper.readValue(post("/orders/batch_cancel", bodyJson), CancelOrdersResponse::class.java)
@@ -417,6 +431,18 @@ class CoinbaseTradeClient(
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     private data class CancelResult(val success: Boolean = false, val order_id: String? = null)
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private data class TransactionSummaryResponse(
+        @JsonProperty("fee_tier") val feeTier: FeeTier? = null,
+    ) {
+        @JsonIgnoreProperties(ignoreUnknown = true)
+        data class FeeTier(
+            @JsonProperty("pricing_tier")   val pricingTier:  String? = null,
+            @JsonProperty("taker_fee_rate") val takerFeeRate: String? = null,
+            @JsonProperty("maker_fee_rate") val makerFeeRate: String? = null,
+        )
+    }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     private data class BestBidAskResponse(val pricebooks: List<Pricebook>? = null) {

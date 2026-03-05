@@ -73,6 +73,10 @@ class ArbEngine(
     @Volatile private var cooldownUntil          = 0L
     @Volatile private var lastCexBaseRefreshMs   = 0L
 
+    /** Cache de liquidez in-range — atualizado a cada [LIQUIDITY_TTL_MS] ms via RPC. */
+    @Volatile private var cachedLiquidity:      BigInteger? = null
+    @Volatile private var liquidityFetchedAtMs: Long        = 0L
+
     // gas price em wei derivada do parâmetro configurável gasPriceGwei
     private val gasPrice: BigInteger =
         BigDecimal(gasPriceGwei.toString()).multiply(BigDecimal("1000000000")).toBigInteger()
@@ -82,11 +86,11 @@ class ArbEngine(
         private val WEI_PER_ETH = BigDecimal("1e18")
         private val HUNDRED     = BigDecimal("100")
 
-        /** Estimativa de impacto de preço para filtro de P&L (5 bps). */
-        private val PRICE_IMPACT_EST_PCT = BigDecimal("0.0005")
-
         private const val SKIP_LOG_INTERVAL_MS   = 5_000L
         private const val STATUS_LOG_INTERVAL_MS = 600_000L
+
+        /** Intervalo de refresh da liquidez in-range (não precisa ser por tick — muda lentamente). */
+        private const val LIQUIDITY_TTL_MS = 30_000L
     }
 
     /**
@@ -112,6 +116,9 @@ class ArbEngine(
         val direction = TradeDirection.from(cexPrice, dexPrice)
         val side      = direction.label
         val settings  = pairInventory.getCurrentSettings()
+
+        // Refresh liquidez in-range se o cache expirou (30 s) — não bloqueia se falhar
+        refreshLiquidityIfStale()
 
         // ── 2. Saldo ETH (para gás) e saldo do par ───────────────────────────
         val ethBalance = try { pairInventory.getEthBalance() }
@@ -187,17 +194,20 @@ class ArbEngine(
         val cexFeeUsd = cexTakerFeePct.multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
 
         // ── 4. Filtro de spread (dynamic floor) ──────────────────────────────
-        val dynamicFloor = pairInventory.calculateDynamicMinSpread(tradeSizeUsd, gasCostUsd, poolFeeUsd, cexFeeUsd)
+        val minNetProfit = pair.minNetProfitUsd ?: settings.minNetProfitUsd
+        val dynamicFloor = pairInventory.calculateDynamicMinSpread(
+            tradeSizeUsd, gasCostUsd, poolFeeUsd, cexFeeUsd, pair.minNetProfitUsd)
         if (spread <= dynamicFloor) return
 
         // ── 5. Filtro de lucro esperado ───────────────────────────────────────
         val profitUsd      = spread.multiply(cexPrice).multiply(tradeSizeBase).setScale(4, RoundingMode.HALF_UP)
-        val priceImpactUsd = PRICE_IMPACT_EST_PCT.multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
+        val priceImpactUsd = computePriceImpact(tradeSizeUsd, dexPrice, direction)
+            .multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
         val netProfitUsd   = profitUsd
             .subtract(poolFeeUsd).subtract(gasCostUsd).subtract(cexFeeUsd).subtract(priceImpactUsd)
             .setScale(4, RoundingMode.HALF_UP)
 
-        if (netProfitUsd < settings.minNetProfitUsd) {
+        if (netProfitUsd < minNetProfit) {
             logSkipMargin(side, spread, profitUsd, poolFeeUsd.add(gasCostUsd).add(cexFeeUsd),
                 netProfitUsd, priceImpactUsd, tradeSizeBase, cexPrice)
             return
@@ -357,6 +367,81 @@ class ArbEngine(
     }
 
     // ─── Helpers ──────────────────────────────────────────────────────────────
+
+    /**
+     * Atualiza [cachedLiquidity] via RPC se o cache expirou ([LIQUIDITY_TTL_MS]).
+     * Silencioso em caso de falha — mantém o último valor válido.
+     */
+    private fun refreshLiquidityIfStale() {
+        val now = System.currentTimeMillis()
+        if (now - liquidityFetchedAtMs < LIQUIDITY_TTL_MS) return
+        try {
+            cachedLiquidity      = execution.fetchPoolLiquidity(pair)
+            liquidityFetchedAtMs = now
+        } catch (e: Exception) {
+            log.debug("[{}] fetchPoolLiquidity falhou (usando cache): {}", pair.id, e.message)
+        }
+    }
+
+    /**
+     * Calcula o impacto de preço estimado para um trade desta [tradeSizeUsd] no par.
+     *
+     * Usa a liquidez in-range [cachedLiquidity] e a fórmula de reservas virtuais da
+     * Uniswap V3/V4 para estimar o deslocamento de preço dentro do tick ativo:
+     *
+     *   vReserve0 = L / sqrt(priceRaw)   (reserva virtual do token0)
+     *   vReserve1 = L × sqrt(priceRaw)   (reserva virtual do token1)
+     *   impact    = amountIn_raw / vReserve  (fração do preço deslocada)
+     *
+     * Retorna [PairConfig.priceImpactEstPct] como fallback se a liquidez não estiver
+     * disponível ou se a fórmula falhar.
+     */
+    private fun computePriceImpact(
+        tradeSizeUsd: BigDecimal,
+        dexPrice:     BigDecimal,
+        direction:    TradeDirection,
+    ): BigDecimal {
+        val liquidity = cachedLiquidity
+        if (liquidity == null || liquidity == BigInteger.ZERO) return pair.priceImpactEstPct
+
+        return try {
+            // priceRaw = quantidade de token1 por token0 em unidades brutas (sem ajuste decimal)
+            val priceRaw = if (pair.baseIsToken0)
+                dexPrice.divide(pair.decimalAdjustment, 30, RoundingMode.HALF_UP)
+            else
+                pair.decimalAdjustment.divide(dexPrice, 30, RoundingMode.HALF_UP)
+
+            val sqrtPriceRaw = priceRaw.sqrt(java.math.MathContext(30))
+            val L            = BigDecimal(liquidity)
+
+            // DEX_BUY  → gasta USDC (token0 se base=token1, token1 se base=token0)
+            // DEX_SELL → gasta base token
+            // spendingToken0 = true quando token0 é o token gasto na swap
+            val spendingToken0 = pair.baseIsToken0 != (direction == TradeDirection.DEX_BUY)
+
+            val amountInRaw = when (direction) {
+                TradeDirection.DEX_BUY  ->
+                    tradeSizeUsd.multiply(BigDecimal.TEN.pow(pair.quoteToken.decimals))
+                TradeDirection.DEX_SELL ->
+                    tradeSizeUsd.divide(dexPrice, 30, RoundingMode.HALF_UP)
+                        .multiply(BigDecimal.TEN.pow(pair.baseToken.decimals))
+            }
+
+            val vReserve = if (spendingToken0)
+                L.divide(sqrtPriceRaw, 30, RoundingMode.HALF_UP)
+            else
+                L.multiply(sqrtPriceRaw).setScale(30, RoundingMode.HALF_UP)
+
+            if (vReserve <= BigDecimal.ZERO) return pair.priceImpactEstPct
+
+            amountInRaw.divide(vReserve, 8, RoundingMode.HALF_UP)
+                .max(pair.priceImpactEstPct)   // nunca abaixo do floor configurado
+                .min(BigDecimal.ONE)            // clamp a 100%
+        } catch (e: Exception) {
+            log.debug("[{}] computePriceImpact falhou: {}", pair.id, e.message)
+            pair.priceImpactEstPct
+        }
+    }
 
     private fun checkKillSwitch() {
         if (consecutiveReverts >= maxReverts) {

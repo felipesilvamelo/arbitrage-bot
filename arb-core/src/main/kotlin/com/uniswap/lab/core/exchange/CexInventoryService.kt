@@ -83,6 +83,12 @@ class CexInventoryService(
     }
 
     /**
+     * Consulta o taker fee rate atual da conta na Coinbase.
+     * @return taxa como BigDecimal (ex: 0.0075 para 0.75%), ou null em caso de erro.
+     */
+    fun fetchTakerFeeRate(): BigDecimal? = client.getTakerFeeRate()
+
+    /**
      * Scheduled refresh every 60 s. Updates cache and logs current balances.
      */
     @Scheduled(fixedDelay = 60_000)

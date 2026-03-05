@@ -738,6 +738,28 @@ class ExecutionService(
     }
 
     /**
+     * Lê a liquidez in-range atual da pool V4 via StateView.getLiquidity(bytes32 poolId).
+     *
+     * Retorna uint128 (liquidez do tick ativo) ou null em caso de erro RPC.
+     * Usado pelo [com.uniswap.lab.engine.eth.ArbEngine] para calcular impacto de preço
+     * em tempo real — eliminando a estimativa estática [PairConfig.priceImpactEstPct].
+     */
+    fun fetchPoolLiquidity(pair: PairConfig): BigInteger? {
+        val (c0, c1) = sortedTokens(pair)
+        val poolId   = txFactory.computePoolId(c0, c1, pair.poolFee, pair.poolTickSpacing, pair.hooksAddress)
+        val selector = Hash.sha3("getLiquidity(bytes32)".toByteArray()).copyOf(4)
+        val calldata = "0x" + (selector + poolId).joinToString("") { "%02x".format(it) }
+        val tx       = Transaction.createEthCallTransaction(null, STATE_VIEW_ADDRESS, calldata)
+        val response = web3j.ethCall(tx, DefaultBlockParameterName.LATEST).send()
+        if (response.hasError() || response.value.isNullOrEmpty()) return null
+        val hex = response.value.removePrefix("0x")
+        if (hex.length < 64) return null
+        // getLiquidity retorna uint128, ABI-padded para 32 bytes big-endian
+        val bytes = hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        return BigInteger(1, bytes.copyOfRange(0, 32))
+    }
+
+    /**
      * Descobre o fee tier ativo da pool V4 para [pair] tentando todos os tiers conhecidos.
      *
      * Percorre [KNOWN_FEE_TIERS] em ordem crescente (mais barato primeiro) e retorna

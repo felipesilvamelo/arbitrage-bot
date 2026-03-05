@@ -37,6 +37,8 @@ class StartupHealthCheck(
     private val priceFeed: CoinbasePriceFeed,
     @Value("\${arbitrage.tokens.usdc}")
     private val usdcAddress: String,
+    @Value("\${coinbase.taker-fee-pct:0.0075}")
+    private val configuredTakerFee: java.math.BigDecimal,
 ) : ApplicationRunner {
 
     private val log = LoggerFactory.getLogger(StartupHealthCheck::class.java)
@@ -62,8 +64,9 @@ class StartupHealthCheck(
             checkCoinbase(),
             checkPriceFeed(),
         )
-        val orphanResult = checkOrphanedHedge()
-        val allResults   = criticalResults + orphanResult
+        val takerFeeResult = checkTakerFee()
+        val orphanResult   = checkOrphanedHedge()
+        val allResults     = criticalResults + takerFeeResult + orphanResult
 
         log.info("[PREFLIGHT] ────────────────────────────────────────────")
         allResults.forEach { r ->
@@ -155,6 +158,36 @@ class StartupHealthCheck(
         }
         return CheckResult("Feed CEX", false,
             "sem preço após ${FEED_WAIT_ATTEMPTS}s — WebSocket desconectado?")
+    }
+
+    /**
+     * Consulta o fee tier real da conta e compara com [configuredTakerFee].
+     * Check não bloqueante — divergência gera aviso mas não impede o startup.
+     * Tolerância: diferença > 0.0001 (1 bp) para ignorar arredondamentos.
+     */
+    private fun checkTakerFee(): CheckResult = runCatching {
+        val actual = cexInventory.fetchTakerFeeRate()
+            ?: return CheckResult("TakerFee", false, "não foi possível consultar a taxa atual na Coinbase")
+
+        val pct = { v: java.math.BigDecimal -> "${v.multiply(java.math.BigDecimal("100")).setScale(4, RoundingMode.HALF_UP)}%" }
+        val diff = (actual - configuredTakerFee).abs()
+        val tolerance = java.math.BigDecimal("0.0001")
+
+        if (diff > tolerance) {
+            log.warn(
+                "[PREFLIGHT] ⚠ TAXA CEX DESATUALIZADA — configurado: {} | real Coinbase: {} | " +
+                "Atualize 'coinbase.taker-fee-pct: {}' no application.yml",
+                pct(configuredTakerFee), pct(actual), actual.toPlainString(),
+            )
+            CheckResult(
+                "TakerFee", true,
+                "⚠ DIVERGÊNCIA: configurado=${pct(configuredTakerFee)} real=${pct(actual)} — atualize coinbase.taker-fee-pct",
+            )
+        } else {
+            CheckResult("TakerFee", true, "configurado=${pct(configuredTakerFee)} | real=${pct(actual)} ✓")
+        }
+    }.getOrElse { ex ->
+        CheckResult("TakerFee", false, ex.message ?: "erro desconhecido")
     }
 
     /**

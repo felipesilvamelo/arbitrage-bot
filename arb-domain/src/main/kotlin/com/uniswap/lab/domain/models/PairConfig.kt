@@ -107,6 +107,21 @@ data class PairConfig(
 
     /** null = rebalance automático CEX desabilitado para este par. */
     val rebalance: PairRebalanceConfig? = null,
+
+    /**
+     * Lucro líquido mínimo por trade em USD, específico para este par.
+     * null (padrão) = usa o valor do perfil global (CONSERVATIVE/MODERATE/AGGRESSIVE).
+     * Útil para pares com trade size pequeno onde o min-profit do perfil cria um
+     * floor de spread inatingível (ex: $0.02 com trade de $20 → floor ~0.71%).
+     */
+    val minNetProfitUsd: BigDecimal? = null,
+
+    /**
+     * Estimativa de impacto de preço para o filtro de P&L (ex: 0.0005 = 0.05%).
+     * Pools com baixa liquidez exigem um valor maior (ex: 0.0035 = 0.35%).
+     * Padrão: 0.0005 (5 bps) — adequado para pools profundas (ETH, cbBTC).
+     */
+    val priceImpactEstPct: BigDecimal = BigDecimal("0.0005"),
 ) {
     // ── Propriedades derivadas ────────────────────────────────────────────────
 
