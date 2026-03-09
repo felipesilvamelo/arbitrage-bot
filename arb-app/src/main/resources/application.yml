@@ -105,7 +105,7 @@ arbitrage:
   #
   # No modo hedge há dois pool fees (DEX 0.3% + CEX ~0.0%–0.1%) —
   # o dynamicFloor já incorpora o custo da perna DEX. A perna CEX
-  # (IOC a mercado) tem taxa ≈ 0% para makers na Coinbase Advanced.
+  # (IOC a mercado) tem taxa de 0.40% taker na OKX (Lv1).
   #
   # Tabela de referência (carteira DEX: $500 USDC, CEX: $500 USD + 0.2 ETH):
   # ┌───────────────┬──────────────┬─────────────┬──────────────┬─────────────────────────┐
@@ -171,7 +171,7 @@ arbitrage:
       # ✅ Endereço LINK na Base: 0x88Fb150BDc53A65fe94Dea0c9BA0a6dAf8C6e196
       - id: "LINK/USDC"
         enabled: true
-        trade-size-usd: 60.00
+        trade-size-usd: 100.00
         base-token:
           symbol:   "LINK"
           address:  "0x88Fb150BDc53A65fe94Dea0c9BA0a6dAf8C6e196"
@@ -191,6 +191,7 @@ arbitrage:
         min-cex-base-reserve:  0
         cex-base-decimals:     2        # LINK: precisão de 2 decimais no OKX
         tick-interval-ms:      2000
+        min-net-profit-usd:    0.05
 
       # ── UNI / USDC ────────────────────────────────────────────────────────
       # Token de governança da Uniswap — ERC-20 bridgeado para Base.
