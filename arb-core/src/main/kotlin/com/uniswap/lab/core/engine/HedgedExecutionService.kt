@@ -247,7 +247,7 @@ class HedgedExecutionService(
             .multiply(cexPrice)
             .setScale(4, RoundingMode.HALF_UP)
 
-        // Coinbase filled_value = filledSize × avgFillPrice (BRUTO, antes das taxas).
+        // CEX filled_value = filledSize × avgFillPrice (BRUTO, antes das taxas).
         // total_fees deve ser subtraído para obter o valor líquido real recebido/pago.
         val ethUsdcPoolFeePct = BigDecimal(ethUsdcPoolFee).divide(BigDecimal("1000000"), 8, RoundingMode.HALF_UP)
         val netProfitUsd: BigDecimal = if (direction == TradeDirection.DEX_SELL) {
@@ -358,7 +358,7 @@ class HedgedExecutionService(
 
         // ── Leg CEX: síncrono ─────────────────────────────────────────────────
         var cexResult = try {
-            // Trunca baseSize para a precisão aceita pela Coinbase (base_increment do produto).
+            // Trunca baseSize para a precisão aceita pelo CEX (base_increment do produto).
             // Sem isso, tamanhos como 151.515151... geram PREVIEW_INVALID_SIZE_PRECISION.
             val baseSize  = if (cexSide == "SELL")
                 amount.setScale(pair.cexBaseDecimals, RoundingMode.DOWN)
@@ -457,7 +457,7 @@ class HedgedExecutionService(
             .divide(WEI_PER_ETH, 18, RoundingMode.HALF_UP)
             .multiply(cexPrice).setScale(4, RoundingMode.HALF_UP)
 
-        // Coinbase filled_value = filledSize × avgFillPrice (BRUTO, antes das taxas).
+        // CEX filled_value = filledSize × avgFillPrice (BRUTO, antes das taxas).
         // total_fees deve ser subtraído para obter o valor líquido real recebido/pago.
         val pairPoolFeePct = BigDecimal(pair.poolFee).divide(BigDecimal("1000000"), 8, RoundingMode.HALF_UP)
         val netProfitUsd: BigDecimal = if (direction == TradeDirection.DEX_SELL) {
@@ -618,10 +618,10 @@ class HedgedExecutionService(
      *
      * Dois ramos:
      *  - filled=false → processo morreu antes/durante placeMarketOrder;
-     *                   consulta Coinbase por clientOrderId (+retries) para detectar fills
+     *                   consulta CEX por clientOrderId (+retries) para detectar fills
      *                   que não chegaram a ser persistidos.
      *  - filled=true  → processo morreu após fill, antes da DEX confirmar (lógica anterior);
-     *                   consulta Coinbase por cexOrderId.
+     *                   consulta CEX por cexOrderId.
      *
      * Deve ser chamado durante o startup, antes do loop de arbitragem.
      *
@@ -634,10 +634,10 @@ class HedgedExecutionService(
             entry.pair, entry.cexSide, entry.filled)
 
         if (!entry.filled) {
-            // Processo morreu antes/durante placeMarketOrder — consultar Coinbase por clientOrderId
+            // Processo morreu antes/durante placeMarketOrder — consultar CEX por clientOrderId
             val filledOrder = findFilledOrderForEntry(entry)
             if (filledOrder == null) {
-                log.info("[HEDGE] Ordem pendente não encontrada ou não preenchida na Coinbase — nada a reverter.")
+                log.info("[HEDGE] Ordem pendente não encontrada ou não preenchida no CEX — nada a reverter.")
                 journal.clear()
                 return true
             }
@@ -683,7 +683,7 @@ class HedgedExecutionService(
         return true
     }
 
-    /** Tenta encontrar um fill na Coinbase pelo clientOrderId original e variantes de retry. */
+    /** Tenta encontrar um fill no CEX pelo clientOrderId original e variantes de retry. */
     private fun findFilledOrderForEntry(entry: HedgeJournal.JournalEntry): com.uniswap.lab.cex.CexOrderResult? {
         val ids = listOf(entry.clientOrderId) +
             (0 until CEX_RETRY_COUNT).map { "${entry.clientOrderId}-retry$it" }
@@ -696,7 +696,7 @@ class HedgedExecutionService(
         }
     }
 
-    /** Reverte posição usando dados de fill fornecidos (seja do journal ou da Coinbase). */
+    /** Reverte posição usando dados de fill fornecidos (seja do journal ou do CEX). */
     private fun reverseOrphanedOrder(
         entry: HedgeJournal.JournalEntry,
         filledOrder: com.uniswap.lab.cex.CexOrderResult,

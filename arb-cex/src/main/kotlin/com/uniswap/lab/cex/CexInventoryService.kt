@@ -17,7 +17,7 @@ data class CexSnapshot(
  * Refreshed after every trade (via [refreshBalances]) and periodically every 60 s
  * via the scheduled [updateCexMetrics]. Balance reads are lock-free (volatile fields).
  *
- * Sempre ativo — [CexTradeClient] é obrigatório (startup falha sem credenciais CEX).
+ * Sempre ativo — [OkxTradeClient] é obrigatório (startup falha sem credenciais OKX).
  */
 @Service
 class CexInventoryService(
