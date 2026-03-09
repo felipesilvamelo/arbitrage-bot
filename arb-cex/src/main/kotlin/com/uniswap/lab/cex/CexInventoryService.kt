@@ -1,10 +1,9 @@
-package com.uniswap.lab.core.exchange
+package com.uniswap.lab.cex
 
 import org.slf4j.LoggerFactory
 import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Service
 import java.math.BigDecimal
-import java.math.RoundingMode
 import java.util.concurrent.ConcurrentHashMap
 
 data class CexSnapshot(
@@ -13,16 +12,16 @@ data class CexSnapshot(
 )
 
 /**
- * Tracks Coinbase CEX balances in-memory.
+ * Tracks CEX balances in-memory.
  *
  * Refreshed after every trade (via [refreshBalances]) and periodically every 60 s
  * via the scheduled [updateCexMetrics]. Balance reads are lock-free (volatile fields).
  *
- * Sempre ativo — [CoinbaseTradeClient] é obrigatório (startup falha sem credenciais Coinbase).
+ * Sempre ativo — [OkxTradeClient] é obrigatório (startup falha sem credenciais OKX).
  */
 @Service
 class CexInventoryService(
-    private val client: CoinbaseTradeClient,
+    private val client: CexTradeClient,
 ) {
     private val log = LoggerFactory.getLogger(CexInventoryService::class.java)
 
@@ -36,7 +35,7 @@ class CexInventoryService(
     private val tokenBalanceCache = ConcurrentHashMap<String, BigDecimal>()
 
     /**
-     * Fetches fresh balances from Coinbase and updates the cache.
+     * Fetches fresh balances from CEX and updates the cache.
      * @return the new snapshot, or null on network error.
      */
     fun refreshBalances(): CexSnapshot? {
@@ -68,7 +67,7 @@ class CexInventoryService(
     fun getBaseBalance(symbol: String): BigDecimal? = tokenBalanceCache[symbol.uppercase()]
 
     /**
-     * Busca o saldo de [symbol] na Coinbase, atualiza o cache e retorna o valor.
+     * Busca o saldo de [symbol] no CEX, atualiza o cache e retorna o valor.
      * Retorna null em caso de erro de rede.
      */
     fun refreshBaseBalance(symbol: String): BigDecimal? {
@@ -83,7 +82,7 @@ class CexInventoryService(
     }
 
     /**
-     * Consulta o taker fee rate atual da conta na Coinbase.
+     * Consulta o taker fee rate atual da conta no CEX.
      * @return taxa como BigDecimal (ex: 0.0075 para 0.75%), ou null em caso de erro.
      */
     fun fetchTakerFeeRate(): BigDecimal? = client.getTakerFeeRate()

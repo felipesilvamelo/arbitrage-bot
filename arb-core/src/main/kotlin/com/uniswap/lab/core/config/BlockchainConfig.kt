@@ -1,7 +1,8 @@
 package com.uniswap.lab.core.config
 
 import com.fasterxml.jackson.databind.ObjectMapper
-import com.uniswap.lab.core.exchange.CoinbaseTradeClient
+import com.uniswap.lab.cex.CexTradeClient
+import com.uniswap.lab.cex.OkxTradeClient
 import okhttp3.OkHttpClient
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
@@ -24,11 +25,14 @@ class BlockchainConfig {
     @Value("\${blockchain.router-address}")
     private lateinit var routerV2Address: String
 
-    @Value("\${coinbase.key-id:}")
-    private lateinit var cbKeyId: String
+    @Value("\${okx.api-key:}")
+    private lateinit var okxApiKey: String
 
-    @Value("\${coinbase.private-key:}")
-    private lateinit var cbPrivateKey: String
+    @Value("\${okx.secret-key:}")
+    private lateinit var okxSecretKey: String
+
+    @Value("\${okx.passphrase:}")
+    private lateinit var okxPassphrase: String
 
     private val log = LoggerFactory.getLogger(BlockchainConfig::class.java)
 
@@ -36,22 +40,21 @@ class BlockchainConfig {
     fun routerV2Address(): String = routerV2Address
 
     @Bean
-    fun coinbaseTradeClient(objectMapper: ObjectMapper): CoinbaseTradeClient {
+    fun cexTradeClient(objectMapper: ObjectMapper): CexTradeClient {
         // O bot opera exclusivamente em modo hedge (CEX/DEX dual-leg).
-        // Credenciais da Coinbase são obrigatórias — sem elas não há perna CEX.
-        require(cbKeyId.isNotBlank()) {
-            "coinbase.key-id não configurado. " +
-            "Defina COINBASE_KEY_ID no .env (campo 'name' do JSON CDP da Coinbase)."
+        // Credenciais da OKX são obrigatórias — sem elas não há perna CEX.
+        require(okxApiKey.isNotBlank()) {
+            "okx.api-key não configurado. Defina OKX_API_KEY no .env"
         }
-        require(cbPrivateKey.isNotBlank()) {
-            "coinbase.private-key não configurado. " +
-            "Defina COINBASE_PRIVATE_KEY no .env (campo 'privateKey' PEM do JSON CDP da Coinbase, \\n escapado)."
+        require(okxSecretKey.isNotBlank()) {
+            "okx.secret-key não configurado. Defina OKX_SECRET_KEY no .env"
         }
-        log.info("[CEX] Inicializando CoinbaseTradeClient (keyId={}...)", cbKeyId.take(8))
-        return CoinbaseTradeClient(cbKeyId, cbPrivateKey, objectMapper)
+        require(okxPassphrase.isNotBlank()) {
+            "okx.passphrase não configurado. Defina OKX_PASSPHRASE no .env"
+        }
+        log.info("[CEX] Inicializando OkxTradeClient (apiKey={}...)", okxApiKey.take(8))
+        return OkxTradeClient(okxApiKey, okxSecretKey, okxPassphrase, objectMapper)
     }
-
-
 
     @Bean
     fun web3j(): Web3j {

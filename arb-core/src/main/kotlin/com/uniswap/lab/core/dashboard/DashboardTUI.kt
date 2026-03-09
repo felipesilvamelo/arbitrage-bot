@@ -1,7 +1,7 @@
 package com.uniswap.lab.core.dashboard
 
 import com.uniswap.lab.core.engine.InventoryService
-import com.uniswap.lab.core.exchange.CexInventoryService
+import com.uniswap.lab.cex.CexInventoryService
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
 import com.uniswap.lab.core.monitor.PriceFeed
 import jakarta.annotation.PostConstruct
@@ -159,6 +159,27 @@ class DashboardTUI(
             val lastStr = if (hedgeOk == 0L) "--" else "${sign(lastProfit)}${fmtUsd(lastProfit)}"
             appendLine(colored("Último Trade", lastStr, if (hedgeOk == 0L) reset else pnlColor(lastProfit)))
             appendLine(pad("Hedge OK / Falhas", "$hedgeOk / $hedgeFail"))
+
+            // ── Saldos DEX + CEX + Gas Tank ──────────────────────────────────
+            appendLine("╠${border}╣")
+            appendLine(pad("DEX · ETH", balanceEth.setScale(6, RoundingMode.HALF_UP).toPlainString()))
+            appendLine(pad("DEX · USDC", "\$${balanceUsdc.setScale(2, RoundingMode.HALF_UP).toPlainString()}"))
+            if (cexSnap != null) {
+                appendLine(pad("CEX · ETH", cexSnap.ethBalance.setScale(6, RoundingMode.HALF_UP).toPlainString()))
+                appendLine(pad("CEX · USDC", "\$${cexSnap.usdBalance.setScale(2, RoundingMode.HALF_UP).toPlainString()}"))
+            } else {
+                appendLine(pad("CEX · ETH", "--"))
+                appendLine(pad("CEX · USDC", "--"))
+            }
+            appendLine(formatGasTankLine(balanceEth))
+
+            // ── BUY ignorados por saldo USDC insuficiente ────────────────────
+            appendLine("╠${border}╣")
+            val buySkips   = metrics.buySkipsUsdc.get()
+            val needUsdc   = metrics.lastRequiredUsdc()
+            val needStr    = if (buySkips == 0L) "0 (need \$0.00)"
+                             else "$buySkips (need \$${needUsdc.setScale(2, RoundingMode.HALF_UP).toPlainString()})"
+            appendLine(pad("BUY Ignorados (USDC)", needStr))
             append("╚${border}╝")
         })
 

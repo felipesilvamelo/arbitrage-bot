@@ -10,7 +10,7 @@ import com.uniswap.lab.core.blockchain.WalletManager
 import com.uniswap.lab.core.config.ArbitrageProfileConfig
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.uniswap.lab.core.dashboard.DashboardTUI
-import com.uniswap.lab.core.exchange.CexInventoryService
+import com.uniswap.lab.cex.CexInventoryService
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
 import com.uniswap.lab.core.monitor.PriceFeed
 import com.uniswap.lab.core.service.TelegramService
