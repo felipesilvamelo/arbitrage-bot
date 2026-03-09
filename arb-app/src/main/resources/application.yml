@@ -29,7 +29,7 @@ okx:
   api-key:    ${OKX_API_KEY:}
   secret-key: ${OKX_SECRET_KEY:}
   passphrase: ${OKX_PASSPHRASE:}
-  taker-fee-pct: 0.0005   # 0.05% — taker fee padrão OKX Spot (nível 1)
+  taker-fee-pct: 0.004    # 0.40% — taker fee real confirmado via API (Lv1)
 
 # ──────────────────────────────────────────────────────────────────────────────
 # HEDGE — Limites de reserva na OKX
