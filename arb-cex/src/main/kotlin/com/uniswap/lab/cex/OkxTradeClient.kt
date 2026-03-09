@@ -1,0 +1,341 @@
+package com.uniswap.lab.cex
+
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties
+import com.fasterxml.jackson.databind.ObjectMapper
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import org.slf4j.LoggerFactory
+import java.math.BigDecimal
+import java.math.RoundingMode
+import java.time.Instant
+import java.util.Base64
+import java.util.concurrent.TimeUnit
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
+
+/**
+ * REST client para a OKX API v5.
+ *
+ * Autenticação: HMAC-SHA256 com headers:
+ *   OK-ACCESS-KEY, OK-ACCESS-SIGN, OK-ACCESS-TIMESTAMP, OK-ACCESS-PASSPHRASE
+ *
+ * Pré-imagem da assinatura: timestamp + METHOD + requestPath + body
+ */
+class OkxTradeClient(
+    private val apiKey: String,
+    private val secretKey: String,
+    private val passphrase: String,
+    private val objectMapper: ObjectMapper,
+) : CexTradeClient {
+
+    private val log = LoggerFactory.getLogger(OkxTradeClient::class.java)
+
+    companion object {
+        private const val BASE_URL = "https://www.okx.com"
+        private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+        private val TERMINAL_STATUSES = setOf("filled", "cancelled", "mmp_canceled")
+    }
+
+    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .writeTimeout(10, TimeUnit.SECONDS)
+        .addInterceptor(HmacAuthInterceptor(apiKey, secretKey, passphrase))
+        .build()
+
+    // ─── Public API ───────────────────────────────────────────────────────────
+
+    override fun placeMarketOrder(
+        productId: String,
+        side: String,
+        baseSize: BigDecimal?,
+        quoteSize: BigDecimal?,
+        clientOrderId: String,
+    ): CexOrderResult {
+        val sideLower = side.lowercase()
+        val bodyMap = mutableMapOf<String, Any>(
+            "instId"  to productId,
+            "tdMode"  to "cash",
+            "side"    to sideLower,
+            "ordType" to "market",
+            "clOrdId" to clientOrderId,
+        )
+        when (sideLower) {
+            "sell" -> bodyMap["sz"] = (baseSize
+                ?: throw IllegalArgumentException("baseSize required for SELL"))
+                .stripTrailingZeros().toPlainString()
+            "buy"  -> {
+                bodyMap["sz"]     = (quoteSize
+                    ?: throw IllegalArgumentException("quoteSize required for BUY"))
+                    .setScale(2, RoundingMode.DOWN).toPlainString()
+                bodyMap["tgtCcy"] = "quote_ccy"  // sz em USDC
+            }
+            else   -> throw IllegalArgumentException("side must be buy or sell, got: $side")
+        }
+
+        val bodyJson = objectMapper.writeValueAsString(bodyMap)
+        val response = post("/api/v5/trade/order", bodyJson)
+        val root = objectMapper.readValue(response, OkxPlaceOrderResponse::class.java)
+
+        if (root.code != "0") {
+            throw RuntimeException("OKX order placement failed: code=${root.code} msg=${root.msg}")
+        }
+        val data = root.data?.firstOrNull()
+            ?: throw RuntimeException("OKX response missing data")
+        if (data.sCode != "0") {
+            throw RuntimeException("OKX order rejected: sCode=${data.sCode} sMsg=${data.sMsg}")
+        }
+        val orderId = data.ordId ?: throw RuntimeException("OKX response missing ordId")
+
+        return pollOrderFill(orderId, productId, maxAttempts = 5, delayMs = 200)
+    }
+
+    override fun getAccountBalance(currency: String): BigDecimal {
+        // OKX não tem conta "USD" — mapeia para USDT; USDC é buscado diretamente
+        val ccy = if (currency.equals("USD", ignoreCase = true)) "USDT" else currency
+        val response = get("/api/v5/account/balance?ccy=$ccy")
+        val root = objectMapper.readValue(response, OkxBalanceResponse::class.java)
+        val detail = root.data?.firstOrNull()?.details
+            ?.firstOrNull { it.ccy.equals(ccy, ignoreCase = true) }
+        return detail?.availBal?.toBigDecimalOrNull() ?: BigDecimal.ZERO
+    }
+
+    override fun getOrder(orderId: String): CexOrderStatus {
+        // OKX requer instId — tentamos sem ele primeiro para obter o produto
+        // Na prática, getOrder é chamado após placement então já temos o instId via polling
+        throw UnsupportedOperationException(
+            "getOrder(orderId) sem instId não suportado na OKX — use getOrderWithInst"
+        )
+    }
+
+    fun getOrderWithInst(orderId: String, instId: String): CexOrderStatus {
+        val path = "/api/v5/trade/order?instId=$instId&ordId=$orderId"
+        val response = get(path)
+        val root = objectMapper.readValue(response, OkxGetOrderResponse::class.java)
+        val data = root.data?.firstOrNull() ?: throw RuntimeException("Order $orderId not found")
+        val status = if (data.state == "filled") "FILLED" else data.state ?: "UNKNOWN"
+        return CexOrderStatus(
+            orderId    = orderId,
+            status     = status,
+            filledSize = data.fillSz?.toBigDecimalOrNull() ?: BigDecimal.ZERO,
+        )
+    }
+
+    override fun getOrderByClientId(clientOrderId: String): CexOrderResult? {
+        // OKX requer instId — este método não pode ser chamado sem o produto
+        // HedgedExecutionService usa entry.cexTradingProductId
+        // Retorna null se não encontrar (mesma semântica do Coinbase)
+        return null
+    }
+
+    fun getOrderByClientIdWithInst(clientOrderId: String, instId: String): CexOrderResult? {
+        val path = "/api/v5/trade/order?instId=$instId&clOrdId=$clientOrderId"
+        val response = get(path)
+        val root = objectMapper.readValue(response, OkxGetOrderResponse::class.java)
+        val data = root.data?.firstOrNull() ?: return null
+        if (data.state != "filled") return null
+        val fee = data.fee?.toBigDecimalOrNull()?.abs() ?: BigDecimal.ZERO
+        val fillSz = data.fillSz?.toBigDecimalOrNull() ?: BigDecimal.ZERO
+        val fillPx = data.fillPx?.toBigDecimalOrNull() ?: BigDecimal.ZERO
+        return CexOrderResult(
+            orderId      = data.ordId ?: "",
+            filled       = true,
+            filledSize   = fillSz,
+            filledValue  = fillSz.multiply(fillPx),
+            avgFillPrice = fillPx,
+            fee          = fee,
+        )
+    }
+
+    override fun getBestBidAsk(productId: String): Pair<BigDecimal, BigDecimal> {
+        return try {
+            val response = get("/api/v5/market/books?instId=$productId&sz=1")
+            val root = objectMapper.readValue(response, OkxBooksResponse::class.java)
+            val data = root.data?.firstOrNull()
+            val bid = data?.bids?.firstOrNull()?.firstOrNull()?.toBigDecimalOrNull() ?: BigDecimal.ZERO
+            val ask = data?.asks?.firstOrNull()?.firstOrNull()?.toBigDecimalOrNull() ?: BigDecimal.ZERO
+            bid to ask
+        } catch (e: Exception) {
+            log.warn("[CEX] Falha ao obter books para {}: {}", productId, e.message)
+            BigDecimal.ZERO to BigDecimal.ZERO
+        }
+    }
+
+    override fun getTakerFeeRate(): BigDecimal? {
+        return try {
+            val response = get("/api/v5/account/trade-fee?instType=SPOT&instId=ETH-USDC")
+            val root = objectMapper.readValue(response, OkxFeeRateResponse::class.java)
+            root.data?.firstOrNull()?.taker?.toBigDecimalOrNull()?.abs()
+        } catch (e: Exception) {
+            log.warn("[CEX] Falha ao consultar trade-fee: {}", e.message)
+            null
+        }
+    }
+
+    override fun cancelOrder(orderId: String): Boolean {
+        // OKX requer instId para cancelamento — não disponível neste contexto
+        log.warn("[CEX] cancelOrder sem instId não suportado na OKX — orderId={}", orderId)
+        return false
+    }
+
+    fun cancelOrderWithInst(orderId: String, instId: String): Boolean {
+        val bodyJson = objectMapper.writeValueAsString(mapOf("instId" to instId, "ordId" to orderId))
+        return try {
+            val response = post("/api/v5/trade/cancel-order", bodyJson)
+            val root = objectMapper.readValue(response, OkxBaseResponse::class.java)
+            root.code == "0"
+        } catch (e: Exception) {
+            log.warn("[CEX] Falha ao cancelar ordem {}: {}", orderId, e.message)
+            false
+        }
+    }
+
+    // ─── Internal helpers ─────────────────────────────────────────────────────
+
+    private fun pollOrderFill(orderId: String, instId: String, maxAttempts: Int, delayMs: Long): CexOrderResult {
+        repeat(maxAttempts) { attempt ->
+            val path = "/api/v5/trade/order?instId=$instId&ordId=$orderId"
+            val root = objectMapper.readValue(get(path), OkxGetOrderResponse::class.java)
+            val data = root.data?.firstOrNull()
+
+            if (data != null && data.state in TERMINAL_STATUSES) {
+                if (data.state == "filled") {
+                    val fee = data.fee?.toBigDecimalOrNull()?.abs() ?: BigDecimal.ZERO
+                    val fillSz = data.fillSz?.toBigDecimalOrNull() ?: BigDecimal.ZERO
+                    val fillPx = data.fillPx?.toBigDecimalOrNull() ?: BigDecimal.ZERO
+                    return CexOrderResult(
+                        orderId      = orderId,
+                        filled       = true,
+                        filledSize   = fillSz,
+                        filledValue  = fillSz.multiply(fillPx),
+                        avgFillPrice = fillPx,
+                        fee          = fee,
+                    )
+                }
+                throw RuntimeException("OKX order $orderId ended with status ${data.state}")
+            }
+
+            if (attempt < maxAttempts - 1) Thread.sleep(delayMs)
+        }
+
+        log.warn("[CEX] Order {} still not terminal after {} polls", orderId, maxAttempts)
+        return CexOrderResult(
+            orderId      = orderId,
+            filled       = false,
+            filledSize   = BigDecimal.ZERO,
+            filledValue  = BigDecimal.ZERO,
+            avgFillPrice = BigDecimal.ZERO,
+            fee          = BigDecimal.ZERO,
+        )
+    }
+
+    private fun get(path: String): String =
+        execute(Request.Builder().url("$BASE_URL$path").get().build())
+
+    private fun post(path: String, body: String): String =
+        execute(Request.Builder().url("$BASE_URL$path").post(body.toRequestBody(JSON_MEDIA)).build())
+
+    private fun execute(request: Request): String {
+        val response: Response = httpClient.newCall(request).execute()
+        val body = response.body?.string() ?: ""
+        if (!response.isSuccessful) {
+            throw RuntimeException("OKX API HTTP ${response.code} for ${request.url}: $body")
+        }
+        return body
+    }
+
+    // ─── HMAC Auth Interceptor ────────────────────────────────────────────────
+
+    private class HmacAuthInterceptor(
+        private val apiKey: String,
+        private val secretKey: String,
+        private val passphrase: String,
+    ) : Interceptor {
+
+        override fun intercept(chain: Interceptor.Chain): Response {
+            val req = chain.request()
+            val timestamp = Instant.now().toString()
+            val method = req.method.uppercase()
+            val path = req.url.encodedPath + (req.url.encodedQuery?.let { "?$it" } ?: "")
+            val body = req.body?.let {
+                val buffer = okio.Buffer()
+                it.writeTo(buffer)
+                buffer.readUtf8()
+            } ?: ""
+
+            val preimage = "$timestamp$method$path$body"
+            val sign = hmacBase64(preimage, secretKey)
+
+            val newReq = req.newBuilder()
+                .header("OK-ACCESS-KEY",       apiKey)
+                .header("OK-ACCESS-SIGN",      sign)
+                .header("OK-ACCESS-TIMESTAMP", timestamp)
+                .header("OK-ACCESS-PASSPHRASE", passphrase)
+                .header("Content-Type",        "application/json")
+                .build()
+            return chain.proceed(newReq)
+        }
+
+        private fun hmacBase64(data: String, key: String): String {
+            val mac = Mac.getInstance("HmacSHA256")
+            mac.init(SecretKeySpec(key.toByteArray(Charsets.UTF_8), "HmacSHA256"))
+            return Base64.getEncoder().encodeToString(mac.doFinal(data.toByteArray(Charsets.UTF_8)))
+        }
+    }
+
+    // ─── Response DTOs ────────────────────────────────────────────────────────
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private data class OkxBaseResponse(val code: String = "", val msg: String = "")
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private data class OkxPlaceOrderResponse(
+        val code: String = "",
+        val msg: String = "",
+        val data: List<PlaceOrderData>? = null,
+    ) {
+        @JsonIgnoreProperties(ignoreUnknown = true)
+        data class PlaceOrderData(
+            val ordId:  String? = null,
+            val clOrdId: String? = null,
+            val sCode:  String? = null,
+            val sMsg:   String? = null,
+        )
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private data class OkxGetOrderResponse(val code: String = "", val data: List<OrderData>? = null) {
+        @JsonIgnoreProperties(ignoreUnknown = true)
+        data class OrderData(
+            val ordId:  String? = null,
+            val state:  String? = null,
+            val fillSz: String? = null,
+            val fillPx: String? = null,
+            val fee:    String? = null,
+        )
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private data class OkxBalanceResponse(val code: String = "", val data: List<BalanceData>? = null) {
+        @JsonIgnoreProperties(ignoreUnknown = true)
+        data class BalanceData(val details: List<CcyDetail>? = null)
+        @JsonIgnoreProperties(ignoreUnknown = true)
+        data class CcyDetail(val ccy: String = "", val availBal: String? = null)
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private data class OkxBooksResponse(val code: String = "", val data: List<BookData>? = null) {
+        @JsonIgnoreProperties(ignoreUnknown = true)
+        data class BookData(val bids: List<List<String>>? = null, val asks: List<List<String>>? = null)
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private data class OkxFeeRateResponse(val code: String = "", val data: List<FeeData>? = null) {
+        @JsonIgnoreProperties(ignoreUnknown = true)
+        data class FeeData(val taker: String? = null)
+    }
+}
