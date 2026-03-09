@@ -1,8 +1,8 @@
 package com.uniswap.lab.core.engine
 
 import com.uniswap.lab.core.config.PairArbitrageProperties
-import com.uniswap.lab.core.exchange.CexInventoryService
-import com.uniswap.lab.core.exchange.CoinbaseTradeClient
+import com.uniswap.lab.cex.CexInventoryService
+import com.uniswap.lab.cex.CexTradeClient
 import com.uniswap.lab.core.service.TelegramService
 import com.uniswap.lab.domain.models.PairConfig
 import org.slf4j.LoggerFactory
@@ -17,7 +17,7 @@ import java.util.concurrent.ConcurrentHashMap
 @Service
 class RebalanceService(
     private val pairProps: PairArbitrageProperties,
-    private val cex: CoinbaseTradeClient,
+    private val cex: CexTradeClient,
     private val cexInventory: CexInventoryService,
     private val telegram: TelegramService,
     @Value("\${arbitrage.rebalance.trade-cooldown-ms:600000}")

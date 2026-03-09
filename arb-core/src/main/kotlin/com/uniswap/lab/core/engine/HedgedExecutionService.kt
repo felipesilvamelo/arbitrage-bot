@@ -1,8 +1,8 @@
 package com.uniswap.lab.core.engine
 
 import com.uniswap.lab.core.dashboard.DashboardTUI
-import com.uniswap.lab.core.exchange.CexInventoryService
-import com.uniswap.lab.core.exchange.CoinbaseTradeClient
+import com.uniswap.lab.cex.CexInventoryService
+import com.uniswap.lab.cex.CexTradeClient
 import com.uniswap.lab.core.journal.HedgeJournal
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
 import com.uniswap.lab.core.service.TelegramService
@@ -43,12 +43,12 @@ data class HedgeResult(
  *  5. On DEX failure: reverse CEX order and alert Telegram
  *  6. Calculate and return [HedgeResult] with locked spread + real net profit
  *
- * Dependência obrigatória — requer [CoinbaseTradeClient] configurado (COINBASE_KEY_ID + COINBASE_PRIVATE_KEY no .env).
+ * Dependência obrigatória — requer [CexTradeClient] configurado (OKX_API_KEY + OKX_SECRET_KEY + OKX_PASSPHRASE no .env).
  */
 @Service
 class HedgedExecutionService(
     private val dex: ExecutionService,
-    private val cex: CoinbaseTradeClient,
+    private val cex: CexTradeClient,
     private val cexInventory: CexInventoryService,
     private val inventory: InventoryService,
     private val telegram: TelegramService,
@@ -105,7 +105,7 @@ class HedgedExecutionService(
         preTradeSnapshot: InventorySnapshot?,
         expectedMetrics: TradeMetrics?,
     ): HedgeResult {
-        val clientOrderId = UUID.randomUUID().toString()
+        val clientOrderId = UUID.randomUUID().toString().replace("-", "")  // 32 chars — limite OKX clOrdId
         val cexSide       = direction.cexSide
 
         // ── Leg DEX: dispatched to background thread ──────────────────────────
@@ -326,7 +326,7 @@ class HedgedExecutionService(
         cexPrice:        BigDecimal,
         expectedMetrics: TradeMetrics? = null,
     ): HedgeResult {
-        val clientOrderId = UUID.randomUUID().toString()
+        val clientOrderId = UUID.randomUUID().toString().replace("-", "")  // 32 chars — limite OKX clOrdId
         val cexSide       = direction.cexSide
 
         // ── Leg DEX: background ───────────────────────────────────────────────
@@ -508,12 +508,12 @@ class HedgedExecutionService(
         amount: BigDecimal,
         cexPrice: BigDecimal,
         clientOrderId: String,
-    ): com.uniswap.lab.core.exchange.CexOrderResult? {
+    ): com.uniswap.lab.cex.CexOrderResult? {
         for (i in 0 until CEX_RETRY_COUNT) {
             Thread.sleep(CEX_RETRY_DELAYS_MS[i])
             log.warn("[HEDGE][{}] CEX retry {}/{}", pair.id, i + 1, CEX_RETRY_COUNT)
             try {
-                val retryOrderId = "$clientOrderId-retry$i"
+                val retryOrderId = "${clientOrderId.take(29)}r${i}"  // ≤ 31 chars — limite OKX clOrdId
                 val baseSize  = if (cexSide == "SELL")
                     amount.setScale(pair.cexBaseDecimals, RoundingMode.DOWN)
                 else null
@@ -564,7 +564,7 @@ class HedgedExecutionService(
                 side          = reverseSide,
                 baseSize      = baseSize,
                 quoteSize     = quoteSize,
-                clientOrderId = UUID.randomUUID().toString(),
+                clientOrderId = UUID.randomUUID().toString().replace("-", ""),
             )
             log.info("[HEDGE][{}] Posição CEX revertida com sucesso.", pair.id)
         } catch (e: Exception) {
@@ -578,12 +578,12 @@ class HedgedExecutionService(
         amount: BigDecimal,
         cexPrice: BigDecimal,
         clientOrderId: String,
-    ): com.uniswap.lab.core.exchange.CexOrderResult? {
+    ): com.uniswap.lab.cex.CexOrderResult? {
         for (i in 0 until CEX_RETRY_COUNT) {
             Thread.sleep(CEX_RETRY_DELAYS_MS[i])
             log.warn("[HEDGE] CEX retry {}/{} (clientOrderId={})", i + 1, CEX_RETRY_COUNT, clientOrderId)
             try {
-                val retryOrderId = "$clientOrderId-retry$i"
+                val retryOrderId = "${clientOrderId.take(29)}r${i}"  // ≤ 31 chars — limite OKX clOrdId
                 val baseSize  = if (cexSide == "SELL") amount.setScale(8, RoundingMode.DOWN) else null
                 val quoteSize = if (cexSide == "BUY")
                     amount.multiply(cexPrice).multiply(CEX_BUY_BUFFER)
@@ -668,7 +668,7 @@ class HedgedExecutionService(
                 journal.clear()
                 return true
             }
-            reverseOrphanedOrder(entry, com.uniswap.lab.core.exchange.CexOrderResult(
+            reverseOrphanedOrder(entry, com.uniswap.lab.cex.CexOrderResult(
                 orderId      = cexOrderId,
                 filled       = true,
                 filledSize   = entry.filledSize,
@@ -684,7 +684,7 @@ class HedgedExecutionService(
     }
 
     /** Tenta encontrar um fill na Coinbase pelo clientOrderId original e variantes de retry. */
-    private fun findFilledOrderForEntry(entry: HedgeJournal.JournalEntry): com.uniswap.lab.core.exchange.CexOrderResult? {
+    private fun findFilledOrderForEntry(entry: HedgeJournal.JournalEntry): com.uniswap.lab.cex.CexOrderResult? {
         val ids = listOf(entry.clientOrderId) +
             (0 until CEX_RETRY_COUNT).map { "${entry.clientOrderId}-retry$it" }
         return ids.firstNotNullOfOrNull { id ->
@@ -699,7 +699,7 @@ class HedgedExecutionService(
     /** Reverte posição usando dados de fill fornecidos (seja do journal ou da Coinbase). */
     private fun reverseOrphanedOrder(
         entry: HedgeJournal.JournalEntry,
-        filledOrder: com.uniswap.lab.core.exchange.CexOrderResult,
+        filledOrder: com.uniswap.lab.cex.CexOrderResult,
     ) {
         telegram.sendTradeNotification(
             side     = "HEDGE_ORPHAN_DETECTED[${entry.pair}/${entry.cexSide}]",
@@ -728,7 +728,7 @@ class HedgedExecutionService(
                 side          = reverseSide,
                 baseSize      = baseSize,
                 quoteSize     = quoteSize,
-                clientOrderId = UUID.randomUUID().toString(),
+                clientOrderId = UUID.randomUUID().toString().replace("-", ""),
             )
             log.info("[HEDGE] Posição órfã revertida com sucesso.")
             telegram.sendTradeNotification(
@@ -773,7 +773,7 @@ class HedgedExecutionService(
                 side          = reverseSide,
                 baseSize      = baseSize,
                 quoteSize     = quoteSize,
-                clientOrderId = UUID.randomUUID().toString(),
+                clientOrderId = UUID.randomUUID().toString().replace("-", ""),
             )
             log.info("[HEDGE] CEX position successfully reversed.")
         } catch (e: Exception) {

@@ -1,7 +1,7 @@
 package com.uniswap.lab.core.dashboard
 
 import com.uniswap.lab.core.engine.InventoryService
-import com.uniswap.lab.core.exchange.CexInventoryService
+import com.uniswap.lab.cex.CexInventoryService
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
 import com.uniswap.lab.core.monitor.PriceFeed
 import jakarta.annotation.PostConstruct
