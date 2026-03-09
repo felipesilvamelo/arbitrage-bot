@@ -45,7 +45,7 @@ hedge:
 arbitrage:
   max-consecutive-reverts: 5
   cooldown-minutes: 5
-  cooldown-between-trades-ms: 3000  # cooldown pós-trade (ms); conservador: 10000
+  cooldown-between-trades-ms: 1000  # era 3000 — captura oportunidades em sequência durante volatilidade
 
   rebalance:
     check-interval-ms: 300000  # verificação periódica de rebalance CEX (5 min)
@@ -130,8 +130,8 @@ arbitrage:
       slippage-bps: 100
     AGGRESSIVE:
       trade-size-factor: 0.40  # 40% do saldo disponível por trade
-      min-net-profit-usd: 0.05
-      slippage-bps: 150
+      min-net-profit-usd: 0.25    # era 0.05 — elimina execuções borderline no ETH
+      slippage-bps: 200           # era 150 — quando o spread existe, não deixa o slippage matar o tx
 
   # ──────────────────────────────────────────────────────────────────────────
   # MULTI-PAR — Arbitragem em pares altcoin além do par ETH/USDC
@@ -257,7 +257,7 @@ arbitrage:
       # CEX: Coinbase Advanced Trade, produto AERO-USDC
       - id: "AERO/USDC"
         enabled: true
-        trade-size-usd: 60.00
+        trade-size-usd: 50.00
         base-token:
           symbol:   "AERO"
           address:  "0x940181a94A35A4569E4529A3CDfB74e38FD98631"  # ✅ verificado na Base mainnet
@@ -277,7 +277,7 @@ arbitrage:
         min-cex-base-reserve:  0
         cex-base-decimals:     0        # AERO: base_increment=1 na Coinbase (inteiros apenas)
         tick-interval-ms:      2000
-        min-net-profit-usd:      0.10   # floor mais conservador — pool AERO tem liquidez rasa
+        min-net-profit-usd:      0.15   # era 0.10 — filtra mais, só executa quando há margem real
         price-impact-est-pct:  0.0035  # 0.35% impacto real observado (era 0.05% hardcoded)
         #rebalance-target-base-pct: 0.50
         #rebalance-threshold-pct:   0.25
