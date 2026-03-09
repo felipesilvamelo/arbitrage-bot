@@ -170,7 +170,13 @@ class OkxTradeClient(
         return try {
             val response = get("/api/v5/account/trade-fee?instType=SPOT&instId=ETH-USDC")
             val root = objectMapper.readValue(response, OkxFeeRateResponse::class.java)
-            root.data?.firstOrNull()?.taker?.toBigDecimalOrNull()?.abs()
+            if (root.code != "0") {
+                log.warn("[CEX] trade-fee retornou code={} msg={}", root.code, root.msg)
+                return null
+            }
+            val taker = root.data?.firstOrNull()?.taker?.toBigDecimalOrNull()?.abs()
+            if (taker == null) log.warn("[CEX] trade-fee: campo taker ausente na resposta — data={}", root.data)
+            taker
         } catch (e: Exception) {
             log.warn("[CEX] Falha ao consultar trade-fee: {}", e.message)
             null
@@ -337,7 +343,11 @@ class OkxTradeClient(
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    private data class OkxFeeRateResponse(val code: String = "", val data: List<FeeData>? = null) {
+    private data class OkxFeeRateResponse(
+        val code: String = "",
+        val msg:  String = "",
+        val data: List<FeeData>? = null,
+    ) {
         @JsonIgnoreProperties(ignoreUnknown = true)
         data class FeeData(val taker: String? = null)
     }
