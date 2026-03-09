@@ -8,12 +8,12 @@ import com.uniswap.lab.core.engine.ExecutionService
 import com.uniswap.lab.core.engine.HedgedExecutionService
 import com.uniswap.lab.core.engine.PairInventoryService
 import com.uniswap.lab.core.engine.SharedUsdcReserve
-import com.uniswap.lab.core.exchange.CexInventoryService
+import com.uniswap.lab.cex.CexInventoryService
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
 import com.uniswap.lab.core.monitor.PriceFeed
 import com.uniswap.lab.core.service.TelegramService
-import com.uniswap.lab.engine.eth.ArbEngine
-import com.uniswap.lab.monitor.CoinbasePriceFeed
+import com.uniswap.lab.engine.alt.ArbEngine
+import com.uniswap.lab.monitor.OkxPriceFeed
 import com.uniswap.lab.monitor.UniswapDexPriceFeed
 import jakarta.annotation.PreDestroy
 import org.slf4j.LoggerFactory
@@ -50,7 +50,7 @@ class PairEngineConfig(
     private val execution:    ExecutionService,
     private val hedged:       HedgedExecutionService,
     private val cexInventory: CexInventoryService,
-    private val priceFeed:    CoinbasePriceFeed,
+    private val priceFeed:    OkxPriceFeed,
     private val dexFeed:      UniswapDexPriceFeed,
     private val metrics:      ArbitrageMetrics,
     private val telegram:     TelegramService,
@@ -61,7 +61,7 @@ class PairEngineConfig(
     private val maxReverts: Int,
     @Value("\${arbitrage.cooldown-minutes:5}")
     private val cooldownMin: Long,
-    @Value("\${coinbase.taker-fee-pct:0.0075}")
+    @Value("\${okx.taker-fee-pct:0.0005}")
     private val cexTakerFeePct: java.math.BigDecimal,
     @Value("\${arbitrage.cooldown-between-trades-ms:3000}")
     private val cooldownBetweenTradesMs: Long,
@@ -130,7 +130,7 @@ class PairEngineConfig(
             val pairInventory = PairInventoryService(
                 pair          = pair,
                 wallet        = wallet,
-                priceFeed     = priceFeed as PriceFeed,
+                priceFeed     = priceFeed,
                 profileConfig = profileConfig,
                 sharedUsdc    = sharedUsdc,
             )

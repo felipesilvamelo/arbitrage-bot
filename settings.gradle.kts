@@ -1,3 +1,3 @@
 
 rootProject.name = "arb-engine"
-include("arb-domain", "arb-core", "arb-engine-eth", "arb-monitor", "arb-app")
+include("arb-domain", "arb-cex", "arb-core", "arb-monitor", "arb-engine-eth", "arb-engine-alt", "arb-app")

@@ -11,8 +11,8 @@ import com.uniswap.lab.core.engine.InventoryService
 import com.uniswap.lab.core.engine.ExecutionService
 import com.uniswap.lab.core.engine.HedgedExecutionService
 import com.uniswap.lab.core.engine.InventorySnapshot
-import com.uniswap.lab.core.exchange.CexInventoryService
-import com.uniswap.lab.monitor.CoinbasePriceFeed
+import com.uniswap.lab.cex.CexInventoryService
+import com.uniswap.lab.monitor.OkxPriceFeed
 import com.uniswap.lab.monitor.UniswapDexPriceFeed
 import jakarta.annotation.PostConstruct
 import org.slf4j.LoggerFactory
@@ -52,7 +52,7 @@ class EthArbEngine(
     private val execution:        ExecutionService,
     private val hedgedExecution:  HedgedExecutionService,
     private val cexInventory:     CexInventoryService,
-    private val priceFeed:        CoinbasePriceFeed,
+    private val priceFeed:        OkxPriceFeed,
     private val dexFeed:          UniswapDexPriceFeed,
     private val metrics:          ArbitrageMetrics,
     private val objectMapper:     ObjectMapper,
@@ -64,7 +64,7 @@ class EthArbEngine(
     private val minCexUsdReserve: BigDecimal = BigDecimal("20.00"),
     @Value("\${hedge.min-cex-eth-reserve:0.005}")
     private val minCexEthReserve: BigDecimal = BigDecimal("0.005"),
-    @Value("\${coinbase.taker-fee-pct:0.0075}")
+    @Value("\${okx.taker-fee-pct:0.0005}")
     private val cexTakerFeePct: BigDecimal = BigDecimal("0.0075"),
     @Value("\${arbitrage.eth-usdc.pool-fee:500}")
     private val ethUsdcPoolFee: Int = 500,

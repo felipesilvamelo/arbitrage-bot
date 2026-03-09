@@ -29,7 +29,7 @@ import java.math.RoundingMode
     matchIfMissing = true,
 )
 class DiagnosticHeartbeat(
-    private val priceFeed: CoinbasePriceFeed,
+    private val priceFeed: OkxPriceFeed,
     private val execution: ExecutionService,
     private val walletManager: WalletManager,
     private val props: HeartbeatProperties,
