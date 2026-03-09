@@ -12,6 +12,7 @@ import org.slf4j.LoggerFactory
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.Instant
+import java.time.temporal.ChronoUnit
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 import javax.crypto.Mac
@@ -258,7 +259,9 @@ class OkxTradeClient(
 
         override fun intercept(chain: Interceptor.Chain): Response {
             val req = chain.request()
-            val timestamp = Instant.now().toString()
+            // OKX exige ISO-8601 com exatamente 3 casas decimais (milissegundos).
+            // Instant.now().toString() pode gerar nano/microsegundos → code 50112.
+            val timestamp = Instant.now().truncatedTo(ChronoUnit.MILLIS).toString()
             val method = req.method.uppercase()
             val path = req.url.encodedPath + (req.url.encodedQuery?.let { "?$it" } ?: "")
             val body = req.body?.let {
