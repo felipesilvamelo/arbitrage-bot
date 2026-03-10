@@ -4,6 +4,58 @@ Bot de arbitragem delta-neutro entre Uniswap V4 (Base L2) e OKX.
 Opera 24/7 identificando e capturando discrepâncias de preço entre DEX e CEX
 com execução simultânea das duas pernas (hedge).
 
+---
+
+## Visão Geral
+
+### O que é arbitragem delta-neutro DEX/CEX?
+
+Preços em exchanges descentralizadas (DEX) e centralizadas (CEX) divergem constantemente devido a diferenças de liquidez, velocidade de atualização e fluxo de ordens. Quando essa divergência supera o custo total de execução (gas + pool fee + taker fee), existe uma oportunidade de arbitragem.
+
+O bot captura essas oportunidades executando **duas pernas simultaneamente**:
+
+```
+cexPrice > dexPrice  →  compra no DEX  +  vende na CEX  (DEX_BUY)
+dexPrice > cexPrice  →  vende no DEX   +  compra na CEX (DEX_SELL)
+```
+
+O resultado é **delta-neutro**: a exposição líquida ao ativo após cada trade é zero. O bot nunca acumula posição direcional — lucra exclusivamente na diferença de preço entre os dois mercados, não na valorização ou desvalorização do ativo.
+
+### Por que Base + Uniswap V4?
+
+- **Base** é um L2 Ethereum com taxas de gas < $0,01 por transação, tornando arbitragens de pequeno porte viáveis
+- **Uniswap V4** introduz pools com hooks personalizáveis e arquitetura singleton, reduzindo overhead de execução
+- A combinação permite capturar spreads a partir de ~0,15% com lucro líquido positivo
+
+### Por que OKX?
+
+- Taker fee padrão de 0,05% (nível 1 Spot) — uma das menores entre as principais CEXs
+- WebSocket estável para feed de preço em tempo real
+- API REST v5 com autenticação HMAC-SHA256 e suporte a `clOrdId` para idempotência
+
+---
+
+## Stack Tecnológico
+
+| Componente        | Tecnologia                        | Versão     | Papel                                              |
+|-------------------|-----------------------------------|------------|----------------------------------------------------|
+| Linguagem         | Kotlin                            | 2.1.20     | Linguagem principal de todo o projeto              |
+| Runtime           | JVM / Java                        | 21         | Target de compilação e execução                    |
+| Framework         | Spring Boot                       | 3.4.3      | IoC, lifecycle, configuração e agendamento         |
+| Build             | Gradle (Kotlin DSL)               | 9.3.1      | Build multi-módulo                                 |
+| Blockchain        | Web3j                             | 4.10.3     | Assinatura de tx, eth_subscribe, eth_call          |
+| DEX               | Uniswap V4 / Base mainnet         | —          | Pool de liquidez on-chain (chain ID 8453)          |
+| CEX               | OKX Spot API v5                   | —          | Execução da perna CEX e feed de preço WebSocket    |
+| Banco de dados    | PostgreSQL                        | 16         | Persistência de trades, hedges e boots             |
+| Migrações         | Flyway                            | (via Boot) | Versionamento automático de schema                 |
+| HTTP client       | OkHttp                            | 4.12.0     | Chamadas REST para OKX e RPC HTTP                  |
+| Serialização      | Jackson (módulo Kotlin)           | —          | JSON de requests/responses CEX e configs           |
+| Notificações      | Telegram Bot API                  | —          | Alertas de trade, erros críticos e heartbeat       |
+| Smart contract    | Solidity / Foundry                | —          | `ArbitrageRouterV2.sol` — roteamento on-chain      |
+| Infra local       | Docker / Docker Compose           | —          | PostgreSQL + Adminer para desenvolvimento          |
+
+---
+
 ## Features
 
 ### Execução de Arbitragem
@@ -49,17 +101,200 @@ com execução simultânea das duas pernas (hedge).
 - **Toggle por par**: cada par tem `enabled: true/false` independente com zero overhead quando desativado
 - **Trade size fixo ou proporcional**: cada par pode ter tamanho fixo em USD (`trade-size-usd`) ou proporcional ao saldo disponível
 
+---
+
+## Fluxo de Execução
+
+O diagrama abaixo mostra o caminho completo de uma oportunidade de arbitragem, desde a detecção até a persistência:
+
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                         ArbEngine.evaluate()                                │
+│                         (tick a cada N ms)                                  │
+└────────────────────────────────┬────────────────────────────────────────────┘
+                                 │
+              ┌──────────────────▼──────────────────┐
+              │         Coleta de Preços             │
+              │  dexPrice  ← UniswapDexPriceFeed     │
+              │  cexPrice  ← OkxPriceFeed            │
+              │  (ambos via WebSocket — zero RPC)    │
+              └──────────────────┬──────────────────┘
+                                 │
+              ┌──────────────────▼──────────────────┐
+              │       Cálculo de Spread              │
+              │  rawSpread = |cex - dex| / dex       │
+              │  direction = TradeDirection.from()   │
+              └──────────────────┬──────────────────┘
+                                 │
+              ┌──────────────────▼──────────────────┐
+              │        Guards de Viabilidade         │
+              │  • spread ≥ dynamicFloor?            │
+              │  • saldo ETH > gasReserve?           │
+              │  • saldo USDC > minQuoteToBuy?       │
+              │  • saldo CEX suficiente?             │
+              │  • kill-switch ativo?                │
+              └──────────────────┬──────────────────┘
+                    falha ↙               ↘ passa
+              [descarta tick]    ┌─────────▼──────────────┐
+                                 │  Guard de Spread Fresco │
+                                 │  Re-lê preços e valida  │
+                                 │  (protege stale price)  │
+                                 └─────────┬──────────────┘
+                                           │
+                                 ┌─────────▼──────────────┐
+                                 │   TRADE_DISPATCHING     │
+                                 │   (evento emitido,      │
+                                 │    métricas contadas)   │
+                                 └─────────┬──────────────┘
+                                           │
+                        ┌──────────────────▼──────────────────────┐
+                        │        HedgedExecutionService            │
+                        │                                          │
+                        │  ┌─────────────────┐  ┌──────────────┐  │
+                        │  │  Perna DEX      │  │  Perna CEX   │  │
+                        │  │  (background)   │  │  (síncrona)  │  │
+                        │  │  simulação →    │  │  OKX REST    │  │
+                        │  │  assina tx →    │  │  POST /order │  │
+                        │  │  eth_sendRaw    │  │  clOrdId     │  │
+                        │  └────────┬────────┘  └──────┬───────┘  │
+                        │           │    aguarda ambas  │          │
+                        │           └─────────┬─────────┘          │
+                        └─────────────────────┼────────────────────┘
+                                              │
+                               ┌──────────────▼──────────────┐
+                               │  Resultado do Hedge          │
+                               │  • sucesso → netProfitUsd   │
+                               │  • falha DEX → reverte CEX  │
+                               │  • split fill → alerta TG   │
+                               └──────────────┬──────────────┘
+                                              │
+                         ┌────────────────────▼────────────────────┐
+                         │              Pós-Trade                   │
+                         │                                          │
+                         │  ┌──────────────┐  ┌──────────────────┐ │
+                         │  │  PostgreSQL  │  │  Telegram        │ │
+                         │  │  TradeRecord │  │  notificação     │ │
+                         │  │  (async)     │  │  profit + txHash │ │
+                         │  └──────────────┘  └──────────────────┘ │
+                         │  ┌──────────────┐                        │
+                         │  │  Cooldown    │                        │
+                         │  │  (N ms)      │                        │
+                         │  └──────────────┘                        │
+                         └─────────────────────────────────────────┘
+```
+
+---
+
+## Cálculo do dynamicFloor
+
+O `dynamicFloor` é o spread mínimo (em %) que um trade precisa apresentar para que o bot tente executá-lo. Ele é recalculado a cada tick com base nos custos reais daquela execução.
+
+### Fórmula
+
+```
+dynamicFloor = (gasCostUsd + poolFeeUsd + cexFeeUsd + minNetProfitUsd) / tradeSizeUsd
+```
+
+| Componente         | Origem                                              | Exemplo (trade $200)  |
+|--------------------|-----------------------------------------------------|-----------------------|
+| `gasCostUsd`       | `gasPrice × gasLimit` estimado em USD               | $0,08                 |
+| `poolFeeUsd`       | `tradeSizeUsd × poolFeePct` (0,05% para pool 500)   | $0,10                 |
+| `cexFeeUsd`        | `tradeSizeUsd × okxTakerFeePct` (0,05%)             | $0,10                 |
+| `minNetProfitUsd`  | Configurado por par (`min-net-profit-usd`)          | $0,10                 |
+| **Total**          |                                                     | **$0,38**             |
+
+```
+dynamicFloor = $0,38 / $200 = 0,19%
+```
+
+Portanto, neste exemplo o spread observado precisa ser **≥ 0,19%** para que o trade seja despachado. Spreads menores são descartados silenciosamente no guard de viabilidade.
+
+> **Fallback**: se `tradeSizeUsd ≤ 0` (saldo insuficiente para calcular), o bot usa `MIN_SPREAD_PCT = 0,15%` como piso absoluto.
+
+---
+
 ## Arquitetura
 
-| Módulo | Responsabilidade |
-|---|---|
-| `arb-domain` | Modelos de domínio puros (DDD): `Trade`, `HedgeEntry`, `PairConfig`, `TradeDirection`, interfaces de repositório |
-| `arb-cex` | Cliente OKX: `OkxTradeClient`, `CexFeeProvider`, `CexInventoryService` |
-| `arb-core` | Serviços de infraestrutura: execução DEX/CEX, inventário, rebalanceamento, preflight checks |
-| `arb-engine` | Engine de arbitragem multi-par (`ArbEngine`) — instanciado por par via `PairEngineConfig` |
-| `arb-persistence` | PostgreSQL + Flyway: adaptadores JPA para `TradeRepository` e `HedgeRepository` |
-| `arb-monitor` | Feeds de preço: WebSocket OKX (`OkxPriceFeed`), eventos DEX (`UniswapDexPriceFeed`) |
-| `arb-app` | Bootstrap Spring Boot, `PairEngineConfig`, `TelegramService` |
+### Módulos
+
+| Módulo            | Responsabilidade                                                                                           |
+|-------------------|------------------------------------------------------------------------------------------------------------|
+| `arb-domain`      | Modelos de domínio puros (DDD): `Trade`, `HedgeEntry`, `PairConfig`, `TradeDirection`, interfaces de repositório |
+| `arb-cex`         | Cliente OKX: `OkxTradeClient`, `CexFeeProvider`, `CexInventoryService`                                    |
+| `arb-core`        | Serviços de infraestrutura: execução DEX/CEX, inventário, rebalanceamento, preflight checks               |
+| `arb-engine`      | Engine de arbitragem multi-par (`ArbEngine`) — instanciado por par via `PairEngineConfig`                 |
+| `arb-persistence` | PostgreSQL + Flyway: adaptadores JPA para `TradeRepository` e `HedgeRepository`                           |
+| `arb-monitor`     | Feeds de preço: WebSocket OKX (`OkxPriceFeed`), eventos DEX (`UniswapDexPriceFeed`)                       |
+| `arb-app`         | Bootstrap Spring Boot, `PairEngineConfig`, `TelegramService`                                              |
+
+### Grafo de Dependências
+
+```
+arb-app
+  ├── arb-engine
+  │     └── arb-monitor
+  │           └── arb-core
+  │                 ├── arb-cex
+  │                 │     └── arb-domain
+  │                 └── arb-domain
+  └── arb-persistence
+        └── arb-domain
+```
+
+Cada módulo depende apenas dos módulos abaixo dele no grafo. `arb-domain` não possui dependências externas — contém apenas modelos puros Kotlin. `arb-app` é o único ponto de composição final; ele conhece todos os módulos e conecta os beans via Spring.
+
+---
+
+## Pré-requisitos
+
+Antes de rodar o bot, verifique os itens abaixo:
+
+| Requisito                        | Detalhes                                                                                                |
+|----------------------------------|---------------------------------------------------------------------------------------------------------|
+| **JDK 21+**                      | O projeto compila e roda em Java 21. Recomendado: Eclipse Temurin ou GraalVM CE 21                     |
+| **Docker e Docker Compose**      | Para subir PostgreSQL localmente via `docker compose up -d`. Versão mínima: Compose v2                 |
+| **Conta OKX com API Key**        | API Key do tipo **Trade** com permissões de leitura e execução de ordens Spot. Anote key, secret e passphrase |
+| **Carteira Base com ETH e USDC** | Carteira EOA com chave privada exportável. Saldo recomendado: ≥ 0,05 ETH para gas + USDC para trading  |
+| **URL RPC Base**                 | Endpoint HTTP ou WSS da rede Base (chain ID 8453). Recomendado: Alchemy, Infura ou nó próprio          |
+| **Telegram Bot (opcional)**      | Crie um bot via @BotFather e obtenha token + chat ID para receber notificações                          |
+
+> **Atenção**: a chave privada da carteira (`WALLET_PK`) é usada para assinar transações on-chain. Nunca a compartilhe ou inclua em repositórios. Use variáveis de ambiente ou um secrets manager.
+
+---
+
+## Preflight Checks
+
+O `StartupHealthCheck` executa 6 verificações independentes antes de iniciar o loop de arbitragem. O resultado de cada check é exibido nos logs de startup e gravado no PostgreSQL.
+
+| Check                    | O que verifica                                                          | Crítico? |
+|--------------------------|-------------------------------------------------------------------------|----------|
+| **RPC Connectivity**     | Conecta ao endpoint Base e lê o número do bloco atual                  | Sim      |
+| **Wallet Balance**       | Confirma que a carteira tem ETH suficiente para ao menos uma execução   | Sim      |
+| **CEX API**              | Autentica na OKX e consulta saldos — valida key, secret e passphrase   | Sim      |
+| **Price Feed**           | Aguarda o primeiro tick de preço DEX e CEX — confirma feeds ativos      | Sim      |
+| **Taker Fee**            | Busca a taker fee real da OKX e compara com `okx.taker-fee-pct`        | Não      |
+| **Trade Size Viability** | Calcula se o trade size configurado gera lucro líquido positivo         | Não      |
+
+- Checks marcados como **Crítico = Sim** bloqueiam o boot — o app não inicia até que sejam resolvidos
+- Checks não-críticos geram um **warning** nos logs mas não impedem a operação
+- Se `okx.taker-fee-pct` estiver subestimado em relação à taxa real, o check de taker fee emite alerta para evitar subestimação do floor
+
+---
+
+## Infraestrutura Local (Docker)
+
+O projeto inclui `docker-compose.yml` com PostgreSQL 16 e Adminer para desenvolvimento local.
+
+```bash
+docker compose up -d
+```
+
+- PostgreSQL disponível em `localhost:5432` (banco: `arbbot`, usuário: `arbbot`)
+- Adminer (interface web) disponível em `http://localhost:8080`
+
+As variáveis de conexão ficam em `.env.example` — copie para `.env` e preencha.
+
+---
 
 ## Configuração Rápida
 
@@ -106,9 +341,65 @@ arbitrage:
         min-net-profit-usd:    0.10
 ```
 
+> **Antes de habilitar um novo par:** confirme que a pool V4 existe na Base com o `pool-fee` e `pool-tick-spacing` corretos, e que o produto CEX existe no OKX Spot.
+
 ### Build e Execução
 
 ```bash
 ./gradlew clean build -x test
 ./gradlew :arb-app:bootRun
 ```
+
+---
+
+## Monitoramento em Produção
+
+### Logs JSON estruturados
+
+O bot emite eventos de log com campos padronizados para facilitar ingestão em stacks de observabilidade (ELK, Loki, Datadog, etc.):
+
+| Evento                  | Quando é emitido                                              | Campos-chave                                   |
+|-------------------------|---------------------------------------------------------------|------------------------------------------------|
+| `TRADE_DISPATCHING`     | Todos os guards passaram — trade será executado               | `pair`, `direction`, `spread`, `tradeSizeUsd`  |
+| `HEDGE_SUCCESS`         | Ambas as pernas confirmadas com sucesso                       | `netProfitUsd`, `dexTxHash`, `cexOrderId`      |
+| `TRADE_REVERT`          | Transação DEX revertida on-chain                              | `revertReason`, `consecutiveReverts`           |
+| `HEDGE_PARTIAL_FILL`    | CEX preencheu parcialmente a ordem (split fill)               | `filledQty`, `requestedQty`, `alertSent`       |
+| `KILL_SWITCH_ACTIVATED` | Limite de reverts consecutivos atingido                       | `maxReverts`, `lastRevertReason`               |
+| `PREFLIGHT_RESULT`      | Resultado de cada check no startup                            | `checkName`, `passed`, `critical`, `message`   |
+| `HEARTBEAT`             | Emitido periodicamente pelo `DiagnosticHeartbeat`             | `equity`, `latencyMs`, `tradesTotal`, `uptime` |
+
+### Telegram
+
+Quando configurado, o bot envia mensagens para o chat em:
+- Cada trade executado com sucesso (lucro, spread capturado, hash da tx e saldo atualizado)
+- Ativação do kill-switch
+- Split fill detectado
+- Erro crítico não tratado
+
+### Heartbeat diagnóstico
+
+O `DiagnosticHeartbeat` emite um resumo periódico de métricas no log e, opcionalmente, via Telegram:
+
+```yaml
+diagnostic:
+  heartbeat:
+    enabled: true
+    interval-ms: 60000   # a cada 1 minuto
+```
+
+Campos emitidos: equity total (DEX + CEX), latência média do loop, número de trades na sessão, tempo de uptime.
+
+### Kill-switch
+
+O engine possui um mecanismo de parada automática por segurança:
+
+```yaml
+arbitrage:
+  max-consecutive-reverts: 3   # desativa após 3 reverts seguidos
+```
+
+Quando ativado, o engine para de despachar trades e emite `KILL_SWITCH_ACTIVATED` no log e Telegram. Para reativar, é necessário reiniciar o processo após investigar a causa dos reverts.
+
+### Reconciliação de hedges órfãos
+
+A cada reinicialização, o `StartupHealthCheck` consulta o PostgreSQL em busca de hedges marcados como pendentes (perna CEX aberta sem confirmação da perna DEX). Cada hedge órfão é resolvido — cancelamento ou compensação — antes que o loop de arbitragem seja iniciado, evitando posições abertas acidentais.
