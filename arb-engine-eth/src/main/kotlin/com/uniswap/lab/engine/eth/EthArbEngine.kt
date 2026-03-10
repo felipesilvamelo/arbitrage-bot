@@ -1,6 +1,7 @@
 package com.uniswap.lab.engine.eth
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.uniswap.lab.cex.CexFeeProvider
 import com.uniswap.lab.domain.models.TradeDirection
 import com.uniswap.lab.domain.models.TradeEvent
 import com.uniswap.lab.domain.models.TradeMetrics
@@ -64,8 +65,7 @@ class EthArbEngine(
     private val minCexUsdReserve: BigDecimal = BigDecimal("20.00"),
     @Value("\${hedge.min-cex-eth-reserve:0.005}")
     private val minCexEthReserve: BigDecimal = BigDecimal("0.005"),
-    @Value("\${okx.taker-fee-pct:0.0005}")
-    private val cexTakerFeePct: BigDecimal = BigDecimal("0.0075"),
+    private val cexFeeProvider: CexFeeProvider,
     @Value("\${arbitrage.eth-usdc.pool-fee:500}")
     private val ethUsdcPoolFee: Int = 500,
     @Value("\${arbitrage.eth-usdc.pool-tick-spacing:10}")
@@ -318,7 +318,7 @@ class EthArbEngine(
             .multiply(cexPrice).setScale(4, RoundingMode.HALF_UP)
         val poolFeePct   = BigDecimal(ethUsdcPoolFee).divide(BigDecimal("1000000"), 8, RoundingMode.HALF_UP)
         val poolFeeUsd   = poolFeePct.multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
-        val cexFeeUsd    = cexTakerFeePct.multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
+        val cexFeeUsd    = cexFeeProvider.getTakerFeeRate().multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
 
         // ── 5. Filtro de spread (dynamicFloor puro) ───────────────────────────
         val dynamicFloor = inventory.calculateDynamicMinSpread(tradeSizeUsd, gasCostUsd, poolFeeUsd, cexFeeUsd)

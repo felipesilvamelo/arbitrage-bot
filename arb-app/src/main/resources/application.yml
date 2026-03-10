@@ -29,7 +29,9 @@ okx:
   api-key:    ${OKX_API_KEY:}
   secret-key: ${OKX_SECRET_KEY:}
   passphrase: ${OKX_PASSPHRASE:}
-  taker-fee-pct: 0.004    # 0.40% — taker fee real confirmado via API (Lv1)
+  # taker-fee-pct: agora buscado dinamicamente via API (CexFeeProvider) com cache de 1h.
+  # Este valor é fallback usado apenas se a API estiver indisponível.
+  taker-fee-pct: 0.001    # fallback — valor real é buscado via API (CexFeeProvider)
 
 # ──────────────────────────────────────────────────────────────────────────────
 # HEDGE — Limites de reserva na OKX

@@ -122,6 +122,13 @@ data class PairConfig(
      * Padrão: 0.0005 (5 bps) — adequado para pools profundas (ETH, cbBTC).
      */
     val priceImpactEstPct: BigDecimal = BigDecimal("0.0005"),
+
+    /**
+     * Multiplicador mínimo de lucro sobre custo total (gas + fees).
+     * Lucro bruto deve ser >= minProfitCostRatio × custo total.
+     * null (padrão) = filtro desabilitado; usa apenas minNetProfitUsd absoluto.
+     */
+    val minProfitCostRatio: BigDecimal? = null,
 ) {
     // ── Propriedades derivadas ────────────────────────────────────────────────
 

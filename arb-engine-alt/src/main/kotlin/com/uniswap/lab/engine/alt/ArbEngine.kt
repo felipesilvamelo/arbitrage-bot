@@ -1,6 +1,7 @@
 package com.uniswap.lab.engine.alt
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.uniswap.lab.cex.CexFeeProvider
 import com.uniswap.lab.core.engine.ExecutionService
 import com.uniswap.lab.core.engine.HedgedExecutionService
 import com.uniswap.lab.core.engine.PairInventoryService
@@ -44,7 +45,7 @@ class ArbEngine(
     private val objectMapper:    ObjectMapper,
     private val maxReverts:              Int        = 5,
     private val cooldownMin:             Long       = 5L,
-    private val cexTakerFeePct:         BigDecimal = BigDecimal("0.006"),
+    private val cexFeeProvider:         CexFeeProvider,
     private val cooldownBetweenTradesMs: Long       = 3_000L,
     private val gasPriceGwei:           Double     = 0.1,
 ) {
@@ -147,7 +148,7 @@ class ArbEngine(
 
         val poolFeePct = BigDecimal(pair.poolFee).divide(BigDecimal("1000000"), 8, RoundingMode.HALF_UP)
         val poolFeeUsd = poolFeePct.multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
-        val cexFeeUsd  = cexTakerFeePct.multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
+        val cexFeeUsd  = cexFeeProvider.getTakerFeeRate().multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
 
         val minNetProfit = pair.minNetProfitUsd ?: settings.minNetProfitUsd
         val dynamicFloor = pairInventory.calculateDynamicMinSpread(

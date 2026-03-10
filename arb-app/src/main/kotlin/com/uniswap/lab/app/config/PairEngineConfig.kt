@@ -10,6 +10,7 @@ import com.uniswap.lab.core.engine.PairInventoryService
 import com.uniswap.lab.core.engine.SharedUsdcReserve
 import com.uniswap.lab.cex.CexInventoryService
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
+import com.uniswap.lab.cex.CexFeeProvider
 import com.uniswap.lab.core.monitor.PriceFeed
 import com.uniswap.lab.core.service.TelegramService
 import com.uniswap.lab.engine.alt.ArbEngine
@@ -57,12 +58,11 @@ class PairEngineConfig(
     private val objectMapper: ObjectMapper,
     private val wallet:       WalletManager,
     private val profileConfig: ArbitrageProfileConfig,
+    private val cexFeeProvider: CexFeeProvider,
     @Value("\${arbitrage.max-consecutive-reverts:5}")
     private val maxReverts: Int,
     @Value("\${arbitrage.cooldown-minutes:5}")
     private val cooldownMin: Long,
-    @Value("\${okx.taker-fee-pct:0.0005}")
-    private val cexTakerFeePct: java.math.BigDecimal,
     @Value("\${arbitrage.cooldown-between-trades-ms:3000}")
     private val cooldownBetweenTradesMs: Long,
     @Value("\${blockchain.gas-price-gwei:0.1}")
@@ -148,7 +148,7 @@ class PairEngineConfig(
                 objectMapper   = objectMapper,
                 maxReverts              = maxReverts,
                 cooldownMin             = cooldownMin,
-                cexTakerFeePct          = cexTakerFeePct,
+                cexFeeProvider          = cexFeeProvider,
                 cooldownBetweenTradesMs = cooldownBetweenTradesMs,
                 gasPriceGwei            = gasPriceGwei,
             )
