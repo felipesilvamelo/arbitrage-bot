@@ -13,7 +13,7 @@ import com.uniswap.lab.core.metrics.ArbitrageMetrics
 import com.uniswap.lab.cex.CexFeeProvider
 import com.uniswap.lab.core.monitor.PriceFeed
 import com.uniswap.lab.core.service.TelegramService
-import com.uniswap.lab.engine.alt.ArbEngine
+import com.uniswap.lab.engine.ArbEngine
 import com.uniswap.lab.monitor.OkxPriceFeed
 import com.uniswap.lab.monitor.UniswapDexPriceFeed
 import jakarta.annotation.PreDestroy

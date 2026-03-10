@@ -1,4 +1,4 @@
-package com.uniswap.lab.engine.alt
+package com.uniswap.lab.engine
 
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.uniswap.lab.cex.CexFeeProvider
@@ -103,7 +103,10 @@ class ArbEngine(
                 baseBalance = try { pairInventory.getBaseBalance() }
                     catch (e: Exception) { return }
                 usdcBalance = BigDecimal.ZERO
-                val usable = baseBalance.subtract(pair.gasReserveEth).max(BigDecimal.ZERO)
+                // Para baseIsNativeEth=true: getBaseBalance() já desconta gasReserveEth
+                // Para ERC-20: usable = baseBalance (sem gasReserve deduzida automaticamente)
+                val usable = if (pair.baseIsNativeEth) baseBalance
+                             else baseBalance.subtract(pair.gasReserveEth).max(BigDecimal.ZERO)
                 if (usable <= BigDecimal.ZERO) {
                     logStatusIfDue("${pair.baseToken.symbol}")
                     return
@@ -122,7 +125,8 @@ class ArbEngine(
         val fixedTradeUsd = pair.tradeSizeUsd
         val tradeSizeBase: BigDecimal = when (direction) {
             TradeDirection.DEX_SELL -> {
-                val usable = baseBalance.subtract(pair.gasReserveEth).max(BigDecimal.ZERO)
+                val usable = if (pair.baseIsNativeEth) baseBalance
+                             else baseBalance.subtract(pair.gasReserveEth).max(BigDecimal.ZERO)
                 if (fixedTradeUsd != null)
                     fixedTradeUsd.divide(cexPrice, pair.baseToken.decimals, RoundingMode.DOWN).min(usable)
                 else

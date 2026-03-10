@@ -63,11 +63,17 @@ class PairInventoryService(
      * Lança exceção em caso de falha (para que withRetry possa fazer retry).
      */
     fun getBaseBalance(): BigDecimal {
-        val raw = wallet.getErc20BalanceRaw(pair.baseToken.address, wallet.walletAddress)
-        return BigDecimal(raw).divide(
-            BigDecimal.TEN.pow(pair.baseToken.decimals),
-            pair.baseToken.decimals, RoundingMode.HALF_UP
-        )
+        return if (pair.baseIsNativeEth) {
+            val raw = wallet.getEthBalanceRaw(wallet.walletAddress)
+            val eth = BigDecimal(raw).divide(WEI_PER_ETH, 18, RoundingMode.HALF_UP)
+            (eth - (pair.gasReserveEth)).max(BigDecimal.ZERO)
+        } else {
+            val raw = wallet.getErc20BalanceRaw(pair.baseToken.address, wallet.walletAddress)
+            BigDecimal(raw).divide(
+                BigDecimal.TEN.pow(pair.baseToken.decimals),
+                pair.baseToken.decimals, RoundingMode.HALF_UP
+            )
+        }
     }
 
     /**
