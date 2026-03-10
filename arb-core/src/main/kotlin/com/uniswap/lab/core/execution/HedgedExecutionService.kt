@@ -195,6 +195,22 @@ class HedgedExecutionService(
             )
             metrics.recordHedgeTrade(BigDecimal.ZERO, false)
             cexInventory.refreshBalances()
+            tradeRecorder?.record(
+                success      = false,
+                dexTxHash    = null,
+                cexOrderId   = cexResult.orderId,
+                netProfitUsd = BigDecimal.ZERO,
+                pair         = pair.id,
+                direction    = direction,
+                sizeBase     = amount,
+                sizeUsd      = amount.multiply(cexPrice).setScale(4, RoundingMode.HALF_UP),
+                dexPrice     = dexPrice,
+                cexPrice     = cexPrice,
+                gasCostUsd   = BigDecimal.ZERO,
+                cexFeeUsd    = BigDecimal.ZERO,
+                poolFeeUsd   = BigDecimal.ZERO,
+                latencyMs    = System.currentTimeMillis() - tradeStart,
+            )
             return HedgeResult(success = false, cexOrderId = cexResult.orderId)
         }
 
@@ -210,6 +226,22 @@ class HedgedExecutionService(
             )
             metrics.recordHedgeTrade(BigDecimal.ZERO, false)
             cexInventory.refreshBalances()
+            tradeRecorder?.record(
+                success      = false,
+                dexTxHash    = null,
+                cexOrderId   = orderId.takeIf { it != "N/A" },
+                netProfitUsd = BigDecimal.ZERO,
+                pair         = pair.id,
+                direction    = direction,
+                sizeBase     = amount,
+                sizeUsd      = amount.multiply(cexPrice).setScale(4, RoundingMode.HALF_UP),
+                dexPrice     = dexPrice,
+                cexPrice     = cexPrice,
+                gasCostUsd   = BigDecimal.ZERO,
+                cexFeeUsd    = BigDecimal.ZERO,
+                poolFeeUsd   = BigDecimal.ZERO,
+                latencyMs    = System.currentTimeMillis() - tradeStart,
+            )
             return HedgeResult(success = true, cexOrderId = orderId, splitFill = true)
         }
 
@@ -217,6 +249,22 @@ class HedgedExecutionService(
             log.warn("[HEDGE][{}] Ambas as pernas falharam.", pair.id)
             hedgeRepo.deleteById(pendingEntry.id)
             metrics.recordHedgeTrade(BigDecimal.ZERO, false)
+            tradeRecorder?.record(
+                success      = false,
+                dexTxHash    = null,
+                cexOrderId   = null,
+                netProfitUsd = BigDecimal.ZERO,
+                pair         = pair.id,
+                direction    = direction,
+                sizeBase     = amount,
+                sizeUsd      = amount.multiply(cexPrice).setScale(4, RoundingMode.HALF_UP),
+                dexPrice     = dexPrice,
+                cexPrice     = cexPrice,
+                gasCostUsd   = BigDecimal.ZERO,
+                cexFeeUsd    = BigDecimal.ZERO,
+                poolFeeUsd   = BigDecimal.ZERO,
+                latencyMs    = System.currentTimeMillis() - tradeStart,
+            )
             return HedgeResult(success = false)
         }
 
