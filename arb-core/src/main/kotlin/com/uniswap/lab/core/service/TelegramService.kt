@@ -23,7 +23,7 @@ class TelegramService(
         deltaUsd: BigDecimal,           // P&L em USD (positivo = lucro, negativo = perda)
         totalUsd: BigDecimal,           // patrimônio total em USD
         txHash:   String,
-        gainPct:  BigDecimal? = null,   // P&L portfólio desde o início (%)
+        gainPct:  BigDecimal?,           // P&L portfólio desde o início (%)
     ) {
         if (botToken.isBlank() || chatId.isBlank()) {
             log.warn("[TELEGRAM] Credenciais não encontradas. Verifique se as chaves estão no application.yml (profile default)")
