@@ -4,15 +4,16 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.uniswap.lab.core.blockchain.WalletManager
 import com.uniswap.lab.core.config.ArbitrageProfileConfig
 import com.uniswap.lab.core.config.PairArbitrageProperties
-import com.uniswap.lab.core.engine.ExecutionService
-import com.uniswap.lab.core.engine.HedgedExecutionService
-import com.uniswap.lab.core.engine.PairInventoryService
-import com.uniswap.lab.core.engine.SharedUsdcReserve
+import com.uniswap.lab.core.execution.ExecutionService
+import com.uniswap.lab.core.execution.HedgedExecutionService
+import com.uniswap.lab.core.inventory.PairInventoryService
+import com.uniswap.lab.core.inventory.SharedUsdcReserve
 import com.uniswap.lab.cex.CexInventoryService
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
+import com.uniswap.lab.cex.CexFeeProvider
 import com.uniswap.lab.core.monitor.PriceFeed
-import com.uniswap.lab.core.service.TelegramService
-import com.uniswap.lab.engine.alt.ArbEngine
+import com.uniswap.lab.core.service.TelegramNotifier
+import com.uniswap.lab.engine.ArbEngine
 import com.uniswap.lab.monitor.OkxPriceFeed
 import com.uniswap.lab.monitor.UniswapDexPriceFeed
 import jakarta.annotation.PreDestroy
@@ -53,16 +54,15 @@ class PairEngineConfig(
     private val priceFeed:    OkxPriceFeed,
     private val dexFeed:      UniswapDexPriceFeed,
     private val metrics:      ArbitrageMetrics,
-    private val telegram:     TelegramService,
+    private val telegram:     TelegramNotifier,
     private val objectMapper: ObjectMapper,
     private val wallet:       WalletManager,
     private val profileConfig: ArbitrageProfileConfig,
+    private val cexFeeProvider: CexFeeProvider,
     @Value("\${arbitrage.max-consecutive-reverts:5}")
     private val maxReverts: Int,
     @Value("\${arbitrage.cooldown-minutes:5}")
     private val cooldownMin: Long,
-    @Value("\${okx.taker-fee-pct:0.0005}")
-    private val cexTakerFeePct: java.math.BigDecimal,
     @Value("\${arbitrage.cooldown-between-trades-ms:3000}")
     private val cooldownBetweenTradesMs: Long,
     @Value("\${blockchain.gas-price-gwei:0.1}")
@@ -148,7 +148,7 @@ class PairEngineConfig(
                 objectMapper   = objectMapper,
                 maxReverts              = maxReverts,
                 cooldownMin             = cooldownMin,
-                cexTakerFeePct          = cexTakerFeePct,
+                cexFeeProvider          = cexFeeProvider,
                 cooldownBetweenTradesMs = cooldownBetweenTradesMs,
                 gasPriceGwei            = gasPriceGwei,
             )
@@ -221,7 +221,7 @@ class PairEngineConfig(
                         "({}) retornou sqrtPriceX96 > 0. Verifique se a pool existe na " +
                         "Uniswap V4 Base e se hooks-address está correto.",
                         pair.id,
-                        com.uniswap.lab.core.engine.ExecutionService.KNOWN_FEE_TIERS
+                        com.uniswap.lab.core.execution.ExecutionService.KNOWN_FEE_TIERS
                             .map { (f, t) -> "fee=$f/tick=$t" },
                     )
                     failures.add("${pair.id}: pool ausente em todos os fee tiers")

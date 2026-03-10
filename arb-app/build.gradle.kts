@@ -9,9 +9,10 @@ dependencies {
     implementation(project(":arb-cex"))
     implementation(project(":arb-core"))
     implementation(project(":arb-monitor"))
-    implementation(project(":arb-engine-eth"))
-    implementation(project(":arb-engine-alt"))
+    implementation(project(":arb-engine"))
+    implementation(project(":arb-persistence"))
     implementation("org.springframework.boot:spring-boot-starter")
+    implementation("org.springframework.boot:spring-boot-starter-web")
     implementation("com.fasterxml.jackson.core:jackson-databind")
 }
 

@@ -3,6 +3,21 @@ spring:
     name: arb-engine
   main:
     banner-mode: off
+  datasource:
+    url:      ${DB_URL:jdbc:postgresql://localhost:5432/arbbot}
+    username: ${DB_USER:arbbot}
+    password: ${DB_PASSWORD:}
+    driver-class-name: org.postgresql.Driver
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    show-sql: false
+    properties:
+      hibernate.dialect: org.hibernate.dialect.PostgreSQLDialect
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    baseline-on-migrate: true
 
 blockchain:
   rpc-url:     ${BASE_RPC_URL:}   # https:// — também usado como wss:// para o feed DEX (scheme derivado)
@@ -29,7 +44,9 @@ okx:
   api-key:    ${OKX_API_KEY:}
   secret-key: ${OKX_SECRET_KEY:}
   passphrase: ${OKX_PASSPHRASE:}
-  taker-fee-pct: 0.004    # 0.40% — taker fee real confirmado via API (Lv1)
+  # taker-fee-pct: agora buscado dinamicamente via API (CexFeeProvider) com cache de 1h.
+  # Este valor é fallback usado apenas se a API estiver indisponível.
+  taker-fee-pct: 0.001    # fallback — valor real é buscado via API (CexFeeProvider)
 
 # ──────────────────────────────────────────────────────────────────────────────
 # HEDGE — Limites de reserva na OKX
@@ -40,8 +57,6 @@ okx:
 hedge:
   min-cex-usd-reserve: 20.00   # USDC mínimo a manter após cada trade OKX
   min-cex-eth-reserve: 0.005   # ETH mínimo a manter após cada trade OKX
-  journal:
-    path: ./hedge-journal.json  # arquivo de recuperação de hedge órfão (relativo ao diretório de execução)
 
 arbitrage:
   max-consecutive-reverts: 5
@@ -59,7 +74,7 @@ arbitrage:
   # Para reverter ao tier 0.3%: pool-fee: 3000, pool-tick-spacing: 60
   # ──────────────────────────────────────────────────────────────────────────
   eth-usdc:
-    enabled: true          # false → desativa o engine ETH/USDC (altcoins não são afetados)
+    enabled: false         # desativado — ETH/USDC agora opera como par normal via ArbEngine
     pool-fee: 500          # 0.05% — 6× mais barato que o tier 0.3% anterior
     pool-tick-spacing: 10  # tick spacing correspondente ao fee 500
 
@@ -164,6 +179,31 @@ arbitrage:
     extra-price-feed-products: ""
 
     pairs:
+      # ── ETH / USDC ────────────────────────────────────────────────────────
+      - id: "ETH/USDC"
+        enabled: true
+        base-is-native-eth: true
+        base-token:
+          symbol:   "ETH"
+          address:  "0x0000000000000000000000000000000000000000"
+          decimals: 18
+        quote-token:
+          symbol:   "USDC"
+          address:  "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+          decimals: 6
+        pool-fee:          500
+        pool-tick-spacing: 10
+        hooks-address:     "0x0000000000000000000000000000000000000000"
+        cex-trading-product-id:    "ETH-USDC"
+        cex-price-feed-product-id: "ETH-USDC"
+        gas-reserve-eth:       0.010
+        min-quote-to-buy:      20.00
+        min-cex-quote-reserve: 20.00
+        min-cex-eth-reserve:   0.005
+        cex-base-decimals:     4
+        tick-interval-ms:      500
+        min-net-profit-usd:    0.25
+
       # ── LINK / USDC ───────────────────────────────────────────────────────
       # Chainlink token bridgeado para Base via Chainlink CCIP.
       # OKX: produto LINK-USDC com boa liquidez spot.

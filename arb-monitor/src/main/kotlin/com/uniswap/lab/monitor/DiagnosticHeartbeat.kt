@@ -1,7 +1,7 @@
 package com.uniswap.lab.monitor
 
 import com.uniswap.lab.core.blockchain.WalletManager
-import com.uniswap.lab.core.engine.ExecutionService
+import com.uniswap.lab.core.execution.ExecutionService
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
