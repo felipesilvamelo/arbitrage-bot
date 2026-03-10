@@ -1,6 +1,6 @@
 package com.uniswap.lab.core.startup.checks
 
-import com.uniswap.lab.core.engine.ExecutionService
+import com.uniswap.lab.core.execution.ExecutionService
 import com.uniswap.lab.core.startup.CheckResult
 import com.uniswap.lab.core.startup.CheckSeverity
 import com.uniswap.lab.core.startup.PreflightCheck

@@ -12,6 +12,7 @@ dependencies {
     implementation(project(":arb-engine"))
     implementation(project(":arb-persistence"))
     implementation("org.springframework.boot:spring-boot-starter")
+    implementation("org.springframework.boot:spring-boot-starter-web")
     implementation("com.fasterxml.jackson.core:jackson-databind")
 }
 

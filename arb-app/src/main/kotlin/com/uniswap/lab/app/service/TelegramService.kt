@@ -1,5 +1,6 @@
-package com.uniswap.lab.core.service
+package com.uniswap.lab.app.service
 
+import com.uniswap.lab.core.service.TelegramNotifier
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.scheduling.annotation.Async

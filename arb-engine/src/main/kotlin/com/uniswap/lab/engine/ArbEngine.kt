@@ -2,12 +2,12 @@ package com.uniswap.lab.engine
 
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.uniswap.lab.cex.CexFeeProvider
-import com.uniswap.lab.core.engine.ExecutionService
-import com.uniswap.lab.core.engine.HedgedExecutionService
-import com.uniswap.lab.core.engine.PairInventoryService
+import com.uniswap.lab.core.execution.ExecutionService
+import com.uniswap.lab.core.execution.HedgedExecutionService
+import com.uniswap.lab.core.inventory.PairInventoryService
 import com.uniswap.lab.cex.CexInventoryService
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
-import com.uniswap.lab.core.service.TelegramService
+import com.uniswap.lab.core.service.TelegramNotifier
 import com.uniswap.lab.domain.models.PairConfig
 import com.uniswap.lab.domain.models.TradeContext
 import com.uniswap.lab.domain.models.TradeDirection
@@ -41,7 +41,7 @@ class ArbEngine(
     private val priceFeed:       OkxPriceFeed,
     private val dexFeed:         UniswapDexPriceFeed,
     private val metrics:         ArbitrageMetrics,
-    private val telegram:        TelegramService,
+    private val telegram:        TelegramNotifier,
     private val objectMapper:    ObjectMapper,
     private val maxReverts:              Int        = 5,
     private val cooldownMin:             Long       = 5L,

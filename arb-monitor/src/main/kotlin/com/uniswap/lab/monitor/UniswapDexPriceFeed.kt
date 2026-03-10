@@ -2,7 +2,7 @@ package com.uniswap.lab.monitor
 
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.module.kotlin.registerKotlinModule
-import com.uniswap.lab.core.engine.TransactionFactory
+import com.uniswap.lab.core.execution.TransactionFactory
 import com.uniswap.lab.domain.models.PairConfig
 import jakarta.annotation.PostConstruct
 import jakarta.annotation.PreDestroy

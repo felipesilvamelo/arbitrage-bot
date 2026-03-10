@@ -1,5 +1,6 @@
 package com.uniswap.lab.persistence
 
+import com.uniswap.lab.core.execution.TradeRecorder
 import com.uniswap.lab.domain.models.TradeDirection
 import com.uniswap.lab.domain.trade.Trade
 import com.uniswap.lab.domain.trade.TradeId
@@ -11,11 +12,11 @@ import java.math.BigDecimal
 import java.time.Instant
 
 @Service
-class TradeRecordingService(private val tradeRepository: TradeRepository) {
+class TradeRecordingService(private val tradeRepository: TradeRepository) : TradeRecorder {
     private val log = LoggerFactory.getLogger(TradeRecordingService::class.java)
 
     @Async
-    fun record(
+    override fun record(
         success: Boolean,
         dexTxHash: String?,
         cexOrderId: String?,

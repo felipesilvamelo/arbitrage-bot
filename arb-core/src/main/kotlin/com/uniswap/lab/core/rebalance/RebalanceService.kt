@@ -1,9 +1,9 @@
-package com.uniswap.lab.core.engine
+package com.uniswap.lab.core.rebalance
 
 import com.uniswap.lab.core.config.PairArbitrageProperties
 import com.uniswap.lab.cex.CexInventoryService
 import com.uniswap.lab.cex.CexTradeClient
-import com.uniswap.lab.core.service.TelegramService
+import com.uniswap.lab.core.service.TelegramNotifier
 import com.uniswap.lab.domain.models.PairConfig
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
@@ -19,7 +19,7 @@ class RebalanceService(
     private val pairProps: PairArbitrageProperties,
     private val cex: CexTradeClient,
     private val cexInventory: CexInventoryService,
-    private val telegram: TelegramService,
+    private val telegram: TelegramNotifier,
     @Value("\${arbitrage.rebalance.trade-cooldown-ms:600000}")
     private val tradeCooldownMs: Long = 600_000L,
 ) {
@@ -28,7 +28,7 @@ class RebalanceService(
     // Timestamp do último trade hedgeado por par — rebalance bloqueado durante o cooldown
     private val lastTradeMs = ConcurrentHashMap<String, Long>()
 
-    /** Chamado por [HedgedExecutionService] após cada trade confirmado com sucesso. */
+    /** Chamado por [com.uniswap.lab.core.execution.HedgedExecutionService] após cada trade confirmado com sucesso. */
     fun notifyTrade(pairId: String) {
         lastTradeMs[pairId] = System.currentTimeMillis()
     }
@@ -47,7 +47,6 @@ class RebalanceService(
     private fun rebalancePair(pair: PairConfig) {
         val cfg = pair.rebalance ?: return
 
-        // Cooldown pós-trade: não rebalancear enquanto o hedge recente ainda está "assentando"
         val lastTrade = lastTradeMs[pair.id]
         if (lastTrade != null) {
             val elapsed = System.currentTimeMillis() - lastTrade
@@ -58,13 +57,11 @@ class RebalanceService(
             }
         }
 
-        // 1. Obter saldos CEX frescos
         val baseBalance = cexInventory.refreshBaseBalance(pair.baseToken.symbol)
             ?: cexInventory.getBaseBalance(pair.baseToken.symbol)
             ?: BigDecimal.ZERO
         val usdcBalance = cexInventory.cachedUsd
 
-        // 2. Obter preço mid-market via REST
         val (bid, ask) = cex.getBestBidAsk(pair.cexTradingProductId)
         if (bid == BigDecimal.ZERO || ask == BigDecimal.ZERO) {
             log.warn("[REBALANCE] Preço indisponível para {} — skip.", pair.id)
@@ -72,7 +69,6 @@ class RebalanceService(
         }
         val midPrice = bid.add(ask).divide(BigDecimal.TWO, 8, RoundingMode.HALF_UP)
 
-        // 3. Calcular proporção atual
         val baseValue  = baseBalance.multiply(midPrice)
         val totalValue = baseValue.add(usdcBalance)
         if (totalValue <= BigDecimal.ZERO) {
@@ -93,11 +89,10 @@ class RebalanceService(
             String.format("%.0f", cfg.thresholdPct * 100),
         )
 
-        if (Math.abs(deviation) <= cfg.thresholdPct) return   // dentro do tolerado
+        if (Math.abs(deviation) <= cfg.thresholdPct) return
 
-        // 4. Calcular quanto rebalancear
         val targetBaseValue = totalValue.multiply(BigDecimal(cfg.targetBasePct))
-        val deltaValue      = baseValue.subtract(targetBaseValue)  // positivo = excesso de base
+        val deltaValue      = baseValue.subtract(targetBaseValue)
         val side            = if (deviation > 0) "SELL" else "BUY"
 
         if (side == "SELL") {
@@ -146,7 +141,6 @@ class RebalanceService(
             )
         }
 
-        // 5. Refresh pós-rebalance
         cexInventory.refreshBaseBalance(pair.baseToken.symbol)
         cexInventory.refreshBalances()
     }

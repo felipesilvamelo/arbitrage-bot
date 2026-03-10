@@ -4,15 +4,15 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.uniswap.lab.core.blockchain.WalletManager
 import com.uniswap.lab.core.config.ArbitrageProfileConfig
 import com.uniswap.lab.core.config.PairArbitrageProperties
-import com.uniswap.lab.core.engine.ExecutionService
-import com.uniswap.lab.core.engine.HedgedExecutionService
-import com.uniswap.lab.core.engine.PairInventoryService
-import com.uniswap.lab.core.engine.SharedUsdcReserve
+import com.uniswap.lab.core.execution.ExecutionService
+import com.uniswap.lab.core.execution.HedgedExecutionService
+import com.uniswap.lab.core.inventory.PairInventoryService
+import com.uniswap.lab.core.inventory.SharedUsdcReserve
 import com.uniswap.lab.cex.CexInventoryService
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
 import com.uniswap.lab.cex.CexFeeProvider
 import com.uniswap.lab.core.monitor.PriceFeed
-import com.uniswap.lab.core.service.TelegramService
+import com.uniswap.lab.core.service.TelegramNotifier
 import com.uniswap.lab.engine.ArbEngine
 import com.uniswap.lab.monitor.OkxPriceFeed
 import com.uniswap.lab.monitor.UniswapDexPriceFeed
@@ -54,7 +54,7 @@ class PairEngineConfig(
     private val priceFeed:    OkxPriceFeed,
     private val dexFeed:      UniswapDexPriceFeed,
     private val metrics:      ArbitrageMetrics,
-    private val telegram:     TelegramService,
+    private val telegram:     TelegramNotifier,
     private val objectMapper: ObjectMapper,
     private val wallet:       WalletManager,
     private val profileConfig: ArbitrageProfileConfig,
@@ -221,7 +221,7 @@ class PairEngineConfig(
                         "({}) retornou sqrtPriceX96 > 0. Verifique se a pool existe na " +
                         "Uniswap V4 Base e se hooks-address está correto.",
                         pair.id,
-                        com.uniswap.lab.core.engine.ExecutionService.KNOWN_FEE_TIERS
+                        com.uniswap.lab.core.execution.ExecutionService.KNOWN_FEE_TIERS
                             .map { (f, t) -> "fee=$f/tick=$t" },
                     )
                     failures.add("${pair.id}: pool ausente em todos os fee tiers")

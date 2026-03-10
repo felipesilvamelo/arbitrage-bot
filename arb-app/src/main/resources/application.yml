@@ -57,8 +57,6 @@ okx:
 hedge:
   min-cex-usd-reserve: 20.00   # USDC mínimo a manter após cada trade OKX
   min-cex-eth-reserve: 0.005   # ETH mínimo a manter após cada trade OKX
-  journal:
-    path: ./hedge-journal.json  # arquivo de recuperação de hedge órfão (relativo ao diretório de execução)
 
 arbitrage:
   max-consecutive-reverts: 5

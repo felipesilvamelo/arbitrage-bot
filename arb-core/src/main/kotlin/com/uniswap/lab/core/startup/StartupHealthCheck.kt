@@ -1,6 +1,6 @@
 package com.uniswap.lab.core.startup
 
-import com.uniswap.lab.core.engine.HedgedExecutionService
+import com.uniswap.lab.core.execution.HedgedExecutionService
 import org.slf4j.LoggerFactory
 import org.springframework.boot.ApplicationArguments
 import org.springframework.boot.ApplicationRunner

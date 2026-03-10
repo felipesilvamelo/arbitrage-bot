@@ -1,4 +1,4 @@
-package com.uniswap.lab.core.engine
+package com.uniswap.lab.core.execution
 
 import com.uniswap.lab.domain.models.PairConfig
 import com.uniswap.lab.domain.models.TradeDirection
@@ -12,7 +12,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.uniswap.lab.cex.CexInventoryService
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
 import com.uniswap.lab.core.monitor.PriceFeed
-import com.uniswap.lab.core.service.TelegramService
+import com.uniswap.lab.core.service.TelegramNotifier
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.stereotype.Service
@@ -44,16 +44,14 @@ import java.math.RoundingMode
  *
  * Travas de segurança preservadas e imutáveis:
  *  - [MIN_GAS_RESERVE] = 0.01 ETH — reserva absoluta de gás
- *  - Profit Buffer: delegado ao [InventoryService.MIN_NET_PROFIT_USD]
  */
 @Service
 class ExecutionService(
     private val web3j:         Web3j,
     private val credentials:   Credentials,
-    private val inventory:     InventoryService,
     private val priceFeed:     PriceFeed,
     private val metrics:       ArbitrageMetrics,
-    private val telegram:      TelegramService,
+    private val telegram:      TelegramNotifier,
     private val profileConfig: ArbitrageProfileConfig,
     private val objectMapper:  ObjectMapper,
     private val routerV2Address: String,
@@ -141,7 +139,8 @@ class ExecutionService(
      * Retorna null se a pool não estiver inicializada (sem retry).
      */
     fun fetchDexPrice(): BigDecimal? {
-        val (c0, c1) = sortedTokens()
+        val c0 = if (WETH_ADDRESS.lowercase() < USDC_ADDRESS.lowercase()) WETH_ADDRESS else USDC_ADDRESS
+        val c1 = if (WETH_ADDRESS.lowercase() < USDC_ADDRESS.lowercase()) USDC_ADDRESS else WETH_ADDRESS
         val poolId   = txFactory.computePoolId(c0, c1, ethUsdcPoolFee, ethUsdcTickSpacing, POOL_HOOKS)
         val selector = Hash.sha3("getSlot0(bytes32)".toByteArray()).copyOf(4)
         val calldata = "0x" + (selector + poolId).joinToString("") { "%02x".format(it) }
@@ -169,347 +168,6 @@ class ExecutionService(
         return priceRaw.multiply(DECIMAL_ADJUSTMENT).setScale(2, RoundingMode.HALF_UP)
     }
 
-    // ─── Trade execution ──────────────────────────────────────────────────────
-
-    /**
-     * Chama BaseArbitrageRouter.executeArbi(PoolKey, SwapParams) na Base mainnet.
-     *
-     * @param direction        Direção do trade no DEX ([TradeDirection.DEX_BUY] ou [TradeDirection.DEX_SELL])
-     * @param amount           Volume em ETH
-     * @param dexPrice         Preço DEX atual (USDC/ETH)
-     * @param preTradeSnapshot Snapshot do inventário capturado pelo [EthArbEngine]
-     *                         ANTES de chamar este método — elimina 2 chamadas RPC extras
-     *                         que existiam na versão anterior. Null = calcula on-the-fly (fallback).
-     */
-    fun executeTrade(
-        direction:           TradeDirection,
-        amount:              BigDecimal,
-        dexPrice:            BigDecimal,
-        preTradeSnapshot:    InventorySnapshot? = null,
-        slippageOverrideBps: Int? = null,
-        expectedMetrics:     TradeMetrics? = null,
-    ): Boolean {
-        val side             = direction.label
-        val strategySettings = profileConfig.current()
-
-        // ── Patrimônio PRÉ-TRADE (usa snapshot injetado — zero RPCs extras) ────
-        val priceSnap = priceFeed.getLatestPrice()
-        val totalEthBefore: BigDecimal? = preTradeSnapshot?.totalEth ?: run {
-            // Fallback: só executa se o caller não passou o snapshot
-            try {
-                val ethPre  = inventory.getEthBalance()
-                val usdcPre = inventory.getUsdcBalance()
-                if (priceSnap != null && priceSnap > BigDecimal.ZERO)
-                    ethPre.add(usdcPre.divide(priceSnap, 8, RoundingMode.HALF_UP))
-                        .setScale(8, RoundingMode.HALF_UP)
-                else null
-            } catch (e: Exception) { null }
-        }
-
-        val ethBefore  = preTradeSnapshot?.ethBalance  ?: inventory.cachedEthBalance
-        val usdcBefore = preTradeSnapshot?.usdcBalance ?: inventory.cachedUsdcBalance
-
-        val amountWei              = amount.multiply(WEI_PER_ETH).toBigInteger()
-        val (currency0, currency1) = sortedTokens()
-        val zeroForOne             = direction.zeroForOne
-
-        // IPoolManager.SwapParams.amountSpecified:
-        //   negativo → exactIn  (provê exatamente |amountSpec| do token de entrada)
-        //   positivo → exactOut (recebe exatamente amountSpec do token de saída)
-        val amountSpec = if (zeroForOne)
-            amountWei.negate()                                                     // SELL: exactIn ETH
-        else
-            amount.multiply(dexPrice).multiply(USDC_DECIMALS).toBigInteger().negate() // BUY: exactIn USDC
-
-        // ── Pino de bloco: garante consistência entre sqrtPrice e simulação ──────
-        // Ambas as chamadas RPC (getSlot0 + eth_call) usam o mesmo bloco.
-        // Sem o pin, um bloco minerado entre as duas chamadas pode mover o preço da pool,
-        // tornando o sqrtPriceLimit stale e causando PriceLimitAlreadyExceeded (0x5212CBA1).
-        val simBlock = DefaultBlockParameter.valueOf(
-            web3j.ethBlockNumber().send().blockNumber
-        )
-
-        // ── Valida pool de execução ────────────────────────────────────────────
-        val execSqrtPrice = fetchExecPoolSqrtPrice(simBlock)
-        if (execSqrtPrice == null) {
-            log.warn(
-                "TRADE ABORTADO — pool de execução vazia ou não inicializada.\n" +
-                "  fee={} tickSpacing={} hooks={}",
-                ethUsdcPoolFee, ethUsdcTickSpacing, POOL_HOOKS
-            )
-            return false
-        }
-
-        // ── Calldata: delegado à TransactionFactory ────────────────────────────
-        val slippageBps = slippageOverrideBps ?: strategySettings.slippageBps
-        val encoded     = txFactory.encodeSwapArgs(
-            currency0, currency1, ethUsdcPoolFee, ethUsdcTickSpacing, POOL_HOOKS,
-            zeroForOne, amountSpec, execSqrtPrice, slippageBps
-        )
-        val calldata  = encoded.calldata
-        val sqrtLimit = encoded.sqrtLimit
-
-        // SELL: ETH enviado como `value` para que o Router liquide a dívida com o PoolManager
-        // BUY: nenhum ETH nativo — dívida USDC liquidada via ERC-20
-        val txValue = if (zeroForOne) amountWei else BigInteger.ZERO
-        check(if (zeroForOne) txValue == amountWei else txValue == BigInteger.ZERO) {
-            "txValue inconsistente: side=${if (zeroForOne) "SELL" else "BUY"} txValue=$txValue amountWei=$amountWei"
-        }
-
-        val txManager   = RawTransactionManager(web3j, credentials, BASE_CHAIN_ID)
-        val gasProvider = StaticGasProvider(GAS_PRICE, GAS_LIMIT)
-
-        // ── Simulação local (eth_call) ─────────────────────────────────────────
-        log.info("[SIMULATION] amountSpec absoluto: {} wei (side={})", amountSpec.abs(), side)
-
-        // Inclui o value correto: sem o ETH, o PoolManager rejeitaria o settle e a sim reverteria.
-        // Simulação no mesmo bloco que o getSlot0 — sqrtPriceLimit sempre consistente.
-        val simTx     = Transaction.createFunctionCallTransaction(
-            credentials.address, null,
-            gasProvider.gasPrice, gasProvider.gasLimit,
-            routerV2Address, txValue, calldata
-        )
-        val simResult = web3j.ethCall(simTx, simBlock).send()
-        if (simResult.hasError() || txFactory.isRevertData(simResult.value)) {
-            // rawValue: hex bruto devolvido pelo nó (pode conter selector de custom error).
-            // Preservado mesmo quando o nó retorna um objeto de erro (hasError=true),
-            // pois alguns nós incluem o revert data no campo "value" nesses casos.
-            val rawValue = simResult.value?.takeIf { it.isNotEmpty() && it != "0x" }
-
-            // Motivo: prefere decodificar o rawValue (trata custom errors corretamente);
-            // cai no error.message do nó apenas se não houver dado decodificável.
-            val reason = when {
-                rawValue != null              -> txFactory.decodeRevertReason(rawValue)
-                simResult.hasError()          -> simResult.error?.message ?: "(sem mensagem)"
-                else                          -> txFactory.decodeRevertReason(simResult.value)
-            }
-
-            val revertEvent = TradeEvent(
-                event = "TRADE_REVERT",
-                stage = "SIMULATION",
-                pair = "ETH/USDC",
-                side = side,
-                sizeBase = amount.toPlainString(),
-                context = TradeContext(
-                    wallet = credentials.address,
-                    ethBalanceBefore = inventory.cachedEthBalance.toPlainString(),
-                    usdcBalanceBefore = inventory.cachedUsdcBalance.toPlainString(),
-                    usdcAllowance = wallet.getTokenAllowance(USDC_ADDRESS, routerV2Address).toString(),
-                    dexPrice = dexPrice.toPlainString(),
-                    sqrtPriceX96 = execSqrtPrice.toString(),
-                    sqrtLimit = sqrtLimit.toString(),
-                    poolFee = ethUsdcPoolFee,
-                    poolTickSpacing = ethUsdcTickSpacing
-                ),
-                error = TradeError(
-                    reason = reason,
-                    rawData = rawValue
-                )
-            )
-
-            log.warn(objectMapper.writeValueAsString(revertEvent))
-            return false
-        }
-
-        val response = txManager.sendTransaction(
-            gasProvider.gasPrice, gasProvider.gasLimit,
-            routerV2Address, calldata, txValue
-        )
-        val txHash = response.transactionHash
-        if (txHash == null) {
-            val failEvent = TradeEvent(
-                event = "TRADE_REVERT",
-                stage = "DISPATCH",
-                pair = "ETH/USDC",
-                side = side,
-                sizeBase = amount.toPlainString(),
-                error = TradeError(reason = response.error?.message ?: "No txHash")
-            )
-            log.error(objectMapper.writeValueAsString(failEvent))
-            return false
-        }
-
-        val dispatchEvent = TradeEvent(
-            event = "TRADE_DISPATCHED",
-            stage = "EXECUTION",
-            pair = "ETH/USDC",
-            side = side,
-            sizeBase = amount.toPlainString(),
-            metrics = expectedMetrics?.copy(txHash = txHash)
-        )
-        log.info(objectMapper.writeValueAsString(dispatchEvent))
-
-        // ── Polling de recibo: aguarda até 30 s (15 tentativas × 2 s) ──────────
-        val receipt: TransactionReceipt? = pollReceipt(txHash)
-
-        if (receipt != null) {
-            if (receipt.status == "0x0") {
-                val revertReason = fetchRevertReason(txHash)
-                val revertEvent = TradeEvent(
-                    event = "TRADE_REVERT",
-                    stage = "EXECUTION",
-                    pair = "ETH/USDC",
-                    side = side,
-                    sizeBase = amount.toPlainString(),
-                    metrics = expectedMetrics?.copy(txHash = txHash) ?: TradeMetrics(
-                        grossProfitUsd = "0", gasCostUsd = "0", netProfitUsd = "0", latencyMs = 0,
-                        txHash = txHash
-                    ),
-                    context = TradeContext(
-                        wallet = credentials.address,
-                        ethBalanceBefore = inventory.cachedEthBalance.toPlainString(),
-                        usdcBalanceBefore = inventory.cachedUsdcBalance.toPlainString(),
-                        usdcAllowance = wallet.getTokenAllowance(USDC_ADDRESS, routerV2Address).toString(),
-                        dexPrice = dexPrice.toPlainString(),
-                        sqrtPriceX96 = execSqrtPrice.toString(),
-                        sqrtLimit = sqrtLimit.toString(),
-                        poolFee = ethUsdcPoolFee,
-                        poolTickSpacing = ethUsdcTickSpacing
-                    ),
-                    error = TradeError(
-                        reason = revertReason,
-                        gasUsed = receipt.gasUsed.toLong()
-                    )
-                )
-                log.error(objectMapper.writeValueAsString(revertEvent))
-                return false
-            } else {
-                // ── Force Refresh: lê ETH + USDC do mesmo ciclo RPC e popula o cache ──
-                // O Dashboard.render() que vem a seguir lê desse cache, garantindo que
-                // Patrimônio Atual = ETH_novo + (USDC_novo / CEX_price) sejam consistentes.
-                //
-                // Nota de arquitectura: poolManager.take(currency, payer, amount) envia os
-                // fundos DIRECTAMENTE para a EOA (payer = msg.sender do executeArbi).
-                // O Router é stateless em condições normais — qualquer saldo residual
-                // indica um settle/take mismatch e deve ser resgatado via requestEmergencyWithdraw().
-                // ── Stale-balance guard: Base L2 pode confirmar em < 1 bloco (~620 ms) ─
-                // Quando isso ocorre, o nó RPC ainda retorna o estado pré-tx. Detectamos
-                // comparando o saldo com o snapshot pré-trade: se não mudou na direção
-                // esperada, reintentamos com backoff exponencial (800 ms → 1600 ms).
-                // Nodes lentos podem precisar de até 2-3 s após confirmação do recibo.
-                fun isStale(): Boolean = when (direction) {
-                    TradeDirection.DEX_BUY  -> inventory.cachedUsdcBalance.compareTo(usdcBefore) >= 0  // USDC deveria diminuir
-                    TradeDirection.DEX_SELL -> inventory.cachedEthBalance.compareTo(ethBefore)   >= 0  // ETH deveria diminuir
-                }
-                var refreshed = inventory.refreshBalances()
-                if (isStale()) {
-                    log.debug("[REFRESH] Saldo stale detectado pós-confirmação ({}) — retry 1/2 em 800 ms.", side)
-                    Thread.sleep(800)
-                    refreshed = inventory.refreshBalances()
-                }
-                if (isStale()) {
-                    log.warn("[REFRESH] Saldo ainda stale após 800 ms ({}) — retry 2/2 em 1600 ms.", side)
-                    Thread.sleep(1600)
-                    refreshed = inventory.refreshBalances()
-                }
-                if (isStale()) {
-                    log.warn("[REFRESH] Saldo persiste stale após 2.4 s total ({}) — prosseguindo com dados desatualizados.", side)
-                }
-                val ethBal    = inventory.cachedEthBalance.setScale(6, RoundingMode.HALF_UP)
-                val usdcBal   = inventory.cachedUsdcBalance.setScale(2, RoundingMode.HALF_UP)
-                val priceNow  = refreshed?.cexPrice ?: priceFeed.getLatestPrice()
-
-                // ── Guarda de capital retido: snapshots consideram apenas a EOA ──────
-                // Se houver USDC preso no Router, o patrimônio calculado abaixo estará
-                // subestimado. O aviso indica ao operador que deve chamar requestEmergencyWithdraw().
-                val routerUsdcWei = wallet.getErc20BalanceRaw(USDC_ADDRESS, routerV2Address)
-                if (routerUsdcWei > BigInteger.ZERO) {
-                    val stuck = BigDecimal(routerUsdcWei).divide(USDC_DECIMALS, 2, RoundingMode.HALF_UP)
-                    log.warn(
-                        "[ROUTER TRAP] {} USDC retidos no Router V2 ({}) após o trade {}. " +
-                        "Patrimônio pós-trade pode estar subestimado. " +
-                        "Chame emergencyWithdraw() para recuperar.",
-                        stuck.toPlainString(), routerV2Address, txHash,
-                    )
-                }
-
-                val (deltaEth, totalEthNow) =
-                    if (totalEthBefore != null && priceNow != null && priceNow > BigDecimal.ZERO) {
-                        // totalEthAfter = ETH_cached + (USDC_cached / preço)
-                        // Ambos os saldos vêm do mesmo refreshBalances() — sem inconsistência
-                        val totalEthAfter = ethBal
-                            .add(usdcBal.divide(priceNow, 8, RoundingMode.HALF_UP))
-                            .setScale(8, RoundingMode.HALF_UP)
-                        val delta = totalEthAfter.subtract(totalEthBefore).setScale(8, RoundingMode.HALF_UP)
-                        delta to totalEthAfter
-                    } else {
-                        BigDecimal.ZERO to ethBal
-                    }
-
-                val successEvent = TradeEvent(
-                    event = "TRADE_SUCCESS",
-                    stage = "EXECUTION",
-                    pair = "ETH/USDC",
-                    side = side,
-                    sizeBase = amount.toPlainString(),
-                    metrics = expectedMetrics?.copy(txHash = txHash) ?: TradeMetrics(
-                        grossProfitUsd = "0",
-                        gasCostUsd = "0",
-                        netProfitUsd = "0",
-                        latencyMs = 0,
-                        txHash = txHash
-                    ),
-                    context = TradeContext(
-                        wallet            = credentials.address,
-                        ethBalanceBefore  = ethBefore.setScale(6, RoundingMode.HALF_UP).toPlainString(),
-                        usdcBalanceBefore = usdcBefore.setScale(2, RoundingMode.HALF_UP).toPlainString(),
-                        ethBalanceAfter   = ethBal.toPlainString(),
-                        usdcBalanceAfter  = usdcBal.toPlainString(),
-                        usdcAllowance     = "N/A",
-                        dexPrice          = dexPrice.toPlainString(),
-                        poolFee           = ethUsdcPoolFee,
-                        poolTickSpacing   = ethUsdcTickSpacing
-                    )
-                )
-                log.info(objectMapper.writeValueAsString(successEvent))
-
-                // Usa dexPrice como fallback para garantir que o patrimônio nunca apareça zerado
-                val p = priceNow ?: dexPrice
-
-                // Patrimônio consolidado DEX + CEX (mesma lógica do DashboardTUI)
-                val cexSnap    = cexInventory.snapshot()
-                val dexUsd     = ethBal.multiply(p).add(usdcBal).setScale(2, RoundingMode.HALF_UP)
-                val cexUsd     = if (cexSnap != null)
-                    cexSnap.ethBalance.multiply(p).add(cexSnap.usdBalance).setScale(2, RoundingMode.HALF_UP)
-                else BigDecimal.ZERO
-                val totalUsd   = dexUsd.add(cexUsd)
-
-                // P&L portfólio desde o início (%)
-                val initEthDex  = metrics.initialEthBalance.get()
-                val initUsdcDex = metrics.initialUsdcBalance.get()
-                val initEthCex  = metrics.initialCexEthBalance.get()
-                val initUsdcCex = metrics.initialCexUsdcBalance.get()
-                val gainPct: BigDecimal? =
-                    if (initEthDex != null && initUsdcDex != null && initEthCex != null && initUsdcCex != null) {
-                        val totalInitialUsd = initEthDex.multiply(p).add(initUsdcDex)
-                            .add(initEthCex.multiply(p)).add(initUsdcCex)
-                            .setScale(2, RoundingMode.HALF_UP)
-                        if (totalInitialUsd > BigDecimal.ZERO)
-                            totalUsd.subtract(totalInitialUsd)
-                                .divide(totalInitialUsd, 6, RoundingMode.HALF_UP)
-                                .multiply(BigDecimal("100")).setScale(4, RoundingMode.HALF_UP)
-                        else null
-                    } else null
-
-                telegram.sendTradeNotification(
-                    side     = side,
-                    amount   = amount.multiply(p).setScale(2, RoundingMode.HALF_UP),
-                    deltaUsd = deltaEth.multiply(p).setScale(4, RoundingMode.HALF_UP),
-                    totalUsd = totalUsd,
-                    gainPct  = gainPct,
-                    txHash   = txHash,
-                )
-                return true
-            }
-        } else {
-            log.warn(
-                "TRADE SEM RECIBO APÓS 30s  txHash={} — transação pode estar pendente ou descartada pela rede",
-                txHash
-            )
-            return false
-        }
-    }
-
     private fun pollReceipt(txHash: String): TransactionReceipt? {
         for (attempt in 1..RECEIPT_MAX_ATTEMPTS) {
             val opt = web3j.ethGetTransactionReceipt(txHash).send().transactionReceipt
@@ -523,108 +181,6 @@ class ExecutionService(
         return null
     }
 
-    // ─── Trade balance pre-check ──────────────────────────────────────────────
-
-    /**
-     * Verifica saldo e aprovação pré-trade.
-     *
-     * Recebe [ethBalance] e [preloadedUsdc] (já lidos por [EthArbEngine]) para
-     * evitar chamadas RPC redundantes no hot-path.
-     *
-     * Travas preservadas:
-     *  - DEX_SELL: [MIN_GAS_RESERVE] = 0.01 ETH — saldo pós-trade nunca cai abaixo disso.
-     *  - DEX_BUY : verifica allowance USDC e reserva ETH para gás.
-     */
-    fun checkTradeBalance(
-        direction:     TradeDirection,
-        amount:        BigDecimal,
-        dexPrice:      BigDecimal,
-        ethBalance:    BigDecimal,
-        preloadedUsdc: BigDecimal? = null,  // DEX_BUY: evita RPC extra; DEX_SELL: ignorado
-    ): Boolean {
-        return try {
-            val gasCostEth = BigDecimal(GAS_LIMIT.multiply(GAS_PRICE))
-                .divide(WEI_PER_ETH, 18, RoundingMode.HALF_UP)
-            val ethReserve = gasCostEth.add(MIN_ETH_BUFFER)
-
-            if (direction == TradeDirection.DEX_SELL) {
-                // ── Input: ETH nativo — verifica trade + gás + reserva ──────────
-                val totalRequired = amount.add(ethReserve)
-                if (ethBalance < totalRequired) {
-                    log.warn(
-                        "SKIP  ETH insuficiente para SELL: {} ETH < {} ETH " +
-                        "(trade={} + gás={} + reserva={})",
-                        ethBalance.setScale(6, RoundingMode.HALF_UP),
-                        totalRequired.setScale(6, RoundingMode.HALF_UP),
-                        amount.toPlainString(),
-                        gasCostEth.setScale(6, RoundingMode.HALF_UP),
-                        MIN_ETH_BUFFER
-                    )
-                    return false
-                }
-                // ── Trava absoluta de reserva mínima de gás (imutável) ──────────
-                val postTradeEth = ethBalance.subtract(amount).subtract(gasCostEth)
-                if (postTradeEth < MIN_GAS_RESERVE) {
-                    log.warn(
-                        "[GAS RESERVE] SELL bloqueado — saldo pós-trade estimado ({} ETH) " +
-                        "ficaria abaixo da reserva mínima absoluta ({} ETH). " +
-                        "Trade={} ETH  Gás≈{} ETH  Saldo atual={} ETH",
-                        postTradeEth.setScale(6, RoundingMode.HALF_UP),
-                        MIN_GAS_RESERVE,
-                        amount.setScale(6, RoundingMode.HALF_UP),
-                        gasCostEth.setScale(6, RoundingMode.HALF_UP),
-                        ethBalance.setScale(6, RoundingMode.HALF_UP)
-                    )
-                    return false
-                }
-            } else {
-                // ── Input: USDC (ERC-20, 6 decimais) — DEX_BUY ──────────────────
-                val requiredUsdc    = amount.multiply(dexPrice).multiply(USDC_COST_BUFFER)
-                    .setScale(2, RoundingMode.UP)
-                val requiredUsdcRaw = requiredUsdc.multiply(USDC_DECIMALS).toBigInteger()
-
-                val usdcBalance = preloadedUsdc ?: inventory.getUsdcBalance()
-                if (usdcBalance < requiredUsdc) {
-                    metrics.recordUsdcSkip(requiredUsdc)
-                    log.warn(
-                        "SKIP  saldo USDC insuficiente para DEX_BUY: precisa de {} USDC, saldo atual: {} USDC",
-                        requiredUsdc.toPlainString(),
-                        usdcBalance.setScale(2, RoundingMode.HALF_UP)
-                    )
-                    return false
-                }
-                val allowance = wallet.getTokenAllowance(USDC_ADDRESS, routerV2Address)
-                if (allowance < requiredUsdcRaw) {
-                    log.warn(
-                        "SKIP  USDC sem aprovação para o Router V2.\n" +
-                        "  Allowance: {} USDC | Necessário: {} USDC\n" +
-                        "  Execute: cast send {} 'approve(address,uint256)' {} {} --rpc-url \$RPC",
-                        BigDecimal(allowance).divide(USDC_DECIMALS, 2, RoundingMode.HALF_UP),
-                        requiredUsdc.toPlainString(),
-                        USDC_ADDRESS, routerV2Address, MAX_UINT256
-                    )
-                    return false
-                }
-                if (ethBalance < ethReserve) {
-                    log.warn(
-                        "SKIP  ETH nativo insuficiente para gás: {} ETH < {} ETH (gás={} + reserva={})",
-                        ethBalance.setScale(6, RoundingMode.HALF_UP),
-                        ethReserve.setScale(6, RoundingMode.HALF_UP),
-                        gasCostEth.setScale(6, RoundingMode.HALF_UP),
-                        MIN_ETH_BUFFER
-                    )
-                    return false
-                }
-            }
-            true
-        } catch (ex: Exception) {
-            log.error("Erro ao verificar saldo pré-trade: {}", ex.message)
-            false
-        }
-    }
-
-    // ─── Approval management (delegado ao WalletManager) ─────────────────────
-
     /** @see com.uniswap.lab.core.blockchain.WalletManager.ensureApprovals */
     fun ensureApprovals() = wallet.ensureApprovals()
 
@@ -636,40 +192,6 @@ class ExecutionService(
     /** @see com.uniswap.lab.core.blockchain.WalletManager.emergencyWithdraw */
     fun emergencyWithdraw() = wallet.emergencyWithdraw()
 
-    // ─── Startup routine ──────────────────────────────────────────────────────
-
-    /**
-     * Rotina de inicialização executada no startup, antes do loop de arbitragem.
-     *
-     * Fase 1 (delegada a [WalletManager.ensureStartupApprovals]):
-     *   Verifica e garante allowance MAX_UINT256 para USDC.
-     *
-     * Fase 2 (delegada a [WalletManager.rescueRouterFunds]):
-     *   Verifica e resgata fundos (USDC + ETH) retidos no Router V2.
-     *
-     * @return true se todas as aprovações foram confirmadas; false bloqueia o loop de arbitragem.
-     */
-    fun initializeStartupRoutine(): Boolean {
-        log.info("[STARTUP] ════════════════════════════════════════════════════")
-        log.info("[STARTUP] Iniciando rotina de segurança pré-operação...")
-        log.info("[STARTUP] ════════════════════════════════════════════════════")
-
-        val allApproved = wallet.ensureStartupApprovals()
-        wallet.rescueRouterFunds()
-
-        if (allApproved)
-            log.info("[STARTUP] ✓ Rotina concluída com sucesso — loop de arbitragem liberado.")
-        else
-            log.error("[STARTUP] ✗ Falha na rotina de inicialização — loop de arbitragem BLOQUEADO.")
-
-        return allApproved
-    }
-
-    // ═══════════════════════════════════════════════════════════════════════════
-    // MULTI-PAIR SUPPORT — métodos pair-aware para altcoins (LINK/USDC, cbETH/USDC)
-    // Os métodos originais (fetchDexPrice, executeTrade, checkTradeBalance)
-    // permanecem intactos para o par ETH/USDC operado pelo EthArbEngine.
-    // ═══════════════════════════════════════════════════════════════════════════
 
     /**
      * Resultado da descoberta automática de pool via [discoverActivePool].
@@ -898,8 +420,8 @@ class ExecutionService(
                 sizeBase = amount.toPlainString(),
                 context = TradeContext(
                     wallet            = credentials.address,
-                    ethBalanceBefore  = inventory.cachedEthBalance.toPlainString(),
-                    usdcBalanceBefore = inventory.cachedUsdcBalance.toPlainString(),
+                    ethBalanceBefore  = "N/A",
+                    usdcBalanceBefore = "N/A",
                     usdcAllowance     = wallet.getTokenAllowance(
                         pair.quoteToken.address, routerV2Address).toString(),
                     dexPrice          = dexPrice.toPlainString(),
@@ -1078,10 +600,6 @@ class ExecutionService(
         else
             pair.quoteToken.address to pair.baseToken.address
 
-    private fun sortedTokens(): Pair<String, String> =
-        if (WETH_ADDRESS.lowercase() < USDC_ADDRESS.lowercase()) WETH_ADDRESS to USDC_ADDRESS
-        else USDC_ADDRESS to WETH_ADDRESS
-
     /** Versão pair-aware de [fetchExecPoolSqrtPrice] — usado por [executePairTrade]. */
     private fun fetchExecPoolSqrtPrice(
         pair:  PairConfig,
@@ -1118,40 +636,6 @@ class ExecutionService(
         }
     }
 
-    private fun fetchExecPoolSqrtPrice(
-        block: DefaultBlockParameter = DefaultBlockParameterName.LATEST,
-    ): BigInteger? {
-        return try {
-            val (c0, c1) = sortedTokens()
-            val poolId   = txFactory.computePoolId(c0, c1, ethUsdcPoolFee, ethUsdcTickSpacing, POOL_HOOKS)
-            val selector = Hash.sha3("getSlot0(bytes32)".toByteArray()).copyOf(4)
-            val calldata = "0x" + (selector + poolId).joinToString("") { "%02x".format(it) }
-            val tx       = Transaction.createEthCallTransaction(null, STATE_VIEW_ADDRESS, calldata)
-            val response = web3j.ethCall(tx, block).send()
-
-            if (response.hasError()) {
-                log.warn("[EXEC POOL] getSlot0 falhou: {}", response.error.message)
-                return null
-            }
-            val hex = response.value.removePrefix("0x")
-            if (hex.length < 64) {
-                log.warn("[EXEC POOL] Pool não encontrada — fee={} tickSpacing={} hooks={}",
-                    ethUsdcPoolFee, ethUsdcTickSpacing, POOL_HOOKS)
-                return null
-            }
-            val bytes = hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
-            val sqrt  = BigInteger(1, bytes.copyOfRange(0, 32))
-            if (sqrt == BigInteger.ZERO) {
-                log.warn("[EXEC POOL] Pool não inicializada — sqrtPriceX96=0 " +
-                         "(fee={} tickSpacing={} hooks={})", ethUsdcPoolFee, ethUsdcTickSpacing, POOL_HOOKS)
-                return null
-            }
-            sqrt
-        } catch (ex: Exception) {
-            log.error("[EXEC POOL] Erro ao consultar pool de execução: {}", ex.message)
-            null
-        }
-    }
 
     // ─── Revert helpers ───────────────────────────────────────────────────────
 
