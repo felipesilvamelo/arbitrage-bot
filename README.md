@@ -2,7 +2,7 @@
 
 Bot de arbitragem delta-neutro entre Uniswap V4 (Base L2) e OKX.
 Opera 24/7 identificando e capturando discrepâncias de preço entre DEX e CEX
-com execução simultânea das duas pernas (hedge).
+com execução simultânea das duas pernas (hedge). Desenvolvido em Kotlin + Spring Boot.
 
 ## Features
 
@@ -14,71 +14,98 @@ com execução simultânea das duas pernas (hedge).
 
 ### Segurança e Proteção de Capital
 - **Kill-switch automático**: desativa o engine após N reverts consecutivos (configurável: `arbitrage.max-consecutive-reverts`)
-- **Simulação pre-execução**: toda transação DEX passa por `eth_call` antes do envio — reverts detectados sem custo de gás
-- **Reserva de gás**: mantém ETH mínimo intocável para garantir capacidade de execução (`gasReserveEth` por par)
+- **Simulação pré-execução**: toda transação DEX é simulada antes do envio — reverts detectados sem custo de gás
+- **Reserva de gás**: mantém ETH mínimo intocável por par para garantir capacidade de execução (`gas-reserve-eth`)
 - **Reserva CEX mínima**: protege saldo mínimo OKX para cobrir variações pós-ordem (`min-cex-usd-reserve`, `min-cex-eth-reserve`)
-- **Idempotência CEX via clientOrderId**: UUID gerado antes da ordem — em crash/retry nunca duplica a order na corretora
+- **Idempotência CEX via clientOrderId**: identificador único gerado antes da ordem — em crash/retry nunca duplica a order na corretora
 - **Cooldown entre trades**: intervalo mínimo configurável entre execuções (`cooldown-between-trades-ms`)
 
 ### Preflight e Validação de Startup
-- **Preflight checks modular**: 6 checks independentes executados antes do loop principal (RPC, wallet, CEX API, price feed, taker fee, viabilidade de trade size)
+- **Preflight checks modulares**: 6 checks independentes executados antes do loop principal (RPC, wallet, CEX API, price feed, taker fee, viabilidade de trade size)
 - **Checks críticos vs warnings**: checks críticos bloqueiam o boot; warnings alertam sem interromper
-- **Verificação de taker fee real**: consulta OKX API no startup e exibe a taxa atual
+- **Verificação de taker fee real**: consulta OKX API no startup e valida que a taxa configurada corresponde à real
 - **Reconciliação de hedge órfão**: ao reiniciar, detecta ordens CEX abertas do ciclo anterior e as resolve antes de operar
 
 ### Persistência e Rastreabilidade
-- **Histórico de trades em PostgreSQL**: cada execução é gravada assincronamente (fire-and-forget) sem impactar latência do loop
-- **Versionamento de schema com Flyway**: migrações versionadas, rollback seguro
-- **HedgeJournal em PostgreSQL**: registro durável de ordens CEX pendentes — sobrevive a crashes e reinicializações
-- **Tabela de startup runs**: rastreia cada inicialização com resultado dos preflight checks
+- **Histórico de trades em PostgreSQL**: cada execução é gravada assincronamente (fire-and-forget) sem impactar a latência do loop
+- **Versionamento de schema com Flyway**: migrações versionadas, aplicadas automaticamente no boot
+- **Registro durável de hedges pendentes**: ordens CEX em aberto sobrevivem a crashes e reinicializações via PostgreSQL
+- **Rastreamento de inicializações**: cada boot é registrado com o resultado de todos os preflight checks
 
 ### Inventário e Rebalanceamento
-- **Pool USDC compartilhado (lock-free)**: `SharedUsdcReserve` usa AtomicLong + CAS para arbitrar USDC entre engines concorrentes sem locks
-- **Rebalanceamento automático CEX**: verifica periodicamente (padrão: 5 min) se o portfólio está desequilibrado e corrige via ordem de mercado na CEX
-- **Target allocation configurável**: define a % alvo ETH/USDC (`inventory.rebalance.target-eth-pct`)
+- **Pool USDC compartilhado (lock-free)**: USDC é arbitrado entre engines concorrentes sem contenção nem locks
+- **Rebalanceamento automático CEX**: verifica periodicamente (padrão: 5 min) se o portfólio está desequilibrado e corrige via ordem de mercado na CEX sem toque no DEX
+- **Target allocation configurável**: define a % alvo ETH/USDC por par (`inventory.rebalance.target-eth-pct`)
 - **Floor dinâmico por trade**: calcula spread mínimo necessário considerando gas real, pool fee do par e taker fee OKX em tempo real
 
 ### Monitoramento
 - **Notificações Telegram**: alerta em cada trade executado com lucro, spread capturado, hash da tx e patrimônio atualizado
 - **Heartbeat diagnóstico**: emite métricas periódicas de equity e latência (configurável, desligado por padrão)
-- **Structured logging**: eventos em JSON — `TRADE_DISPATCHING`, `TRADE_REVERT`, `HEDGE_SUCCESS` — para ingestão em log aggregators
+- **Structured logging**: eventos-chave (`TRADE_DISPATCHING`, `TRADE_REVERT`, `HEDGE_SUCCESS`) para ingestão em log aggregators
 
 ### Configuração e Operação
 - **Perfis de estratégia**: `CONSERVATIVE` / `MODERATE` / `AGGRESSIVE` — ajustam trade size, lucro mínimo e slippage tolerance
-- **Taker fee dinâmica**: `CexFeeProvider` busca fee real da OKX com cache de 1h — elimina configuração manual
+- **Taker fee dinâmica**: fee real da OKX é buscada via API com cache de 1h — elimina configuração manual
 - **Toggle por par**: cada par tem `enabled: true/false` independente com zero overhead quando desativado
 - **Trade size fixo ou proporcional**: cada par pode ter tamanho fixo em USD (`trade-size-usd`) ou proporcional ao saldo disponível
 
 ## Arquitetura
 
-| Módulo | Responsabilidade |
-|---|---|
-| `arb-domain` | Modelos de domínio puros (DDD): `Trade`, `HedgeEntry`, `PairConfig`, `TradeDirection`, interfaces de repositório |
-| `arb-cex` | Cliente OKX: `OkxTradeClient`, `CexFeeProvider`, `CexInventoryService` |
-| `arb-core` | Serviços de infraestrutura: execução DEX/CEX, inventário, rebalanceamento, preflight checks |
-| `arb-engine` | Engine de arbitragem multi-par (`ArbEngine`) — instanciado por par via `PairEngineConfig` |
-| `arb-persistence` | PostgreSQL + Flyway: adaptadores JPA para `TradeRepository` e `HedgeRepository` |
-| `arb-monitor` | Feeds de preço: WebSocket OKX (`OkxPriceFeed`), eventos DEX (`UniswapDexPriceFeed`) |
-| `arb-app` | Bootstrap Spring Boot, `PairEngineConfig`, `TelegramService` |
+| Módulo           | Responsabilidade                                                              |
+|------------------|-------------------------------------------------------------------------------|
+| `arb-domain`     | Entidades de domínio puras (DDD): Trade, HedgeEntry, interfaces de repositório |
+| `arb-cex`        | Integração OKX: execução de ordens, consulta de saldos e taker fee            |
+| `arb-core`       | Serviços de execução, inventário, rebalanceamento e preflight checks           |
+| `arb-monitor`    | Feeds de preço: WebSocket OKX (CEX) e eventos on-chain DEX                    |
+| `arb-engine`     | Engine de arbitragem multi-par — uma instância por par configurado             |
+| `arb-persistence`| PostgreSQL + Flyway: adaptadores JPA, migrações de schema                     |
+| `arb-app`        | Bootstrap Spring Boot, configuração de pares, entrypoint                       |
+
+## Infraestrutura Local (Docker)
+
+O projeto inclui `docker-compose.yml` com PostgreSQL 16 e Adminer para desenvolvimento local.
+
+```bash
+docker compose up -d
+```
+
+- PostgreSQL disponível em `localhost:5432` (banco: `arbbot`, usuário: `arbbot`)
+- Adminer (interface web) disponível em `http://localhost:8080`
+
+As variáveis de conexão ficam em `.env.example` — copie para `.env` e preencha.
 
 ## Configuração Rápida
 
-### Variáveis de Ambiente (`.env`)
+### 1. Variáveis de Ambiente (`.env`)
 
-```env
-BASE_RPC_URL=https://mainnet.base.org
-WALLET_PK=0x...sua_chave_privada...
-OKX_API_KEY=...
-OKX_SECRET_KEY=...
-OKX_PASSPHRASE=...
-TELEGRAM_BOT_TOKEN=...   # opcional
-TELEGRAM_CHAT_ID=...     # opcional
-DB_URL=jdbc:postgresql://localhost:5432/arbbot
-DB_USER=arbbot
-DB_PASSWORD=...
+| Variável              | Descrição                                      | Obrigatório |
+|-----------------------|------------------------------------------------|-------------|
+| `BASE_RPC_URL`        | URL RPC da rede Base (HTTP ou WSS)             | Sim         |
+| `WALLET_PK`           | Chave privada da carteira DEX (hex, com `0x`)  | Sim         |
+| `OKX_API_KEY`         | API Key da conta OKX (tipo: Trade)             | Sim         |
+| `OKX_SECRET_KEY`      | Secret Key gerado ao criar a API Key OKX       | Sim         |
+| `OKX_PASSPHRASE`      | Passphrase definida ao criar a API Key OKX     | Sim         |
+| `TELEGRAM_BOT_TOKEN`  | Token do bot Telegram para notificações        | Não         |
+| `TELEGRAM_CHAT_ID`    | Chat ID do Telegram para receber alertas       | Não         |
+| `DB_URL`              | JDBC URL do PostgreSQL                         | Sim         |
+| `DB_USER`             | Usuário do banco de dados                      | Sim         |
+| `DB_PASSWORD`         | Senha do banco de dados                        | Sim         |
+
+### 2. Banco de Dados
+
+O schema é criado e migrado automaticamente pelo Flyway no boot — nenhuma ação manual necessária.
+Para ambiente local, suba o PostgreSQL via Docker Compose (ver seção acima).
+
+### 3. Compilar e Executar
+
+```bash
+./gradlew clean build -x test
+./gradlew :arb-app:bootRun
 ```
 
-### Adicionar Novo Par (application.yml)
+Requisitos: Java 21+ · Kotlin 2.1+
+
+### 4. Adicionar um Novo Par (application.yml)
 
 ```yaml
 arbitrage:
@@ -96,6 +123,7 @@ arbitrage:
           decimals: 6
         pool-fee:          500
         pool-tick-spacing: 10
+        hooks-address:     "0x0000000000000000000000000000000000000000"
         cex-trading-product-id:    "MEUTOKEN-USDC"
         cex-price-feed-product-id: "MEUTOKEN-USDC"
         gas-reserve-eth:       0.010
@@ -106,9 +134,4 @@ arbitrage:
         min-net-profit-usd:    0.10
 ```
 
-### Build e Execução
-
-```bash
-./gradlew clean build -x test
-./gradlew :arb-app:bootRun
-```
+> **Antes de habilitar um novo par:** confirme que a pool V4 existe na Base com o `pool-fee` e `pool-tick-spacing` corretos, e que o produto CEX existe no OKX Spot.
