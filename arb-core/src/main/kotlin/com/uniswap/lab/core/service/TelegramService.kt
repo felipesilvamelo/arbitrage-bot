@@ -12,12 +12,12 @@ import java.math.BigDecimal
 class TelegramService(
     @Value("\${telegram.bot-token:}") private val botToken: String,
     @Value("\${telegram.chat-id:}")   private val chatId:   String,
-) {
+) : TelegramNotifier {
     private val log = LoggerFactory.getLogger(TelegramService::class.java)
     private val rest = RestTemplate()
 
     @Async
-    fun sendTradeNotification(
+    override fun sendTradeNotification(
         side:     String,
         amount:   BigDecimal,           // volume em USD
         deltaUsd: BigDecimal,           // P&L em USD (positivo = lucro, negativo = perda)
