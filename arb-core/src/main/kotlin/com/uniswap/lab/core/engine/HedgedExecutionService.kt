@@ -1,6 +1,5 @@
 package com.uniswap.lab.core.engine
 
-import com.uniswap.lab.core.dashboard.DashboardTUI
 import com.uniswap.lab.cex.CexInventoryService
 import com.uniswap.lab.cex.CexTradeClient
 import com.uniswap.lab.core.journal.HedgeJournal
@@ -54,7 +53,6 @@ class HedgedExecutionService(
     private val telegram: TelegramService,
     private val metrics: ArbitrageMetrics,
     private val journal: HedgeJournal,
-    private val dashboard: DashboardTUI,
     private val rebalance: RebalanceService,
     @Value("\${arbitrage.eth-usdc.pool-fee:500}")
     private val ethUsdcPoolFee: Int = 500,
@@ -196,7 +194,6 @@ class HedgedExecutionService(
             )
             metrics.recordHedgeTrade(BigDecimal.ZERO, false)
             cexInventory.refreshBalances()
-            dashboard.render()
             return HedgeResult(success = false, cexOrderId = cexResult.orderId)
         }
 
@@ -216,7 +213,6 @@ class HedgedExecutionService(
             )
             metrics.recordHedgeTrade(BigDecimal.ZERO, false)
             cexInventory.refreshBalances()
-            dashboard.render()
             return HedgeResult(
                 success    = true,
                 cexOrderId = orderId,
@@ -227,7 +223,6 @@ class HedgedExecutionService(
         if (!dexSuccess && (cexResult == null || !cexResult.filled)) {
             log.warn("[HEDGE] Both legs failed — no position opened.")
             metrics.recordHedgeTrade(BigDecimal.ZERO, false)
-            dashboard.render()
             return HedgeResult(success = false)
         }
 
@@ -287,7 +282,6 @@ class HedgedExecutionService(
 
         journal.clear()
         cexInventory.refreshBalances()
-        dashboard.render()
 
         return HedgeResult(
             success            = true,
@@ -418,7 +412,6 @@ class HedgedExecutionService(
             )
             metrics.recordHedgeTrade(BigDecimal.ZERO, false)
             cexInventory.refreshBalances()
-            dashboard.render()
             return HedgeResult(success = false, cexOrderId = cexResult.orderId)
         }
 
@@ -434,14 +427,12 @@ class HedgedExecutionService(
             )
             metrics.recordHedgeTrade(BigDecimal.ZERO, false)
             cexInventory.refreshBalances()
-            dashboard.render()
             return HedgeResult(success = true, cexOrderId = orderId, splitFill = true)
         }
 
         if (!dexSuccess && (cexResult == null || !cexResult.filled)) {
             log.warn("[HEDGE][{}] Ambas as pernas falharam.", pair.id)
             metrics.recordHedgeTrade(BigDecimal.ZERO, false)
-            dashboard.render()
             return HedgeResult(success = false)
         }
 
@@ -485,9 +476,8 @@ class HedgedExecutionService(
         cexInventory.refreshBalances()
         // Atualiza cache DEX (USDC) para trades de altcoins: a venda no DEX aumenta o saldo
         // USDC da carteira, mas InventoryService._cachedUsdc não é notificado pelo
-        // PairInventoryService. Sem isso o dashboard mostra patrimônio defasado em -tradeSize.
+        // PairInventoryService. Sem isso o patrimônio ficaria defasado em -tradeSize.
         inventory.refreshBalances()
-        dashboard.render()
 
         return HedgeResult(
             success            = true,

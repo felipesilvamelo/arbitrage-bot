@@ -9,7 +9,6 @@ import com.uniswap.lab.domain.models.TradeError
 import com.uniswap.lab.core.blockchain.WalletManager
 import com.uniswap.lab.core.config.ArbitrageProfileConfig
 import com.fasterxml.jackson.databind.ObjectMapper
-import com.uniswap.lab.core.dashboard.DashboardTUI
 import com.uniswap.lab.cex.CexInventoryService
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
 import com.uniswap.lab.core.monitor.PriceFeed
@@ -54,7 +53,6 @@ class ExecutionService(
     private val inventory:     InventoryService,
     private val priceFeed:     PriceFeed,
     private val metrics:       ArbitrageMetrics,
-    private val dashboard:     DashboardTUI,
     private val telegram:      TelegramService,
     private val profileConfig: ArbitrageProfileConfig,
     private val objectMapper:  ObjectMapper,
