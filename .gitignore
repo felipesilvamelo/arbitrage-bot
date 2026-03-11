@@ -3,7 +3,8 @@
 build/
 out/
 .idea/
-.claude/
+.claude/*
+!.claude/commands/
 .kotlin/
 .scripts/
 .contracts/
