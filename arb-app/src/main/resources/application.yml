@@ -22,7 +22,6 @@ spring:
 blockchain:
   rpc-url:     ${BASE_RPC_URL:}   # https:// — também usado como wss:// para o feed DEX (scheme derivado)
   private-key: ${WALLET_PK}
-  chain-id: 8453
   router-address: "0x79e48210f10Cf3A83c3c0A6ee538719294f97287"
   pool-manager-address: "0x498581ff718922c3f8e6a244956af099b2652b2b"  # PoolManager V4 Base mainnet
   gas-price-gwei: 0.1  # gwei — ajustar conforme congestionamento da Base (típico: 0.05–1.0 gwei)
@@ -44,18 +43,14 @@ okx:
   api-key:    ${OKX_API_KEY:}
   secret-key: ${OKX_SECRET_KEY:}
   passphrase: ${OKX_PASSPHRASE:}
-  # taker-fee-pct: agora buscado dinamicamente via API (CexFeeProvider) com cache de 1h.
-  # Este valor é fallback usado apenas se a API estiver indisponível.
-  taker-fee-pct: 0.001    # fallback — valor real é buscado via API (CexFeeProvider)
+  # taker-fee-pct: buscado dinamicamente via API (CexFeeProvider) com cache de 1h.
+  # Fallback interno em CexFeeProvider = 0.001 (0.1%) — este campo não é lido pelo código.
 
 # ──────────────────────────────────────────────────────────────────────────────
-# HEDGE — Limites de reserva na OKX
-#
-# O bot sempre mantém um colchão mínimo de saldo na CEX para cobrir
-# variações de preço entre a decisão e o preenchimento da ordem.
+# HEDGE — Limite de reserva ETH na OKX
+# (min-cex-usd-reserve removido — substituído por min-cex-quote-reserve por par)
 # ──────────────────────────────────────────────────────────────────────────────
 hedge:
-  min-cex-usd-reserve: 20.00   # USDT mínimo a manter após cada trade OKX
   min-cex-eth-reserve: 0.005   # ETH mínimo a manter após cada trade OKX
 
 arbitrage:
@@ -74,7 +69,6 @@ arbitrage:
   # Para reverter ao tier 0.3%: pool-fee: 3000, pool-tick-spacing: 60
   # ──────────────────────────────────────────────────────────────────────────
   eth-usdc:
-    enabled: false         # desativado — ETH/USDC agora opera como par normal via ArbEngine
     pool-fee: 500          # 0.05% — 6× mais barato que o tier 0.3% anterior
     pool-tick-spacing: 10  # tick spacing correspondente ao fee 500
 
@@ -92,18 +86,6 @@ arbitrage:
       enabled:      false   # false → desativa o heartbeat completamente
       interval-ms:  10000  # intervalo entre emissões (ms)
       log-equity:   true   # false → omite o cálculo de Equity no log
-
-  # ──────────────────────────────────────────────────────────────────────────
-  # REBALANCEAMENTO DE STARTUP
-  #
-  # Antes de iniciar o loop de arbitragem, o bot verifica se o portfolio
-  # está muito desequilibrado e, se necessário, faz um swap de ajuste.
-  # Útil quando a carteira tem quase só ETH ou quase só USDC.
-  # ──────────────────────────────────────────────────────────────────────────
-  inventory:
-    rebalance:
-      target-eth-pct: 0.50       # Alvo: 50% ETH / 50% USDT (saldo CEX)
-      threshold-pct:  0.38       # Desvio tolerado antes de rebalancear
 
   profile: AGGRESSIVE # Opções: CONSERVATIVE, MODERATE, AGGRESSIVE
 
