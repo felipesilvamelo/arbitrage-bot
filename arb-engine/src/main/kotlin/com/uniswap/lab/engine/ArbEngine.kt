@@ -279,7 +279,8 @@ class ArbEngine(
                         .setScale(2, RoundingMode.HALF_UP)
                     val dexUsdc    = pairInventory.currentUsdcBalance().setScale(2, RoundingMode.HALF_UP)
                     val cexUsdc    = cexSnap?.usdBalance?.setScale(2, RoundingMode.HALF_UP) ?: BigDecimal.ZERO
-                    val totalUsd   = dexBaseUsd.add(dexUsdc).add(cexUsdc)
+                    val dexUsd     = dexBaseUsd.add(dexUsdc)
+                    val totalUsd   = dexUsd.add(cexUsdc)
 
                     val gainPct = if (totalUsd > BigDecimal.ZERO)
                         hedgeResult.netProfitUsd
@@ -295,6 +296,8 @@ class ArbEngine(
                         totalUsd = totalUsd,
                         gainPct  = gainPct,
                         txHash   = hedgeResult.dexTxHash ?: "N/A",
+                        dexUsd   = dexUsd,
+                        cexUsd   = cexUsdc,
                     )
                 }
                 hedgeResult.splitFill -> {

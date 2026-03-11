@@ -7,14 +7,18 @@ import org.springframework.scheduling.annotation.Async
 import org.springframework.stereotype.Service
 import org.springframework.web.client.RestTemplate
 import java.math.BigDecimal
+import java.math.RoundingMode
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
 
 @Service
 class TelegramService(
     @Value("\${telegram.bot-token:}") private val botToken: String,
     @Value("\${telegram.chat-id:}")   private val chatId:   String,
 ) : TelegramNotifier {
-    private val log = LoggerFactory.getLogger(TelegramService::class.java)
-    private val rest = RestTemplate()
+    private val log          = LoggerFactory.getLogger(TelegramService::class.java)
+    private val rest         = RestTemplate()
+    private val timestampFmt = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm:ss")
 
     @Async
     override fun sendTradeNotification(
@@ -24,13 +28,15 @@ class TelegramService(
         totalUsd: BigDecimal,           // patrimônio total em USD
         txHash:   String,
         gainPct:  BigDecimal?,           // P&L portfólio desde o início (%)
+        dexUsd:   BigDecimal,           // valor da perna DEX (base + USDC)
+        cexUsd:   BigDecimal,           // valor da perna CEX
     ) {
         if (botToken.isBlank() || chatId.isBlank()) {
             log.warn("[TELEGRAM] Credenciais não encontradas. Verifique se as chaves estão no application.yml (profile default)")
             return
         }
 
-        val text = buildMessage(side, amount, deltaUsd, totalUsd, txHash, gainPct)
+        val text = buildMessage(side, amount, deltaUsd, totalUsd, txHash, gainPct, dexUsd, cexUsd)
 
         try {
             val url  = "https://api.telegram.org/bot$botToken/sendMessage"
@@ -46,32 +52,149 @@ class TelegramService(
         }
     }
 
+    // ──────────────────────────────────────────────────────────────────────────
+    // Roteamento por tipo de evento
+    // ──────────────────────────────────────────────────────────────────────────
+
     private fun buildMessage(
         side:     String,
         amount:   BigDecimal,
         deltaUsd: BigDecimal,
         totalUsd: BigDecimal,
         txHash:   String,
-        gainPct:  BigDecimal? = null,
+        gainPct:  BigDecimal?,
+        dexUsd:   BigDecimal,
+        cexUsd:   BigDecimal,
     ): String {
-        val emoji     = if (deltaUsd >= BigDecimal.ZERO) "✅" else "⚠️"
-        val trend     = if (deltaUsd >= BigDecimal.ZERO) "GANHO" else "PERDA"
-        val sign      = if (deltaUsd >= BigDecimal.ZERO) "+" else ""
-        val pctSign   = if (gainPct != null && gainPct >= BigDecimal.ZERO) "+" else ""
-        val pctLine   = if (gainPct != null)
-            "\n📈 <b>Portfólio desde início:</b> $pctSign${gainPct.setScale(4, java.math.RoundingMode.HALF_UP).toPlainString()}%"
+        val timestamp = LocalDateTime.now().format(timestampFmt)
+        return when {
+            side.startsWith("HEDGE_SUCCESS")  -> buildSuccessMessage(side, amount, deltaUsd, totalUsd, txHash, gainPct, timestamp, dexUsd, cexUsd)
+            side.startsWith("REBALANCE")      -> buildRebalanceMessage(side, amount, totalUsd, txHash, timestamp)
+            else                              -> buildAlertMessage(side, amount, txHash, timestamp)
+        }
+    }
+
+    // ──────────────────────────────────────────────────────────────────────────
+    // Templates
+    // ──────────────────────────────────────────────────────────────────────────
+
+    /** Trade de arbitragem executado com sucesso nas duas pernas (DEX + CEX). */
+    private fun buildSuccessMessage(
+        side:      String,
+        amount:    BigDecimal,
+        deltaUsd:  BigDecimal,
+        totalUsd:  BigDecimal,
+        txHash:    String,
+        gainPct:   BigDecimal?,
+        timestamp: String,
+        dexUsd:    BigDecimal,
+        cexUsd:    BigDecimal,
+    ): String {
+        val emoji   = if (deltaUsd >= BigDecimal.ZERO) "✅" else "⚠️"
+        val trend   = if (deltaUsd >= BigDecimal.ZERO) "GANHO" else "PERDA"
+        val sign    = if (deltaUsd >= BigDecimal.ZERO) "+" else ""
+        val pctSign = if (gainPct != null && gainPct >= BigDecimal.ZERO) "+" else ""
+
+        val pctLine = if (gainPct != null)
+            "\n📈 <b>Portfólio desde início:</b> $pctSign${gainPct.fmt(4)}%"
         else ""
 
+        // Breakdown por perna — exibido quando os valores forem fornecidos
+        val breakdownLine = if (dexUsd > BigDecimal.ZERO || cexUsd > BigDecimal.ZERO) {
+            val prevTotal = totalUsd.subtract(deltaUsd)
+            val varSign   = if (deltaUsd >= BigDecimal.ZERO) "+" else ""
+            "\n\n💎 <b>DEX:</b>   \$${dexUsd.fmt(2)}" +
+            "\n🏦 <b>CEX:</b>   \$${cexUsd.fmt(2)}" +
+            "\n💰 <b>Total:</b> \$${totalUsd.fmt(2)}  <i>($varSign\$${deltaUsd.fmt(4)} vs ant. \$${prevTotal.fmt(2)})</i>"
+        } else {
+            "\n💰 <b>Patrimônio Total:</b> \$${totalUsd.fmt(2)}"
+        }
+
+        val txLine = txHashLine(txHash)
+
         return """
-            🚀 <b>TRADE CONFIRMADO (BASE)</b>
+            ✅ <b>TRADE CONFIRMADO</b>
+            🕐 <i>$timestamp</i>
 
-            🔹 <b>Lado:</b> $side
-            🔹 <b>Volume:</b> ${'$'}${amount.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString()}
+            🔹 <b>Par/Direção:</b> ${formatSide(side)}
+            🔹 <b>Volume:</b> $${amount.fmt(2)}
 
-            $emoji <b>P&L:</b> $trend $sign${'$'}${deltaUsd.abs().setScale(4, java.math.RoundingMode.HALF_UP).toPlainString()}
-            💰 <b>Patrimônio Total:</b> ${'$'}${totalUsd.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString()}$pctLine
+            $emoji <b>P&amp;L:</b> $trend $sign$${deltaUsd.abs().fmt(4)}$breakdownLine$pctLine
 
-            🔗 <a href='https://basescan.org/tx/$txHash'>Ver no Basescan</a>
+            $txLine
         """.trimIndent()
+    }
+
+    /** Rebalanceamento de carteira (apenas CEX, sem hedge DEX). */
+    private fun buildRebalanceMessage(
+        side:      String,
+        amount:    BigDecimal,
+        totalUsd:  BigDecimal,
+        txHash:    String,
+        timestamp: String,
+    ): String {
+        val action = if (side.startsWith("REBALANCE_SELL")) "VENDA" else "COMPRA"
+        return """
+            ⚖️ <b>REBALANCEAMENTO — $action</b>
+            🕐 <i>$timestamp</i>
+
+            🔹 <b>Par:</b> ${formatSide(side)}
+            🔹 <b>Valor:</b> $${amount.fmt(2)}
+            💰 <b>Patrimônio Total:</b> $${totalUsd.fmt(2)}
+
+            🔗 <b>Ref:</b> <code>$txHash</code>
+        """.trimIndent()
+    }
+
+    /** Falha de hedge ou evento de recuperação (orphan, split, exhausted). */
+    private fun buildAlertMessage(
+        side:      String,
+        amount:    BigDecimal,
+        txHash:    String,
+        timestamp: String,
+    ): String {
+        val isCritical = side.startsWith("HEDGE_ORPHAN_REVERSE_FAILED") ||
+                         side.startsWith("HEDGE_CEX_EXHAUSTED")
+        val header = if (isCritical) "🚨 <b>ALERTA CRÍTICO</b>" else "⚠️ <b>FALHA DE HEDGE</b>"
+        return """
+            $header
+            🕐 <i>$timestamp</i>
+
+            🔹 <b>Evento:</b> ${formatSide(side)}
+            🔹 <b>Tamanho:</b> ${amount.fmt(6)}
+
+            🔗 <b>Ref:</b> <code>$txHash</code>
+        """.trimIndent()
+    }
+
+    // ──────────────────────────────────────────────────────────────────────────
+    // Helpers
+    // ──────────────────────────────────────────────────────────────────────────
+
+    /** Formata BigDecimal com escala fixa e sem notação científica. */
+    private fun BigDecimal.fmt(scale: Int): String =
+        setScale(scale, RoundingMode.HALF_UP).toPlainString()
+
+    /**
+     * Gera a linha de link da transação.
+     * Somente gera link clicável do Basescan quando o hash é um tx real
+     * (não "N/A" nem referências CEX do tipo "CEX:orderId").
+     */
+    private fun txHashLine(txHash: String): String =
+        if (txHash.isNotBlank() && txHash != "N/A" && !txHash.startsWith("CEX:"))
+            "🔗 <a href='https://basescan.org/tx/$txHash'>Ver no Basescan</a>"
+        else
+            "🔗 <b>Ref:</b> <code>$txHash</code>"
+
+    /**
+     * Transforma o label do lado para leitura mais limpa.
+     * Ex.: "HEDGE_SUCCESS[ETH-USDC/BUY]" → "HEDGE SUCCESS [ETH-USDC/BUY]"
+     */
+    private fun formatSide(side: String): String {
+        val idx = side.indexOf('[')
+        return if (idx > 0)
+            "${side.substring(0, idx).replace('_', ' ')} ${side.substring(idx)}"
+        else
+            side.replace('_', ' ')
     }
 }
