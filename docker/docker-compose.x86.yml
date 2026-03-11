@@ -1,0 +1,25 @@
+version: "3.9"
+
+services:
+  postgres:
+    image: postgres:16
+    container_name: arbbot-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB:       arbbot
+      POSTGRES_USER:     arbbot
+      POSTGRES_PASSWORD: arbbot
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U arbbot -d arbbot"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+volumes:
+  postgres_data:
+    driver: local

@@ -52,7 +52,7 @@ O resultado é **delta-neutro**: a exposição líquida ao ativo após cada trad
 | Serialização      | Jackson (módulo Kotlin)           | —          | JSON de requests/responses CEX e configs           |
 | Notificações      | Telegram Bot API                  | —          | Alertas de trade, erros críticos e heartbeat       |
 | Smart contract    | Solidity / Foundry                | —          | `ArbitrageRouterV2.sol` — roteamento on-chain      |
-| Infra local       | Docker / Docker Compose           | —          | PostgreSQL + Adminer para desenvolvimento          |
+| Infra local       | Docker / Docker Compose           | —          | PostgreSQL para desenvolvimento (x86 e ARM)        |
 
 ---
 
@@ -252,7 +252,7 @@ Antes de rodar o bot, verifique os itens abaixo:
 | Requisito                        | Detalhes                                                                                                |
 |----------------------------------|---------------------------------------------------------------------------------------------------------|
 | **JDK 21+**                      | O projeto compila e roda em Java 21. Recomendado: Eclipse Temurin ou GraalVM CE 21                     |
-| **Docker e Docker Compose**      | Para subir PostgreSQL localmente via `docker compose up -d`. Versão mínima: Compose v2                 |
+| **Docker e Docker Compose**      | Para subir PostgreSQL localmente via `docker compose -f docker/docker-compose.x86.yml up -d`. Versão mínima: Compose v2 |
 | **Conta OKX com API Key**        | API Key do tipo **Trade** com permissões de leitura e execução de ordens Spot. Anote key, secret e passphrase |
 | **Carteira Base com ETH e USDC** | Carteira EOA com chave privada exportável. Saldo recomendado: ≥ 0,05 ETH para gas + USDC para trading  |
 | **URL RPC Base**                 | Endpoint HTTP ou WSS da rede Base (chain ID 8453). Recomendado: Alchemy, Infura ou nó próprio          |
@@ -283,14 +283,22 @@ O `StartupHealthCheck` executa 6 verificações independentes antes de iniciar o
 
 ## Infraestrutura Local (Docker)
 
-O projeto inclui `docker-compose.yml` com PostgreSQL 16 e Adminer para desenvolvimento local.
+Os arquivos Compose ficam em `docker/` com variantes para cada arquitetura:
+
+| Arquivo                        | Plataforma                        |
+|--------------------------------|-----------------------------------|
+| `docker/docker-compose.x86.yml` | x86-64 (Intel/AMD)               |
+| `docker/docker-compose.arm.yml` | ARM64 (Apple Silicon, Graviton)  |
 
 ```bash
-docker compose up -d
+# x86 (Intel/AMD)
+docker compose -f docker/docker-compose.x86.yml up -d
+
+# ARM64 (Apple Silicon / AWS Graviton)
+docker compose -f docker/docker-compose.arm.yml up -d
 ```
 
 - PostgreSQL disponível em `localhost:5432` (banco: `arbbot`, usuário: `arbbot`)
-- Adminer (interface web) disponível em `http://localhost:8080`
 
 As variáveis de conexão ficam em `.env.example` — copie para `.env` e preencha.
 
