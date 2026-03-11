@@ -28,13 +28,15 @@ class TelegramService(
         totalUsd: BigDecimal,           // patrimônio total em USD
         txHash:   String,
         gainPct:  BigDecimal?,           // P&L portfólio desde o início (%)
+        dexUsd:   BigDecimal,           // valor da perna DEX (base + USDC)
+        cexUsd:   BigDecimal,           // valor da perna CEX
     ) {
         if (botToken.isBlank() || chatId.isBlank()) {
             log.warn("[TELEGRAM] Credenciais não encontradas. Verifique se as chaves estão no application.yml (profile default)")
             return
         }
 
-        val text = buildMessage(side, amount, deltaUsd, totalUsd, txHash, gainPct)
+        val text = buildMessage(side, amount, deltaUsd, totalUsd, txHash, gainPct, dexUsd, cexUsd)
 
         try {
             val url  = "https://api.telegram.org/bot$botToken/sendMessage"
@@ -61,10 +63,12 @@ class TelegramService(
         totalUsd: BigDecimal,
         txHash:   String,
         gainPct:  BigDecimal?,
+        dexUsd:   BigDecimal,
+        cexUsd:   BigDecimal,
     ): String {
         val timestamp = LocalDateTime.now().format(timestampFmt)
         return when {
-            side.startsWith("HEDGE_SUCCESS")  -> buildSuccessMessage(side, amount, deltaUsd, totalUsd, txHash, gainPct, timestamp)
+            side.startsWith("HEDGE_SUCCESS")  -> buildSuccessMessage(side, amount, deltaUsd, totalUsd, txHash, gainPct, timestamp, dexUsd, cexUsd)
             side.startsWith("REBALANCE")      -> buildRebalanceMessage(side, amount, totalUsd, txHash, timestamp)
             else                              -> buildAlertMessage(side, amount, txHash, timestamp)
         }
@@ -76,13 +80,15 @@ class TelegramService(
 
     /** Trade de arbitragem executado com sucesso nas duas pernas (DEX + CEX). */
     private fun buildSuccessMessage(
-        side:     String,
-        amount:   BigDecimal,
-        deltaUsd: BigDecimal,
-        totalUsd: BigDecimal,
-        txHash:   String,
-        gainPct:  BigDecimal?,
+        side:      String,
+        amount:    BigDecimal,
+        deltaUsd:  BigDecimal,
+        totalUsd:  BigDecimal,
+        txHash:    String,
+        gainPct:   BigDecimal?,
         timestamp: String,
+        dexUsd:    BigDecimal,
+        cexUsd:    BigDecimal,
     ): String {
         val emoji   = if (deltaUsd >= BigDecimal.ZERO) "✅" else "⚠️"
         val trend   = if (deltaUsd >= BigDecimal.ZERO) "GANHO" else "PERDA"
@@ -93,6 +99,17 @@ class TelegramService(
             "\n📈 <b>Portfólio desde início:</b> $pctSign${gainPct.fmt(4)}%"
         else ""
 
+        // Breakdown por perna — exibido quando os valores forem fornecidos
+        val breakdownLine = if (dexUsd > BigDecimal.ZERO || cexUsd > BigDecimal.ZERO) {
+            val prevTotal = totalUsd.subtract(deltaUsd)
+            val varSign   = if (deltaUsd >= BigDecimal.ZERO) "+" else ""
+            "\n\n💎 <b>DEX:</b>   \$${dexUsd.fmt(2)}" +
+            "\n🏦 <b>CEX:</b>   \$${cexUsd.fmt(2)}" +
+            "\n💰 <b>Total:</b> \$${totalUsd.fmt(2)}  <i>($varSign\$${deltaUsd.fmt(4)} vs ant. \$${prevTotal.fmt(2)})</i>"
+        } else {
+            "\n💰 <b>Patrimônio Total:</b> \$${totalUsd.fmt(2)}"
+        }
+
         val txLine = txHashLine(txHash)
 
         return """
@@ -102,8 +119,7 @@ class TelegramService(
             🔹 <b>Par/Direção:</b> ${formatSide(side)}
             🔹 <b>Volume:</b> $${amount.fmt(2)}
 
-            $emoji <b>P&amp;L:</b> $trend $sign$${deltaUsd.abs().fmt(4)}
-            💰 <b>Patrimônio Total:</b> $${totalUsd.fmt(2)}$pctLine
+            $emoji <b>P&amp;L:</b> $trend $sign$${deltaUsd.abs().fmt(4)}$breakdownLine$pctLine
 
             $txLine
         """.trimIndent()

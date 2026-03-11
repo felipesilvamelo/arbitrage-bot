@@ -10,5 +10,7 @@ interface TelegramNotifier {
         totalUsd: BigDecimal,
         txHash: String,
         gainPct: BigDecimal? = null,
+        dexUsd: BigDecimal = BigDecimal.ZERO,  // valor total da perna DEX (base + USDC)
+        cexUsd: BigDecimal = BigDecimal.ZERO,  // valor total da perna CEX
     )
 }
