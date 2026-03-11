@@ -1,0 +1,16 @@
+# ──────────────────────────────────────────────────────────────────────────────
+# Profile: supabase
+#
+# Ativa com: --spring.profiles.active=supabase
+# Ou via env: SPRING_PROFILES_ACTIVE=supabase
+#
+# Credenciais no .env:
+#   SUPABASE_URL      → JDBC URL do pooler (porta 5432 session / 6543 transaction)
+#   SUPABASE_USER     → postgres.<project-ref>
+#   SUPABASE_PASSWORD → senha do banco
+# ──────────────────────────────────────────────────────────────────────────────
+spring:
+  datasource:
+    url:      ${SUPABASE_URL}
+    username: ${SUPABASE_USER}
+    password: ${SUPABASE_PASSWORD}
