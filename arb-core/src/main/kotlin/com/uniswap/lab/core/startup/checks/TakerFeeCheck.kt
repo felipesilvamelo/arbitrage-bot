@@ -13,7 +13,6 @@ class TakerFeeCheck(private val cexFeeProvider: CexFeeProvider) : PreflightCheck
     override val severity = CheckSeverity.WARNING
 
     override fun run(): CheckResult = runCatching {
-        cexFeeProvider.refresh()
         val fee = cexFeeProvider.getTakerFeeRate()
         val pct = fee.multiply(java.math.BigDecimal("100")).setScale(4, RoundingMode.HALF_UP)
         CheckResult(name, true, "OKX taker fee: ${pct}% (real)", CheckSeverity.WARNING)
