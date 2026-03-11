@@ -5,7 +5,7 @@ import com.uniswap.lab.cex.CexFeeProvider
 import com.uniswap.lab.cex.CexInventoryService
 import com.uniswap.lab.core.blockchain.WalletManager
 import com.uniswap.lab.core.config.ArbitrageProfileConfig
-import com.uniswap.lab.core.config.PairArbitrageProperties
+import com.uniswap.lab.core.config.PairConfigProvider
 import com.uniswap.lab.core.execution.ExecutionService
 import com.uniswap.lab.core.execution.HedgedExecutionService
 import com.uniswap.lab.core.inventory.PairInventoryService
@@ -50,7 +50,7 @@ import org.springframework.context.annotation.Configuration
  */
 @Configuration
 class PairEngineConfig(
-    private val pairProps:    PairArbitrageProperties,
+    private val pairProps:    PairConfigProvider,
     private val execution:    ExecutionService,
     private val hedged:       HedgedExecutionService,
     private val cexInventory: CexInventoryService,

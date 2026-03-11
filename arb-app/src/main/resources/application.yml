@@ -132,117 +132,12 @@ arbitrage:
       slippage-bps: 200           # era 150 — quando o spread existe, não deixa o slippage matar o tx
 
   # ──────────────────────────────────────────────────────────────────────────
-  # MULTI-PAR — Arbitragem em pares altcoin além do par ETH/USDC
-  #
-  # Cada par tem um toggle `enabled` independente.
-  # `enabled: false` → engine não é criado (zero overhead de CPU/memória/RPC).
-  # `enabled: true`  → engine ativo, tick a cada `tick-interval-ms`.
-  #
-  # ⚠ Antes de habilitar um par, verifique:
-  #   1. pool-fee / pool-tick-spacing batem com a pool V4 real no Base.
-  #   2. cex-trading-product-id existe em Advanced Trade API v3.
-  #   3. A carteira DEX tem saldo do token base OU USDC suficiente.
-  #   4. A CEX tem saldo USDT ≥ min-cex-quote-reserve para vendas DEX.
-  #
-  # trade-size-usd (por par, opcional):
-  #   Quando definido, o engine usa um valor FIXO em USD por trade, independente
-  #   do perfil (tradeSizeFactor é ignorado para este par).
-  #   Ex: trade-size-usd: 100.00 → sempre $100 por operação.
-  #   null / ausente → usa tradeSizeFactor × saldo disponível (comportamento padrão).
-  #   Restrição: deve ser ≥ min-quote-to-buy (validado no startup).
-  #
-  # extra-price-feed-products: produtos adicionais além do padrão
-  #   (ETH-USD, CBETH-USD, LINK-USD, UNI-USD, ENA-USD).
-  #   Separados por vírgula. Ex: "SOL-USD,DOGE-USD"
+  # MULTI-PAR — Feeds adicionais do OKX além do padrão (ETH-USDT, LINK-USDT, UNI-USDT).
+  # Os pares de arbitragem agora são configurados na tabela `pair_configs` do banco.
+  # Para adicionar/editar/desativar um par: INSERT/UPDATE na tabela + restart.
   # ──────────────────────────────────────────────────────────────────────────
   multi-pair:
-    # Feeds adicionais além do padrão OKX (ETH-USDT, LINK-USDT, UNI-USDT).
-    # LINK-USDT e UNI-USDT já são DEFAULT_PRODUCTS no OkxPriceFeed.
     extra-price-feed-products: ""
-
-    pairs:
-      # ── ETH / USDC ────────────────────────────────────────────────────────
-      # base-is-native-eth não é um campo de config — é derivado do endereço 0x000...000
-      # DEX (Uniswap V4 / Base): pool ETH/USDC  |  CEX (OKX): par ETH-USDT
-      - id: "ETH/USDC"
-        enabled: true
-        base-token:
-          symbol:   "ETH"
-          address:  "0x0000000000000000000000000000000000000000"
-          decimals: 18
-        quote-token:
-          symbol:   "USDC"
-          address:  "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
-          decimals: 6
-        pool-fee:          100
-        pool-tick-spacing: 1
-        hooks-address:     "0x0000000000000000000000000000000000000000"
-        cex-trading-product-id:    "ETH-USDT"
-        cex-price-feed-product-id: "ETH-USDT"
-        gas-reserve-eth:       0.010
-        min-quote-to-buy:      20.00
-        min-cex-quote-reserve: 20.00
-        min-cex-eth-reserve:   0.005
-        cex-base-decimals:     4
-        tick-interval-ms:      500
-        min-net-profit-usd:    0.25
-
-      # ── LINK / USDC ───────────────────────────────────────────────────────
-      # Chainlink token bridgeado para Base via Chainlink CCIP.
-      # DEX (Uniswap V4 / Base): pool LINK/USDC  |  CEX (OKX): par LINK-USDT
-      # Pool Uniswap V4 Base: verificar fee on-chain no startup (provavelmente 3000).
-      # ✅ Endereço LINK na Base: 0x88Fb150BDc53A65fe94Dea0c9BA0a6dAf8C6e196
-      - id: "LINK/USDC"
-        enabled: true
-        trade-size-usd: 100.00
-        base-token:
-          symbol:   "LINK"
-          address:  "0x88Fb150BDc53A65fe94Dea0c9BA0a6dAf8C6e196"
-          decimals: 18
-        quote-token:
-          symbol:   "USDC"
-          address:  "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
-          decimals: 6
-        pool-fee:          100
-        pool-tick-spacing: 1
-        hooks-address:     "0x0000000000000000000000000000000000000000"
-        cex-trading-product-id:    "LINK-USDT"
-        cex-price-feed-product-id: "LINK-USDT"
-        gas-reserve-eth:       0.010
-        min-quote-to-buy:      20.00
-        min-cex-quote-reserve: 20.00
-        min-cex-base-reserve:  0
-        cex-base-decimals:     2        # LINK: precisão de 2 decimais no OKX
-        tick-interval-ms:      2000
-        min-net-profit-usd:    0.05
-
-      # ── UNI / USDC ────────────────────────────────────────────────────────
-      # Token de governança da Uniswap — ERC-20 bridgeado para Base.
-      # DEX (Uniswap V4 / Base): pool UNI/USDC  |  CEX (OKX): par UNI-USDT
-      # ✅ Endereço verificado: basescan.org/token/0xc3de830ea07524a0761646a6a4e4be0e114a3c83
-      - id: "UNI/USDC"
-        enabled: true
-        trade-size-usd: 50.00
-        base-token:
-          symbol:   "UNI"
-          address:  "0xc3de830ea07524a0761646a6a4e4be0e114a3c83"
-          decimals: 18
-        quote-token:
-          symbol:   "USDC"
-          address:  "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
-          decimals: 6
-        pool-fee:          100      # 0.01% — confirmado on-chain pelo startup validator
-        pool-tick-spacing: 1
-        hooks-address:     "0x0000000000000000000000000000000000000000"
-        cex-trading-product-id:    "UNI-USDT"
-        cex-price-feed-product-id: "UNI-USDT"
-        gas-reserve-eth:       0.010
-        min-quote-to-buy:      20.00
-        min-cex-quote-reserve: 20.00
-        min-cex-base-reserve:  0
-        cex-base-decimals:     2
-        tick-interval-ms:      2000
-        min-net-profit-usd:    0.05
 
 logging:
   level:

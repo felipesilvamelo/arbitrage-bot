@@ -61,7 +61,7 @@ O resultado é **delta-neutro**: a exposição líquida ao ativo após cada trad
 ### Execução de Arbitragem
 - **Hedge delta-neutro**: executa compra/venda simultânea DEX+CEX, mantendo exposição direcional zero ao ativo
 - **Dual-leg paralela**: perna DEX em background thread, perna CEX síncrona — ambas confirmadas antes de contabilizar lucro
-- **Multi-par**: suporta ETH/USDC, LINK/USDC, UNI/USDC e qualquer par ERC-20/USDC configurável via YAML (perna DEX em USDC on-chain; perna CEX em USDT na OKX)
+- **Multi-par**: suporta ETH/USDC, LINK/USDC, UNI/USDC e qualquer par ERC-20/USDC configurável via banco de dados (tabela `pair_configs`) — perna DEX em USDC on-chain; perna CEX em USDT na OKX
 - **Guard de spread fresco**: re-verifica o spread imediatamente antes de assinar a transação — protege contra stale prices
 
 ### Segurança e Proteção de Capital
@@ -83,6 +83,7 @@ O resultado é **delta-neutro**: a exposição líquida ao ativo após cada trad
 - **Versionamento de schema com Flyway**: migrações versionadas, rollback seguro
 - **HedgeJournal em PostgreSQL**: registro durável de ordens CEX pendentes — sobrevive a crashes e reinicializações
 - **Tabela de startup runs**: rastreia cada inicialização com resultado dos preflight checks
+- **Configuração de pares em PostgreSQL**: tabela `pair_configs` substitui o bloco YAML — adicionar, editar ou desativar pares sem alterar código
 
 ### Inventário e Rebalanceamento
 - **Pool USDC compartilhado (lock-free)**: `SharedUsdcReserve` usa AtomicLong + CAS para arbitrar USDC (DEX) entre engines concorrentes sem locks
@@ -98,8 +99,8 @@ O resultado é **delta-neutro**: a exposição líquida ao ativo após cada trad
 ### Configuração e Operação
 - **Perfis de estratégia**: `CONSERVATIVE` / `MODERATE` / `AGGRESSIVE` — ajustam trade size, lucro mínimo e slippage tolerance
 - **Taker fee dinâmica**: `CexFeeProvider` busca fee real da OKX com cache de 1h — elimina configuração manual
-- **Toggle por par**: cada par tem `enabled: true/false` independente com zero overhead quando desativado
-- **Trade size fixo ou proporcional**: cada par pode ter tamanho fixo em USD (`trade-size-usd`) ou proporcional ao saldo disponível
+- **Toggle por par**: cada par tem `enabled` independente na tabela `pair_configs` — `UPDATE ... SET enabled = false` + restart desativa com zero overhead
+- **Trade size fixo ou proporcional**: cada par pode ter tamanho fixo em USD (`trade_size_usd`) ou proporcional ao saldo disponível
 
 ---
 
@@ -223,7 +224,7 @@ Portanto, neste exemplo o spread observado precisa ser **≥ 0,19%** para que o 
 | `arb-cex`         | Cliente OKX: `OkxTradeClient`, `CexFeeProvider`, `CexInventoryService`                                    |
 | `arb-core`        | Serviços de infraestrutura: execução DEX/CEX, inventário, rebalanceamento, preflight checks               |
 | `arb-engine`      | Engine de arbitragem multi-par (`ArbEngine`) — instanciado por par via `PairEngineConfig`                 |
-| `arb-persistence` | PostgreSQL + Flyway: adaptadores JPA para `TradeRepository` e `HedgeRepository`                           |
+| `arb-persistence` | PostgreSQL + Flyway: adaptadores JPA para `TradeRepository`, `HedgeRepository` e `PairConfigService`      |
 | `arb-monitor`     | Feeds de preço: WebSocket OKX (`OkxPriceFeed`), eventos DEX (`UniswapDexPriceFeed`)                       |
 | `arb-app`         | Bootstrap Spring Boot, `PairEngineConfig`, `TelegramService`                                              |
 
@@ -341,38 +342,52 @@ DB_USER=arbbot
 DB_PASSWORD=...
 ```
 
-### Adicionar Novo Par (application.yml)
+### Gerenciar Pares (banco de dados)
+
+Os pares de arbitragem são configurados na tabela `pair_configs`. Não é necessário alterar o `application.yml` para adicionar, editar ou desativar pares.
 
 > **Atenção:** a perna DEX usa USDC on-chain (Base); a perna CEX usa USDT na OKX.
-> `quote-token` refere-se ao token DEX. `cex-trading-product-id` e `cex-price-feed-product-id` devem usar o sufixo `-USDT`.
+> `cex_trading_product_id` e `cex_price_feed_product_id` devem usar o sufixo `-USDT`.
 
-```yaml
-arbitrage:
-  multi-pair:
-    pairs:
-      - id: "MEUTOKEN/USDC"
-        enabled: true
-        base-token:
-          symbol:   "MEUTOKEN"
-          address:  "0x..."
-          decimals: 18
-        quote-token:
-          symbol:   "USDC"
-          address:  "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
-          decimals: 6
-        pool-fee:          500
-        pool-tick-spacing: 10
-        cex-trading-product-id:    "MEUTOKEN-USDT"   # OKX só tem pares USDT
-        cex-price-feed-product-id: "MEUTOKEN-USDT"
-        gas-reserve-eth:       0.010
-        min-quote-to-buy:      20.00
-        min-cex-quote-reserve: 20.00
-        min-cex-base-reserve:  0
-        tick-interval-ms:      2000
-        min-net-profit-usd:    0.10
+#### Adicionar novo par
+
+```sql
+INSERT INTO pair_configs (
+    id, enabled,
+    base_symbol, base_address, base_decimals,
+    quote_symbol, quote_address, quote_decimals,
+    pool_fee, pool_tick_spacing, hooks_address,
+    cex_trading_product_id, cex_price_feed_product_id, cex_base_decimals,
+    gas_reserve_eth, min_quote_to_buy, min_cex_quote_reserve, min_cex_base_reserve,
+    tick_interval_ms, trade_size_usd, min_net_profit_usd, price_impact_est_pct
+) VALUES (
+    'MEUTOKEN/USDC', true,
+    'MEUTOKEN', '0x...endereço_na_base...', 18,
+    'USDC', '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', 6,
+    500, 10, '0x0000000000000000000000000000000000000000',
+    'MEUTOKEN-USDT', 'MEUTOKEN-USDT', 2,
+    0.010, 20.00, 20.00, 0,
+    2000, 100.00, 0.10, 0.0005
+);
 ```
 
-> **Antes de habilitar um novo par:** confirme que a pool V4 existe na Base com o `pool-fee` e `pool-tick-spacing` corretos, e que o produto `MEUTOKEN-USDT` existe no OKX Spot.
+#### Editar parâmetro
+
+```sql
+UPDATE pair_configs
+SET min_net_profit_usd = 0.20, tick_interval_ms = 1000
+WHERE id = 'MEUTOKEN/USDC';
+```
+
+#### Desativar par
+
+```sql
+UPDATE pair_configs SET enabled = false WHERE id = 'MEUTOKEN/USDC';
+```
+
+Em todos os casos: aplique o SQL e **reinicie o bot** para que a mudança tenha efeito.
+
+> **Antes de habilitar um novo par:** confirme que a pool V4 existe na Base com `pool_fee` e `pool_tick_spacing` corretos, e que o produto `MEUTOKEN-USDT` existe no OKX Spot.
 
 ### Build e Execução
 
