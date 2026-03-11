@@ -1,6 +1,8 @@
 package com.uniswap.lab.app.config
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.uniswap.lab.cex.CexFeeProvider
+import com.uniswap.lab.cex.CexInventoryService
 import com.uniswap.lab.core.blockchain.WalletManager
 import com.uniswap.lab.core.config.ArbitrageProfileConfig
 import com.uniswap.lab.core.config.PairArbitrageProperties
@@ -8,22 +10,23 @@ import com.uniswap.lab.core.execution.ExecutionService
 import com.uniswap.lab.core.execution.HedgedExecutionService
 import com.uniswap.lab.core.inventory.PairInventoryService
 import com.uniswap.lab.core.inventory.SharedUsdcReserve
-import com.uniswap.lab.cex.CexInventoryService
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
-import com.uniswap.lab.cex.CexFeeProvider
-import com.uniswap.lab.core.monitor.PriceFeed
 import com.uniswap.lab.core.service.TelegramNotifier
+import com.uniswap.lab.domain.models.PairConfig
 import com.uniswap.lab.engine.ArbEngine
 import com.uniswap.lab.monitor.OkxPriceFeed
 import com.uniswap.lab.monitor.UniswapDexPriceFeed
 import jakarta.annotation.PreDestroy
+import java.math.BigDecimal
+import java.math.RoundingMode
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
-import java.util.concurrent.Executors
-import java.util.concurrent.ScheduledFuture
-import java.util.concurrent.TimeUnit
 
 /**
  * Factory de engines para pares alternativos (altcoins).
@@ -70,7 +73,7 @@ class PairEngineConfig(
 ) {
     private val log = LoggerFactory.getLogger(PairEngineConfig::class.java)
 
-    private var scheduler: java.util.concurrent.ScheduledExecutorService? = null
+    private val schedulers = mutableListOf<ScheduledExecutorService>()
     private val scheduledFutures = mutableListOf<ScheduledFuture<*>>()
 
     /**
@@ -119,13 +122,6 @@ class PairEngineConfig(
         // para que os preços passem a ser recebidos via eth_subscribe em vez de polling RPC.
         dexFeed.registerAltPairs(activePairs)
 
-        // Pool de threads: 1 thread por par ativo (sem contenção)
-        var threadIdx = 0
-        scheduler = Executors.newScheduledThreadPool(activePairs.size) { r ->
-            val pairId = activePairs.getOrNull(threadIdx++)?.id ?: "unknown"
-            Thread(r, "alt-arb-$pairId").also { it.isDaemon = true }
-        }
-
         return activePairs.map { pair ->
             val pairInventory = PairInventoryService(
                 pair          = pair,
@@ -153,9 +149,16 @@ class PairEngineConfig(
                 gasPriceGwei            = gasPriceGwei,
             )
 
-            val future = scheduler!!.scheduleWithFixedDelay(
+            // Thread dedicada por par: garante que o nome do thread nos logs
+            // sempre corresponde ao par que está sendo processado.
+            val pairScheduler = Executors.newSingleThreadScheduledExecutor { r ->
+                Thread(r, "arb-${pair.id}").also { it.isDaemon = true }
+            }
+            schedulers.add(pairScheduler)
+
+            val future = pairScheduler.scheduleWithFixedDelay(
                 { runEngine(engine) },
-                pair.tickIntervalMs,  // delay inicial = 1 tick (aguarda startup ETH)
+                pair.tickIntervalMs,  // delay inicial = 1 tick (aguarda startup)
                 pair.tickIntervalMs,
                 TimeUnit.MILLISECONDS,
             )
@@ -168,7 +171,7 @@ class PairEngineConfig(
     @PreDestroy
     fun shutdown() {
         scheduledFutures.forEach { it.cancel(false) }
-        scheduler?.shutdown()
+        schedulers.forEach { it.shutdown() }
         log.info("[MULTI-PAR] Engines alternativos encerrados.")
     }
 
@@ -199,7 +202,7 @@ class PairEngineConfig(
      * Falha no startup (fail-fast) é preferível a silêncio: uma pool com fee tier errado
      * nunca recebe eventos do [UniswapDexPriceFeed] e nunca retorna preço via [fetchDexPrice].
      */
-    private fun validateActivePairPools(activePairs: List<com.uniswap.lab.domain.models.PairConfig>) {
+    private fun validateActivePairPools(activePairs: List<PairConfig>) {
         if (activePairs.isEmpty()) return
         log.info("[MULTI-PAR] Validando pools V4 para {} par(es) ativo(s)...", activePairs.size)
 
@@ -221,7 +224,7 @@ class PairEngineConfig(
                         "({}) retornou sqrtPriceX96 > 0. Verifique se a pool existe na " +
                         "Uniswap V4 Base e se hooks-address está correto.",
                         pair.id,
-                        com.uniswap.lab.core.execution.ExecutionService.KNOWN_FEE_TIERS
+                        ExecutionService.KNOWN_FEE_TIERS
                             .map { (f, t) -> "fee=$f/tick=$t" },
                     )
                     failures.add("${pair.id}: pool ausente em todos os fee tiers")
@@ -237,7 +240,7 @@ class PairEngineConfig(
                         pair.id,
                         pair.poolFee, pair.poolTickSpacing,
                         discovery.feeTier, discovery.tickSpacing,
-                        discovery.price.setScale(4, java.math.RoundingMode.HALF_UP),
+                        discovery.price.setScale(4, RoundingMode.HALF_UP),
                     )
                     failures.add(
                         "${pair.id}: pool-fee=${pair.poolFee} no YAML, " +
@@ -249,10 +252,10 @@ class PairEngineConfig(
                     "[MULTI-PAR][{}] Pool V4 OK — fee={} ({}%)  tickSpacing={}  preço={} USDC",
                     pair.id,
                     discovery.feeTier,
-                    java.math.BigDecimal(discovery.feeTier)
-                        .divide(java.math.BigDecimal("10000"), 2, java.math.RoundingMode.HALF_UP),
+                    BigDecimal(discovery.feeTier)
+                        .divide(BigDecimal("10000"), 2, RoundingMode.HALF_UP),
                     discovery.tickSpacing,
-                    discovery.price.setScale(4, java.math.RoundingMode.HALF_UP),
+                    discovery.price.setScale(4, RoundingMode.HALF_UP),
                 )
             }
         }
@@ -278,7 +281,7 @@ class PairEngineConfig(
         try {
             sharedUsdc.fetchFreshBalance(wallet)
             log.info("[MULTI-PAR] USDC compartilhado inicializado: {} USDC",
-                sharedUsdc.currentBalance().setScale(2, java.math.RoundingMode.HALF_UP))
+                sharedUsdc.currentBalance().setScale(2, RoundingMode.HALF_UP))
         } catch (e: Exception) {
             log.warn("[MULTI-PAR] Falha ao inicializar saldo USDC compartilhado: {}", e.message)
         }
