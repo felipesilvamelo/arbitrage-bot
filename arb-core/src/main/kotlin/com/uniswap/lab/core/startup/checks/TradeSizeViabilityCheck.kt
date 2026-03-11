@@ -2,7 +2,7 @@ package com.uniswap.lab.core.startup.checks
 
 import com.uniswap.lab.cex.CexFeeProvider
 import com.uniswap.lab.core.config.ArbitrageProfileConfig
-import com.uniswap.lab.core.config.PairArbitrageProperties
+import com.uniswap.lab.core.config.PairConfigProvider
 import com.uniswap.lab.core.execution.ExecutionService
 import com.uniswap.lab.core.monitor.PriceFeed
 import com.uniswap.lab.core.startup.CheckResult
@@ -15,7 +15,7 @@ import java.math.RoundingMode
 
 @Component
 class TradeSizeViabilityCheck(
-    private val pairProps:      PairArbitrageProperties,
+    private val pairProps:      PairConfigProvider,
     private val execution:      ExecutionService,
     private val priceFeed:      PriceFeed,
     private val cexFeeProvider: CexFeeProvider,
