@@ -302,6 +302,26 @@ docker compose -f docker/docker-compose.arm.yml up -d
 
 As variáveis de conexão ficam em `.env.example` — copie para `.env` e preencha.
 
+### Alternativa: Supabase (sem Docker)
+
+Caso prefira usar o [Supabase](https://supabase.com) como banco gerenciado, o projeto inclui o profile `supabase` que sobrescreve apenas o datasource.
+
+> **Atenção:** use sempre o **connection pooler** do Supabase (hostname `aws-0-REGION.pooler.supabase.com`) — o hostname direto (`db.*.supabase.co`) só resolve IPv6 e não funciona em WSL2 nem em muitos ambientes de servidor.
+
+Adicione ao `.env`:
+
+```env
+SUPABASE_URL=jdbc:postgresql://aws-0-REGION.pooler.supabase.com:5432/postgres
+SUPABASE_USER=postgres.<project-ref>
+SUPABASE_PASSWORD=sua-senha
+```
+
+Execute com o profile ativo:
+
+```bash
+SPRING_PROFILES_ACTIVE=supabase ./gradlew :arb-app:bootRun
+```
+
 ---
 
 ## Configuração Rápida
