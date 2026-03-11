@@ -93,6 +93,11 @@ class PairEngineConfig(
     fun altArbEngines(sharedUsdc: SharedUsdcReserve): List<ArbEngine> {
         val activePairs = pairProps.activePairs()
 
+        // Registra os pools alt (ou lista vazia) e dispara a conexão WebSocket inicial.
+        // Deve ocorrer antes do early-return para garantir que o feed DEX seja conectado
+        // mesmo quando não há alt pairs ativos (EthArbEngine depende do feed).
+        dexFeed.registerAltPairs(activePairs)
+
         if (activePairs.isEmpty()) {
             log.info("[MULTI-PAR] Nenhum par alternativo ativo. " +
                 "Para ativar, defina 'enabled: true' em arbitrage.multi-pair.pairs no YAML.")
@@ -117,10 +122,6 @@ class PairEngineConfig(
 
         // Valida que cada par ativo tem pool V4 real on-chain com fee tier correto
         validateActivePairPools(activePairs)
-
-        // Registra os pool IDs dos pares alt no feed DEX WebSocket e reconecta
-        // para que os preços passem a ser recebidos via eth_subscribe em vez de polling RPC.
-        dexFeed.registerAltPairs(activePairs)
 
         return activePairs.map { pair ->
             val pairInventory = PairInventoryService(

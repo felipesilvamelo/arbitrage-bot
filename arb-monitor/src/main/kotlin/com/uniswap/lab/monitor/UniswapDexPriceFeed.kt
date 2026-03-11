@@ -4,7 +4,6 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.module.kotlin.registerKotlinModule
 import com.uniswap.lab.core.execution.TransactionFactory
 import com.uniswap.lab.domain.models.PairConfig
-import jakarta.annotation.PostConstruct
 import jakarta.annotation.PreDestroy
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -120,7 +119,6 @@ class UniswapDexPriceFeed(
     fun isStale(maxAgeMs: Long = STALE_TIMEOUT_MS): Boolean =
         System.currentTimeMillis() - lastUpdateMs.get() > maxAgeMs
 
-    @PostConstruct
     fun connect() {
         if (shuttingDown) return
         if (rpcUrl.isBlank()) {
@@ -259,7 +257,6 @@ class UniswapDexPriceFeed(
      * O pool ETH/USDC continua sendo assinado independentemente — não precisa ser passado aqui.
      */
     fun registerAltPairs(pairs: List<PairConfig>) {
-        if (pairs.isEmpty()) return
         pairs.forEach { pair ->
             val c0 = if (pair.baseIsToken0) pair.baseToken.address else pair.quoteToken.address
             val c1 = if (pair.baseIsToken0) pair.quoteToken.address else pair.baseToken.address
@@ -279,6 +276,7 @@ class UniswapDexPriceFeed(
      */
     fun latestPriceFor(pair: PairConfig): BigDecimal? {
         val poolIdHex = pairIdToPoolId[pair.id] ?: return null
+        if (isStaleFor(pair)) return null   // força fallback RPC se pool parou de emitir swaps
         return altPrices[poolIdHex]?.takeIf { it > BigDecimal.ZERO }
     }
 
