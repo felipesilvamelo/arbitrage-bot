@@ -73,7 +73,7 @@ class OkxTradeClient(
                 bodyMap["sz"]     = (quoteSize
                     ?: throw IllegalArgumentException("quoteSize required for BUY"))
                     .setScale(2, RoundingMode.DOWN).toPlainString()
-                bodyMap["tgtCcy"] = "quote_ccy"  // sz em USDC
+                bodyMap["tgtCcy"] = "quote_ccy"  // sz em USDT
             }
             else   -> throw IllegalArgumentException("side must be buy or sell, got: $side")
         }
@@ -96,7 +96,7 @@ class OkxTradeClient(
     }
 
     override fun getAccountBalance(currency: String): BigDecimal {
-        // OKX não tem conta "USD" — mapeia para USDT; USDC é buscado diretamente
+        // OKX não tem conta "USD" — mapeia para USDT; qualquer outra moeda é buscada diretamente
         val ccy = if (currency.equals("USD", ignoreCase = true)) "USDT" else currency
         val response = get("/api/v5/account/balance?ccy=$ccy")
         val root = objectMapper.readValue(response, OkxBalanceResponse::class.java)
@@ -168,7 +168,7 @@ class OkxTradeClient(
 
     override fun getTakerFeeRate(): BigDecimal? {
         return try {
-            val response = get("/api/v5/account/trade-fee?instType=SPOT&instId=ETH-USDC")
+            val response = get("/api/v5/account/trade-fee?instType=SPOT&instId=ETH-USDT")
             val root = objectMapper.readValue(response, OkxFeeRateResponse::class.java)
             if (root.code != "0") {
                 log.warn("[CEX] trade-fee retornou code={} msg={}", root.code, root.msg)

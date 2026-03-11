@@ -61,7 +61,7 @@ class PairArbitrageProperties {
         /** Token base (o que o bot compra/vende no DEX). */
         var baseToken: TokenProperties = TokenProperties(),
 
-        /** Token cotação — sempre USDC neste bot. */
+        /** Token cotação DEX — USDC on-chain (Base). CEX opera com USDT via cexTradingProductId. */
         var quoteToken: TokenProperties = TokenProperties(
             symbol  = "USDC",
             address = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
@@ -82,16 +82,16 @@ class PairArbitrageProperties {
         // ── CEX ──────────────────────────────────────────────────────────────
 
         /**
-         * Produto da Advanced Trade API para COLOCAÇÃO DE ORDENS.
-         * Ex: "LINK-USDC", "CBETH-USDC"
-         * ⚠ Verifique disponibilidade em: https://api.coinbase.com/api/v3/brokerage/products
+         * Produto da OKX Spot API para COLOCAÇÃO DE ORDENS.
+         * OKX não tem pares USDC — usar USDT.
+         * Ex: "LINK-USDT", "ETH-USDT"
          */
         var cexTradingProductId: String = "",
 
         /**
-         * Produto do WebSocket exchange para LEITURA DE PREÇO.
-         * Usa USD (não USDC) — o exchange WebSocket não tem pares USDC.
-         * Ex: "LINK-USD", "CBETH-USD"
+         * Produto do WebSocket OKX para LEITURA DE PREÇO.
+         * Usar USDT — mesmos instrumentos da trading API.
+         * Ex: "LINK-USDT", "ETH-USDT"
          */
         var cexPriceFeedProductId: String = "",
 
@@ -106,7 +106,7 @@ class PairArbitrageProperties {
         /** USDC mínimo na carteira DEX para disparar DEX_BUY. */
         var minQuoteToBuy: BigDecimal = BigDecimal("20.00"),
 
-        /** USDC mínimo a manter na Coinbase após cada trade. */
+        /** USDT mínimo a manter na OKX após cada trade. */
         var minCexQuoteReserve: BigDecimal = BigDecimal("20.00"),
 
         /** Quantidade mínima do token base a manter na Coinbase. */
@@ -123,8 +123,8 @@ class PairArbitrageProperties {
         var tradeSizeUsd: BigDecimal? = null,
 
         /**
-         * Casas decimais aceitas pela Coinbase para o base token (base_increment).
-         * Ex: AERO/UNI/MORPHO = 2, cbBTC = 6. Padrão: 2.
+         * Casas decimais aceitas pela OKX para o base token (lot size).
+         * Ex: LINK/UNI = 2, BTC = 6. Padrão: 2.
          */
         var cexBaseDecimals: Int = 2,
 
