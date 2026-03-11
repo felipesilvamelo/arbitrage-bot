@@ -148,7 +148,7 @@ class OkxPriceFeed(
         return price
     }
 
-    fun getLatestPriceFor(productId: String): BigDecimal? = prices[productId]
+    override fun getLatestPriceFor(productId: String): BigDecimal? = prices[productId]
 
     private fun scheduleReconnect() {
         if (shuttingDown) return
