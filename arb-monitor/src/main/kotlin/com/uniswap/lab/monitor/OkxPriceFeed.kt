@@ -24,7 +24,7 @@ import java.util.concurrent.atomic.AtomicReference
 /**
  * Feed de preço CEX via WebSocket público da OKX.
  *
- * - Canal "tickers" para ETH-USDC, LINK-USDC, UNI-USDC
+ * - Canal "tickers" para ETH-USDT, LINK-USDT, UNI-USDT
  * - Keep-alive: ping a cada 25s (resposta "pong" ignorada)
  * - Reconexão automática com backoff exponencial (5s → 60s)
  * - Guard de preço stale: [getLatestPrice] retorna null se tick > 30s atrás
@@ -38,15 +38,15 @@ class OkxPriceFeed(
     private val log = LoggerFactory.getLogger(OkxPriceFeed::class.java)
     private val mapper = ObjectMapper().registerKotlinModule()
 
-    /** Preços mais recentes indexados por instId (ex: "ETH-USDC"). */
+    /** Preços mais recentes indexados por instId (ex: "ETH-USDT"). */
     private val prices = ConcurrentHashMap<String, BigDecimal>()
 
     private val latestPrice: AtomicReference<BigDecimal?> = AtomicReference(null)
 
-    /** Epoch ms do último tick ETH-USDC recebido — usado pelo stale guard. */
+    /** Epoch ms do último tick ETH-USDT recebido — usado pelo stale guard. */
     private val lastPriceUpdateMs = AtomicLong(0L)
 
-    /** Callback invocado a cada tick ETH-USDC recebido. */
+    /** Callback invocado a cada tick ETH-USDT recebido. */
     var onPriceUpdate: ((BigDecimal) -> Unit)? = null
 
     @Volatile private var reconnectAttempt = 0
@@ -57,7 +57,7 @@ class OkxPriceFeed(
     }
 
     companion object {
-        private val DEFAULT_PRODUCTS = listOf("ETH-USDC", "LINK-USDC", "UNI-USDC")
+        private val DEFAULT_PRODUCTS = listOf("ETH-USDT", "LINK-USDT", "UNI-USDT")
         private const val STALE_TIMEOUT_MS = 30_000L
         private const val MAX_RECONNECT_DELAY_MS = 60_000L
         private const val PING_INTERVAL_S = 25L
@@ -107,7 +107,7 @@ class OkxPriceFeed(
                     val rawPrice = dataArr.firstOrNull()?.get("last")?.asText() ?: return
                     val price = BigDecimal(rawPrice)
                     prices[instId] = price
-                    if (instId == "ETH-USDC") {
+                    if (instId == "ETH-USDT") {
                         latestPrice.set(price)
                         lastPriceUpdateMs.set(System.currentTimeMillis())
                         onPriceUpdate?.invoke(price)

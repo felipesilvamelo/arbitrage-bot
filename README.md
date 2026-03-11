@@ -61,14 +61,14 @@ O resultado é **delta-neutro**: a exposição líquida ao ativo após cada trad
 ### Execução de Arbitragem
 - **Hedge delta-neutro**: executa compra/venda simultânea DEX+CEX, mantendo exposição direcional zero ao ativo
 - **Dual-leg paralela**: perna DEX em background thread, perna CEX síncrona — ambas confirmadas antes de contabilizar lucro
-- **Multi-par**: suporta ETH/USDC, LINK/USDC, UNI/USDC e qualquer par ERC-20/USDC configurável via YAML
+- **Multi-par**: suporta ETH/USDC, LINK/USDC, UNI/USDC e qualquer par ERC-20/USDC configurável via YAML (perna DEX em USDC on-chain; perna CEX em USDT na OKX)
 - **Guard de spread fresco**: re-verifica o spread imediatamente antes de assinar a transação — protege contra stale prices
 
 ### Segurança e Proteção de Capital
 - **Kill-switch automático**: desativa o engine após N reverts consecutivos (configurável: `arbitrage.max-consecutive-reverts`)
 - **Simulação pre-execução**: toda transação DEX passa por `eth_call` antes do envio — reverts detectados sem custo de gás
 - **Reserva de gás**: mantém ETH mínimo intocável para garantir capacidade de execução (`gasReserveEth` por par)
-- **Reserva CEX mínima**: protege saldo mínimo OKX para cobrir variações pós-ordem (`min-cex-usd-reserve`, `min-cex-eth-reserve`)
+- **Reserva CEX mínima**: protege saldo mínimo OKX (USDT) para cobrir variações pós-ordem (`min-cex-usd-reserve`, `min-cex-eth-reserve`)
 - **Idempotência CEX via clientOrderId**: UUID gerado antes da ordem — em crash/retry nunca duplica a order na corretora
 - **Cooldown entre trades**: intervalo mínimo configurável entre execuções (`cooldown-between-trades-ms`)
 
@@ -85,9 +85,9 @@ O resultado é **delta-neutro**: a exposição líquida ao ativo após cada trad
 - **Tabela de startup runs**: rastreia cada inicialização com resultado dos preflight checks
 
 ### Inventário e Rebalanceamento
-- **Pool USDC compartilhado (lock-free)**: `SharedUsdcReserve` usa AtomicLong + CAS para arbitrar USDC entre engines concorrentes sem locks
-- **Rebalanceamento automático CEX**: verifica periodicamente (padrão: 5 min) se o portfólio está desequilibrado e corrige via ordem de mercado na CEX
-- **Target allocation configurável**: define a % alvo ETH/USDC (`inventory.rebalance.target-eth-pct`)
+- **Pool USDC compartilhado (lock-free)**: `SharedUsdcReserve` usa AtomicLong + CAS para arbitrar USDC (DEX) entre engines concorrentes sem locks
+- **Rebalanceamento automático CEX**: verifica periodicamente (padrão: 5 min) se o portfólio está desequilibrado e corrige via ordem de mercado na CEX (USDT)
+- **Target allocation configurável**: define a % alvo ETH/USDT na CEX (`inventory.rebalance.target-eth-pct`)
 - **Floor dinâmico por trade**: calcula spread mínimo necessário considerando gas real, pool fee do par e taker fee OKX em tempo real
 
 ### Monitoramento
@@ -254,7 +254,7 @@ Antes de rodar o bot, verifique os itens abaixo:
 | **JDK 21+**                      | O projeto compila e roda em Java 21. Recomendado: Eclipse Temurin ou GraalVM CE 21                     |
 | **Docker e Docker Compose**      | Para subir PostgreSQL localmente via `docker compose -f docker/docker-compose.x86.yml up -d`. Versão mínima: Compose v2 |
 | **Conta OKX com API Key**        | API Key do tipo **Trade** com permissões de leitura e execução de ordens Spot. Anote key, secret e passphrase |
-| **Carteira Base com ETH e USDC** | Carteira EOA com chave privada exportável. Saldo recomendado: ≥ 0,05 ETH para gas + USDC para trading  |
+| **Carteira Base com ETH e USDC** | Carteira EOA com chave privada exportável. Saldo recomendado: ≥ 0,05 ETH para gas + USDC para trading (DEX) + USDT na OKX (CEX) |
 | **URL RPC Base**                 | Endpoint HTTP ou WSS da rede Base (chain ID 8453). Recomendado: Alchemy, Infura ou nó próprio          |
 | **Telegram Bot (opcional)**      | Crie um bot via @BotFather e obtenha token + chat ID para receber notificações                          |
 
@@ -270,7 +270,7 @@ O `StartupHealthCheck` executa 6 verificações independentes antes de iniciar o
 |--------------------------|-------------------------------------------------------------------------|----------|
 | **RPC Connectivity**     | Conecta ao endpoint Base e lê o número do bloco atual                  | Sim      |
 | **Wallet Balance**       | Confirma que a carteira tem ETH suficiente para ao menos uma execução   | Sim      |
-| **CEX API**              | Autentica na OKX e consulta saldos — valida key, secret e passphrase   | Sim      |
+| **CEX API**              | Autentica na OKX e consulta saldos ETH e USDT — valida key, secret e passphrase | Sim      |
 | **Price Feed**           | Aguarda o primeiro tick de preço DEX e CEX — confirma feeds ativos      | Sim      |
 | **Taker Fee**            | Busca a taker fee real da OKX e compara com `okx.taker-fee-pct`        | Não      |
 | **Trade Size Viability** | Calcula se o trade size configurado gera lucro líquido positivo         | Não      |
@@ -323,6 +323,9 @@ DB_PASSWORD=...
 
 ### Adicionar Novo Par (application.yml)
 
+> **Atenção:** a perna DEX usa USDC on-chain (Base); a perna CEX usa USDT na OKX.
+> `quote-token` refere-se ao token DEX. `cex-trading-product-id` e `cex-price-feed-product-id` devem usar o sufixo `-USDT`.
+
 ```yaml
 arbitrage:
   multi-pair:
@@ -339,8 +342,8 @@ arbitrage:
           decimals: 6
         pool-fee:          500
         pool-tick-spacing: 10
-        cex-trading-product-id:    "MEUTOKEN-USDC"
-        cex-price-feed-product-id: "MEUTOKEN-USDC"
+        cex-trading-product-id:    "MEUTOKEN-USDT"   # OKX só tem pares USDT
+        cex-price-feed-product-id: "MEUTOKEN-USDT"
         gas-reserve-eth:       0.010
         min-quote-to-buy:      20.00
         min-cex-quote-reserve: 20.00
@@ -349,7 +352,7 @@ arbitrage:
         min-net-profit-usd:    0.10
 ```
 
-> **Antes de habilitar um novo par:** confirme que a pool V4 existe na Base com o `pool-fee` e `pool-tick-spacing` corretos, e que o produto CEX existe no OKX Spot.
+> **Antes de habilitar um novo par:** confirme que a pool V4 existe na Base com o `pool-fee` e `pool-tick-spacing` corretos, e que o produto `MEUTOKEN-USDT` existe no OKX Spot.
 
 ### Build e Execução
 

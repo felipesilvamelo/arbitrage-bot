@@ -388,7 +388,7 @@ class ArbEngine(
                     .add(pair.minCexQuoteReserve)
                     .setScale(2, RoundingMode.HALF_UP)
                 val ok = snap.usdBalance >= required
-                if (!ok) log.warn("[{}] CEX USDC insuficiente — disp={} req={}",
+                if (!ok) log.warn("[{}] CEX USDT insuficiente — disp={} req={}",
                     pair.id, snap.usdBalance.setScale(2, RoundingMode.HALF_UP), required)
                 ok
             }

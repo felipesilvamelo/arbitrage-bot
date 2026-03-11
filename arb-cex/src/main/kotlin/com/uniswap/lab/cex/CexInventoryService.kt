@@ -31,7 +31,7 @@ class CexInventoryService(
     val cachedEth: BigDecimal get() = _cachedEth
     val cachedUsd: BigDecimal get() = _cachedUsd
 
-    /** Cache de saldo por símbolo de token (para pares altcoin além de ETH/USDC). */
+    /** Cache de saldo por símbolo de token (para pares altcoin além de ETH/USDT). */
     private val tokenBalanceCache = ConcurrentHashMap<String, BigDecimal>()
 
     /**
@@ -41,7 +41,7 @@ class CexInventoryService(
     fun refreshBalances(): CexSnapshot? {
         return try {
             val eth = client.getAccountBalance("ETH")
-            val usd = client.getAccountBalance("USDC")
+            val usd = client.getAccountBalance("USDT")
             _cachedEth = eth
             _cachedUsd = usd
             CexSnapshot(ethBalance = eth, usdBalance = usd)

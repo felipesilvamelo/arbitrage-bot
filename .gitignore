@@ -18,6 +18,7 @@ target/
 local.properties
 application-*.yml
 !application.yml
+!application-supabase.yml
 # Se o seu application.yml ainda tem chaves hardcoded, use a linha abaixo:
 # application.yml
 
