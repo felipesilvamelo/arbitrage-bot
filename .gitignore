@@ -5,6 +5,8 @@ out/
 .idea/
 .claude/
 .kotlin/
+.scripts/
+.contracts/
 *.iml
 *.iws
 *.ipr

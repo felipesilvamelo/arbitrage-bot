@@ -3,7 +3,7 @@ version: "3.9"
 services:
   postgres:
     image: postgres:16
-    platform: linux/arm64          # AWS Graviton2/3 — remover se usar x86
+    platform: linux/arm64
     container_name: arbbot-postgres
     restart: unless-stopped
     environment:
@@ -20,19 +20,6 @@ services:
       timeout: 5s
       retries: 5
       start_period: 20s
-
-  adminer:
-    image: adminer:4
-    platform: linux/arm64          # remover se usar x86
-    container_name: arbbot-adminer
-    restart: unless-stopped
-    ports:
-      - "8080:8080"
-    depends_on:
-      postgres:
-        condition: service_healthy
-    environment:
-      ADMINER_DEFAULT_SERVER: postgres
 
 volumes:
   postgres_data:
