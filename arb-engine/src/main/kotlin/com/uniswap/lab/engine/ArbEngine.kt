@@ -53,6 +53,7 @@ class ArbEngine(
 
     @Volatile private var lastTradeTime          = 0L
     @Volatile private var lastSkipLogTime        = 0L
+    @Volatile private var lastFloorLogTime       = 0L
     @Volatile private var lastStatusLogTime      = 0L
     @Volatile private var consecutiveReverts     = 0
     @Volatile private var cooldownUntil          = 0L
@@ -157,7 +158,7 @@ class ArbEngine(
         val minNetProfit = pair.minNetProfitUsd ?: settings.minNetProfitUsd
         val dynamicFloor = pairInventory.calculateDynamicMinSpread(
             tradeSizeUsd, gasCostUsd, poolFeeUsd, cexFeeUsd, pair.minNetProfitUsd)
-        if (spread <= dynamicFloor) return
+        if (spread <= dynamicFloor) { logSkipFloor(side, spread, dynamicFloor); return }
 
         val profitUsd      = spread.multiply(cexPrice).multiply(tradeSizeBase).setScale(4, RoundingMode.HALF_UP)
         val priceImpactUsd = computePriceImpact(tradeSizeUsd, dexPrice, direction)
@@ -419,6 +420,20 @@ class ArbEngine(
         if (now - lastStatusLogTime < STATUS_LOG_INTERVAL_MS) return
         lastStatusLogTime = now
         log.info("[{}] Aguardando {} para operar", pair.id, assetNeeded)
+    }
+
+    private fun logSkipFloor(side: String, spread: BigDecimal, floor: BigDecimal) {
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - lastFloorLogTime < SKIP_LOG_INTERVAL_MS) return
+        lastFloorLogTime = nowMs
+        val gap = spread.subtract(floor).multiply(HUNDRED).setScale(4, RoundingMode.HALF_UP)
+        log.info(
+            "SKIP[FLOOR][{}]  side={}  spread={}%  floor={}%  gap={}%",
+            pair.id, side,
+            spread.multiply(HUNDRED).setScale(4, RoundingMode.HALF_UP),
+            floor.multiply(HUNDRED).setScale(4, RoundingMode.HALF_UP),
+            gap,
+        )
     }
 
     private fun logSkipMargin(

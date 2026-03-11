@@ -279,6 +279,7 @@ class UniswapDexPriceFeed(
      */
     fun latestPriceFor(pair: PairConfig): BigDecimal? {
         val poolIdHex = pairIdToPoolId[pair.id] ?: return null
+        if (isStaleFor(pair)) return null   // força fallback RPC se pool parou de emitir swaps
         return altPrices[poolIdHex]?.takeIf { it > BigDecimal.ZERO }
     }
 
