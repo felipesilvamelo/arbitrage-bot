@@ -113,8 +113,8 @@ class ArbEngine(
                 if (pair.baseIsNativeEth) {
                     baseBalance = try { pairInventory.getBaseBalance() }
                         catch (e: Exception) { return }
-                    val usable = baseBalance.subtract(pair.gasReserveEth).max(BigDecimal.ZERO)
-                    if (usable <= BigDecimal.ZERO) {
+                    // getBaseBalance() já desconta gasReserveEth para ETH nativo
+                    if (baseBalance <= BigDecimal.ZERO) {
                         val minStr = pair.tradeSizeUsd
                             ?.divide(cexPrice, pair.baseToken.decimals, RoundingMode.UP)
                             ?.let { " (mín: ~${it.stripTrailingZeros().toPlainString()} ${pair.baseToken.symbol} ≈ \$${pair.tradeSizeUsd!!.setScale(2, RoundingMode.HALF_UP)})" }
@@ -141,11 +141,11 @@ class ArbEngine(
         val tradeSizeBase: BigDecimal = when (direction) {
             TradeDirection.DEX_SELL -> {
                 if (pair.baseIsNativeEth) {
-                    val usable = baseBalance.subtract(pair.gasReserveEth).max(BigDecimal.ZERO)
+                    // baseBalance já é líquido (gasReserveEth descontado por getBaseBalance())
                     if (fixedTradeUsd != null)
-                        fixedTradeUsd.divide(cexPrice, pair.baseToken.decimals, RoundingMode.DOWN).min(usable)
+                        fixedTradeUsd.divide(cexPrice, pair.baseToken.decimals, RoundingMode.DOWN).min(baseBalance)
                     else
-                        usable.multiply(defaults.tradeSizeFactor).setScale(pair.baseToken.decimals, RoundingMode.DOWN)
+                        baseBalance.multiply(defaults.tradeSizeFactor).setScale(pair.baseToken.decimals, RoundingMode.DOWN)
                 } else {
                     // ERC-20: tamanho do trade deriva de tradeSizeUsd ou tradeSizeFactor sobre USDC disponível na CEX
                     if (fixedTradeUsd != null)
