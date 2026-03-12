@@ -430,8 +430,12 @@ class ArbEngine(
                     .setScale(2, RoundingMode.HALF_UP)
                 val shortfallUsdt = required.subtract(snap.usdBalance).max(BigDecimal.ZERO)
                 if (shortfallUsdt <= BigDecimal.ZERO) return true
+                // Shortfall residual < $1: buffer de 1% em 'required' cobre o slippage — prossegue
+                if (shortfallUsdt < BigDecimal.ONE) return true
 
-                val baseToSell = shortfallUsdt.divide(cexPrice, pair.cexBaseDecimals, RoundingMode.UP)
+                // +0.5% sobre o shortfall para absorver spread bid/ask da ordem de mercado
+                val baseToSell = shortfallUsdt.multiply(BigDecimal("1.005"))
+                    .divide(cexPrice, pair.cexBaseDecimals, RoundingMode.UP)
                 val baseAvail = cexInventory.getBaseBalance(pair.baseToken.symbol) ?: return false
                 if (baseAvail < baseToSell) {
                     log.warn("[{}][OPP_CONV] CEX sem {} suficiente para vender (disp={} req={})",
@@ -476,8 +480,11 @@ class ArbEngine(
                 val baseAvail = cexInventory.getBaseBalance(pair.baseToken.symbol) ?: BigDecimal.ZERO
                 val shortfallBase = required.subtract(baseAvail).max(BigDecimal.ZERO)
                 if (shortfallBase <= BigDecimal.ZERO) return true
+                // Shortfall residual em USD < $1: buffer de 1% em 'required' cobre — prossegue
+                if (shortfallBase.multiply(cexPrice) < BigDecimal.ONE) return true
 
-                val shortfallUsd = shortfallBase.multiply(cexPrice)
+                // +0.5% no shortfall para absorver spread ask/bid da ordem de mercado
+                val shortfallUsd = shortfallBase.multiply(BigDecimal("1.005")).multiply(cexPrice)
                     .multiply(BigDecimal("1.01")).setScale(2, RoundingMode.UP)
                 val snap = cexInventory.snapshot() ?: return false
                 if (snap.usdBalance < shortfallUsd) {
