@@ -63,6 +63,7 @@ class ArbEngine(
     @Volatile private var consecutiveReverts     = 0
     @Volatile private var cooldownUntil          = 0L
     @Volatile private var lastCexBaseRefreshMs   = 0L
+    @Volatile private var lastCexQuoteRefreshMs  = 0L
 
     // Timestamps de rate-limit para cada motivo de skip genérico (NO_CEX_PRICE, etc.)
     private val lastSkipLogTimes = ConcurrentHashMap<String, Long>()
@@ -116,14 +117,18 @@ class ArbEngine(
                 val usable = if (pair.baseIsNativeEth) baseBalance
                              else baseBalance.subtract(pair.gasReserveEth).max(BigDecimal.ZERO)
                 if (usable <= BigDecimal.ZERO) {
-                    logStatusIfDue("${pair.baseToken.symbol}")
+                    val minStr = pair.tradeSizeUsd
+                        ?.divide(cexPrice, pair.baseToken.decimals, RoundingMode.UP)
+                        ?.let { " (mín: ~${it.stripTrailingZeros().toPlainString()} ${pair.baseToken.symbol} ≈ \$${pair.tradeSizeUsd!!.setScale(2, RoundingMode.HALF_UP)})" }
+                        ?: ""
+                    logStatusIfDue("DEX sem ${pair.baseToken.symbol} — saldo: ${baseBalance.setScale(6, RoundingMode.DOWN)}$minStr")
                     return
                 }
             }
             TradeDirection.DEX_BUY -> {
                 usdcBalance = pairInventory.currentUsdcBalance()
                 if (usdcBalance < pair.minQuoteToBuy) {
-                    logStatusIfDue("USDC (min: ${pair.minQuoteToBuy.toPlainString()})")
+                    logStatusIfDue("DEX sem USDC suficiente — saldo: \$${usdcBalance.setScale(2, RoundingMode.DOWN)} (mín: \$${pair.minQuoteToBuy.setScale(2, RoundingMode.HALF_UP)})")
                     return
                 }
                 baseBalance = BigDecimal.ZERO
@@ -394,9 +399,14 @@ class ArbEngine(
         tradeSizeBase: BigDecimal,
         cexPrice: BigDecimal,
     ): Boolean {
-        val snap = cexInventory.snapshot() ?: run { cexInventory.refreshBalances() ?: return false }
         return when (direction) {
             TradeDirection.DEX_SELL -> {
+                val now = System.currentTimeMillis()
+                if (now - lastCexQuoteRefreshMs > 30_000L) {
+                    cexInventory.refreshBalances()
+                    lastCexQuoteRefreshMs = now
+                }
+                val snap = cexInventory.snapshot() ?: return false
                 val required = tradeSizeBase.multiply(cexPrice)
                     .multiply(BigDecimal("1.01"))
                     .add(pair.minCexQuoteReserve)
@@ -425,11 +435,11 @@ class ArbEngine(
         }
     }
 
-    private fun logStatusIfDue(assetNeeded: String) {
+    private fun logStatusIfDue(message: String) {
         val now = System.currentTimeMillis()
         if (now - lastStatusLogTime < loggingConfig.statusLogIntervalMs) return
         lastStatusLogTime = now
-        log.info("[{}] Aguardando {} para operar", pair.id, assetNeeded)
+        log.info("[{}] {}", pair.id, message)
     }
 
     private fun logSkipFloor(side: String, spread: BigDecimal, floor: BigDecimal) {
