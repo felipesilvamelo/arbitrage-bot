@@ -2,6 +2,7 @@ package com.uniswap.lab.engine
 
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.uniswap.lab.cex.CexFeeProvider
+import com.uniswap.lab.core.config.ArbitrageLoggingConfig
 import com.uniswap.lab.core.execution.ExecutionService
 import com.uniswap.lab.core.execution.HedgedExecutionService
 import com.uniswap.lab.core.inventory.PairInventoryService
@@ -20,6 +21,7 @@ import org.slf4j.LoggerFactory
 import java.math.BigDecimal
 import java.math.BigInteger
 import java.math.RoundingMode
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Engine de arbitragem hedge delta-neutro para qualquer par ERC-20/USDC.
@@ -48,6 +50,7 @@ class ArbEngine(
     private val cexFeeProvider:         CexFeeProvider,
     private val cooldownBetweenTradesMs: Long       = 3_000L,
     private val gasPriceGwei:           Double     = 0.1,
+    private val loggingConfig:          ArbitrageLoggingConfig = ArbitrageLoggingConfig(),
 ) {
     private val log = LoggerFactory.getLogger("ArbEngine[${pair.id}]")
 
@@ -58,6 +61,9 @@ class ArbEngine(
     @Volatile private var consecutiveReverts     = 0
     @Volatile private var cooldownUntil          = 0L
     @Volatile private var lastCexBaseRefreshMs   = 0L
+
+    // Timestamps de rate-limit para cada motivo de skip genérico (NO_CEX_PRICE, etc.)
+    private val lastSkipLogTimes = ConcurrentHashMap<String, Long>()
 
     @Volatile private var cachedLiquidity:      BigInteger? = null
     @Volatile private var liquidityFetchedAtMs: Long        = 0L
@@ -70,8 +76,6 @@ class ArbEngine(
         private val WEI_PER_ETH = BigDecimal("1e18")
         private val HUNDRED     = BigDecimal("100")
 
-        private const val SKIP_LOG_INTERVAL_MS   = 5_000L
-        private const val STATUS_LOG_INTERVAL_MS = 600_000L
         private const val LIQUIDITY_TTL_MS = 30_000L
     }
 
@@ -80,11 +84,12 @@ class ArbEngine(
         if (now < cooldownUntil) return
         if (now - lastTradeTime < cooldownBetweenTradesMs) return
 
-        val cexPrice = priceFeed.getLatestPriceFor(pair.cexPriceFeedProductId) ?: return
+        val cexPrice = priceFeed.getLatestPriceFor(pair.cexPriceFeedProductId)
+            ?: run { logSkipIfDue("NO_CEX_PRICE", "preço CEX (${pair.cexPriceFeedProductId}) indisponível — aguardando feed OKX"); return }
         val start    = System.currentTimeMillis()
         val dexPrice = dexFeed.latestPriceFor(pair)
             ?: execution.withRetry("fetchDexPrice[${pair.id}]") { execution.fetchDexPrice(pair) }
-            ?: return
+            ?: run { logSkipIfDue("NO_DEX_PRICE", "preço DEX indisponível — sem dado WebSocket nem RPC"); return }
 
         val spread    = cexPrice.subtract(dexPrice).abs().divide(cexPrice, 8, RoundingMode.HALF_UP)
         val direction = TradeDirection.from(cexPrice, dexPrice)
@@ -141,7 +146,10 @@ class ArbEngine(
                 else return
             }
         }
-        if (tradeSizeBase <= BigDecimal.ZERO) return
+        if (tradeSizeBase <= BigDecimal.ZERO) {
+            logSkipIfDue("ZERO_SIZE", "tradeSizeBase=0 — saldo disponível insuficiente para o fator configurado")
+            return
+        }
 
         val tradeSizeUsd = when (direction) {
             TradeDirection.DEX_BUY  -> tradeSizeBase.multiply(dexPrice)
@@ -417,14 +425,15 @@ class ArbEngine(
 
     private fun logStatusIfDue(assetNeeded: String) {
         val now = System.currentTimeMillis()
-        if (now - lastStatusLogTime < STATUS_LOG_INTERVAL_MS) return
+        if (now - lastStatusLogTime < loggingConfig.statusLogIntervalMs) return
         lastStatusLogTime = now
         log.info("[{}] Aguardando {} para operar", pair.id, assetNeeded)
     }
 
     private fun logSkipFloor(side: String, spread: BigDecimal, floor: BigDecimal) {
+        if (!loggingConfig.skipLogsEnabled) return
         val nowMs = System.currentTimeMillis()
-        if (nowMs - lastFloorLogTime < SKIP_LOG_INTERVAL_MS) return
+        if (nowMs - lastFloorLogTime < loggingConfig.skipLogIntervalMs) return
         lastFloorLogTime = nowMs
         val gap = spread.subtract(floor).multiply(HUNDRED).setScale(4, RoundingMode.HALF_UP)
         log.info(
@@ -446,8 +455,9 @@ class ArbEngine(
         tradeSize:      BigDecimal,
         cexPrice:       BigDecimal,
     ) {
+        if (!loggingConfig.skipLogsEnabled) return
         val nowMs = System.currentTimeMillis()
-        if (nowMs - lastSkipLogTime < SKIP_LOG_INTERVAL_MS) return
+        if (nowMs - lastSkipLogTime < loggingConfig.skipLogIntervalMs) return
         lastSkipLogTime = nowMs
         val slipTag = if (netProfitUsd <= BigDecimal.ZERO) "  ⚠SLIP<0" else ""
         log.warn(
@@ -457,5 +467,18 @@ class ArbEngine(
             profitUsd, totalCostUsd, slipTag,
             priceImpactUsd, netProfitUsd,
         )
+    }
+
+    /**
+     * Loga um motivo de skip genérico com rate-limit por [reason].
+     * Silencioso se [ArbitrageLoggingConfig.skipLogsEnabled] = false.
+     */
+    private fun logSkipIfDue(reason: String, detail: String) {
+        if (!loggingConfig.skipLogsEnabled) return
+        val now = System.currentTimeMillis()
+        val last = lastSkipLogTimes[reason] ?: 0L
+        if (now - last < loggingConfig.skipLogIntervalMs) return
+        lastSkipLogTimes[reason] = now
+        log.info("SKIP[{}][{}]  {}", reason, pair.id, detail)
     }
 }

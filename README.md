@@ -83,6 +83,7 @@ O resultado é **delta-neutro**: a exposição líquida ao ativo após cada trad
 - **Versionamento de schema com Flyway**: migrações versionadas, rollback seguro
 - **HedgeJournal em PostgreSQL**: registro durável de ordens CEX pendentes — sobrevive a crashes e reinicializações
 - **Tabela de startup runs**: rastreia cada inicialização com resultado dos preflight checks
+- **Snapshots de equity no startup**: tabela `equity_snapshots` registra saldo DEX (USDC), saldo CEX (ETH + USDT) e patrimônio total em USD a cada restart — permite rastrear evolução do capital entre sessões
 - **Configuração de pares em PostgreSQL**: tabela `pair_configs` substitui o bloco YAML — adicionar, editar ou desativar pares sem alterar código
 
 ### Inventário e Rebalanceamento
@@ -95,6 +96,7 @@ O resultado é **delta-neutro**: a exposição líquida ao ativo após cada trad
 - **Notificações Telegram**: alerta em cada trade executado com lucro, spread capturado, hash da tx e patrimônio atualizado
 - **Heartbeat diagnóstico**: emite métricas periódicas de equity e latência (configurável, desligado por padrão)
 - **Structured logging**: eventos em JSON — `TRADE_DISPATCHING`, `TRADE_REVERT`, `HEDGE_SUCCESS` — para ingestão em log aggregators
+- **Skip logging**: loga o motivo de cada tick descartado — `SKIP[NO_CEX_PRICE]`, `SKIP[NO_DEX_PRICE]`, `SKIP[ZERO_SIZE]`, `SKIP[FLOOR]`, `SKIP[MARGIN]` — controlável via YAML
 
 ### Configuração e Operação
 - **Perfis de estratégia**: `CONSERVATIVE` / `MODERATE` / `AGGRESSIVE` — ajustam trade size, lucro mínimo e slippage tolerance
@@ -208,7 +210,7 @@ dynamicFloor = (gasCostUsd + poolFeeUsd + cexFeeUsd + minNetProfitUsd) / tradeSi
 dynamicFloor = $0,38 / $200 = 0,19%
 ```
 
-Portanto, neste exemplo o spread observado precisa ser **≥ 0,19%** para que o trade seja despachado. Spreads menores são descartados silenciosamente no guard de viabilidade.
+Portanto, neste exemplo o spread observado precisa ser **≥ 0,19%** para que o trade seja despachado. Spreads menores geram um `SKIP[FLOOR]` nos logs (com o gap em %) e o tick é descartado.
 
 > **Fallback**: se `tradeSizeUsd ≤ 0` (saldo insuficiente para calcular), o bot usa `MIN_SPREAD_PCT = 0,15%` como piso absoluto.
 
@@ -224,7 +226,7 @@ Portanto, neste exemplo o spread observado precisa ser **≥ 0,19%** para que o 
 | `arb-cex`         | Cliente OKX: `OkxTradeClient`, `CexFeeProvider`, `CexInventoryService`                                    |
 | `arb-core`        | Serviços de infraestrutura: execução DEX/CEX, inventário, rebalanceamento, preflight checks               |
 | `arb-engine`      | Engine de arbitragem multi-par (`ArbEngine`) — instanciado por par via `PairEngineConfig`                 |
-| `arb-persistence` | PostgreSQL + Flyway: adaptadores JPA para `TradeRepository`, `HedgeRepository` e `PairConfigService`      |
+| `arb-persistence` | PostgreSQL + Flyway: adaptadores JPA para `TradeRepository`, `HedgeRepository`, `PairConfigService` e `EquityRecordingService` |
 | `arb-monitor`     | Feeds de preço: WebSocket OKX (`OkxPriceFeed`), eventos DEX (`UniswapDexPriceFeed`)                       |
 | `arb-app`         | Bootstrap Spring Boot, `PairEngineConfig`, `TelegramService`                                              |
 
@@ -413,6 +415,38 @@ O bot emite eventos de log com campos padronizados para facilitar ingestão em s
 | `KILL_SWITCH_ACTIVATED` | Limite de reverts consecutivos atingido                       | `maxReverts`, `lastRevertReason`               |
 | `PREFLIGHT_RESULT`      | Resultado de cada check no startup                            | `checkName`, `passed`, `critical`, `message`   |
 | `HEARTBEAT`             | Emitido periodicamente pelo `DiagnosticHeartbeat`             | `equity`, `latencyMs`, `tradesTotal`, `uptime` |
+
+### Skip logging
+
+Quando ativo (`arbitrage.logging.skip-logs-enabled: true`), o bot emite um log `SKIP[*]` a cada tick descartado, deixando claro por qual motivo o trade não foi executado. Todos os eventos têm rate-limit configurável para evitar spam em ticks de alta frequência.
+
+| Evento              | Motivo                                                                 |
+|---------------------|------------------------------------------------------------------------|
+| `SKIP[NO_CEX_PRICE]` | Feed de preço OKX indisponível — WebSocket desconectado ou sem dados  |
+| `SKIP[NO_DEX_PRICE]` | Preço DEX indisponível — sem dado WebSocket nem resposta RPC           |
+| `SKIP[ZERO_SIZE]`    | Trade size calculado é zero — saldo insuficiente para o fator definido |
+| `SKIP[FLOOR]`        | Spread abaixo do piso dinâmico — inclui o gap em % para diagnóstico   |
+| `SKIP[MARGIN]`       | Lucro líquido abaixo do mínimo — detalha custo, impacto e lucro bruto |
+
+Exemplo de saída:
+
+```
+SKIP[NO_CEX_PRICE][ETH/USDC]  preço CEX (ETH-USDT) indisponível — aguardando feed OKX
+SKIP[NO_DEX_PRICE][ETH/USDC]  preço DEX indisponível — sem dado WebSocket nem RPC
+SKIP[ZERO_SIZE][ETH/USDC]     tradeSizeBase=0 — saldo disponível insuficiente para o fator configurado
+SKIP[FLOOR][ETH/USDC]  side=SELL  spread=0.0102%  floor=0.0318%  gap=-0.0216%
+SKIP[MARGIN][ETH/USDC]  side=BUY  spread=0.0412%  bruto=$0.18 ≤ custo=$0.22  │ impacto≈$0.04 líq=$-0.08
+```
+
+Configuração no `application.yml`:
+
+```yaml
+arbitrage:
+  logging:
+    skip-logs-enabled: true       # false → silencia todos os SKIP[*]
+    skip-log-interval-ms: 5000    # rate-limit entre logs repetidos do mesmo motivo (ms)
+    status-log-interval-ms: 60000 # rate-limit para "Aguardando saldo" (ms)
+```
 
 ### Telegram
 
