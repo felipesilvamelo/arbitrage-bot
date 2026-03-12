@@ -343,21 +343,8 @@ class ExecutionService(
                             return false
                         }
                     } else {
-                        // Base ERC-20 (LINK, cbETH): verifica base token + ETH para gás
-                        val baseBalance = preloadedBase ?: run {
-                            val raw = wallet.getErc20BalanceRaw(pair.baseToken.address, wallet.walletAddress)
-                            BigDecimal(raw).divide(BigDecimal.TEN.pow(pair.baseToken.decimals),
-                                pair.baseToken.decimals, RoundingMode.HALF_UP)
-                        }
-                        if (baseBalance < amount) {
-                            logBalanceSkipIfDue(pair.id, "BASE_INSUF_SELL",
-                                "SKIP[{}] {} insuficiente SELL: {} < {}",
-                                pair.id, pair.baseToken.symbol,
-                                baseBalance.setScale(6, RoundingMode.HALF_UP),
-                                amount.setScale(6, RoundingMode.HALF_UP))
-                            return false
-                        }
-                        // Mesmo para ERC-20, ETH é necessário para gás
+                        // ERC-20: DEX opera com posição sintética — USDC é a margem, não precisa do token na carteira
+                        // Só verifica ETH para gás
                         if (ethBalance < ethReserve) {
                             logBalanceSkipIfDue(pair.id, "ETH_GAS_ERC20_SELL",
                                 "SKIP[{}] ETH insuficiente para gás: {} < {}",
