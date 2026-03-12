@@ -55,12 +55,18 @@ class TradeSizeViabilityCheck(
             val viable = spread > floor
             if (viable) anyViable = true
 
-            val spreadPct = spread.multiply(HUNDRED).setScale(4, RoundingMode.HALF_UP)
-            val floorPct  = floor.multiply(HUNDRED).setScale(4, RoundingMode.HALF_UP)
-            val mark      = if (viable) "✅ viável" else "❌ abaixo do floor"
+            val spreadPct      = spread.multiply(HUNDRED).setScale(4, RoundingMode.HALF_UP)
+            val floorPct       = floor.multiply(HUNDRED).setScale(4, RoundingMode.HALF_UP)
+            val mark           = if (viable) "✅ viável" else "❌ abaixo do floor"
+            val minCexUsdt     = tradeSize.add(pair.minCexQuoteReserve).setScale(2, RoundingMode.HALF_UP)
+            val tradeSizeLabel = if (pair.tradeSizeUsd != null)
+                "\$${tradeSize.setScale(2, RoundingMode.HALF_UP)}"
+            else
+                "\$${tradeSize.setScale(2, RoundingMode.HALF_UP)} (estimado)"
             lines += "  ${pair.id.padEnd(12)} DEX=\$${dexPrice.setScale(4, RoundingMode.HALF_UP)}  " +
                      "CEX=\$${cexPrice.setScale(4, RoundingMode.HALF_UP)}  " +
-                     "spread=${spreadPct}%  floor=${floorPct}%  $mark"
+                     "spread=${spreadPct}%  floor=${floorPct}%  $mark  " +
+                     "│  CEX mín: \$${minCexUsdt} (trade=${tradeSizeLabel} + reserva=\$${pair.minCexQuoteReserve.setScale(2, RoundingMode.HALF_UP)})"
         }
 
         val summary = if (anyViable) "ao menos 1 par com spread viável" else "nenhum par com spread acima do floor"
