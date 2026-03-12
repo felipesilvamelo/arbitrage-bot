@@ -88,6 +88,18 @@ arbitrage:
       log-equity:   true   # false → omite o cálculo de Equity no log
 
   # ──────────────────────────────────────────────────────────────────────────
+  # LOGGING DE SKIPS — Visibilidade sobre por que o bot não está operando
+  #
+  # skip-logs-enabled: true  → loga SKIP[*] com motivo claro a cada tick
+  # skip-log-interval-ms     → rate-limit entre logs repetidos do mesmo motivo
+  # status-log-interval-ms   → rate-limit para "Aguardando saldo" (ms)
+  # ──────────────────────────────────────────────────────────────────────────
+  logging:
+    skip-logs-enabled: true       # false → silencia todos os SKIP[*]
+    skip-log-interval-ms: 5000    # intervalo mínimo entre logs repetidos (ms)
+    status-log-interval-ms: 60000 # intervalo mínimo para logs de saldo (ms)
+
+  # ──────────────────────────────────────────────────────────────────────────
   # DEFAULTS GLOBAIS — Fallback quando um par não tem configuração específica
   #
   # O bot só executa quando o spread supera o "piso dinâmico":
