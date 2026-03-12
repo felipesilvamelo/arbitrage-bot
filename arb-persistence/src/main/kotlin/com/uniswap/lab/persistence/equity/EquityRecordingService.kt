@@ -6,6 +6,7 @@ import org.springframework.scheduling.annotation.Async
 import org.springframework.stereotype.Service
 import java.math.BigDecimal
 import java.math.RoundingMode.HALF_UP
+import java.util.UUID
 
 @Service
 class EquityRecordingService(
@@ -16,13 +17,14 @@ class EquityRecordingService(
 
     @Async
     override fun record(
-        trigger:     String,
-        dexUsdc:     BigDecimal?,
-        dexTotalUsd: BigDecimal?,
-        cexEth:      BigDecimal?,
-        cexUsdt:     BigDecimal?,
-        cexTotalUsd: BigDecimal?,
-        ethPriceUsd: BigDecimal?,
+        trigger:       String,
+        dexUsdc:       BigDecimal?,
+        dexTotalUsd:   BigDecimal?,
+        cexEth:        BigDecimal?,
+        cexUsdt:       BigDecimal?,
+        cexTotalUsd:   BigDecimal?,
+        ethPriceUsd:   BigDecimal?,
+        sourceTradeId: UUID?,
     ) {
         try {
             val dexTotal = dexTotalUsd?.setScale(4, HALF_UP) ?: dexUsdc?.setScale(4, HALF_UP)
@@ -35,19 +37,21 @@ class EquityRecordingService(
             val totalUsd = sumNullable(dexTotal, cexTotal)
 
             repo.save(EquitySnapshotJpaEntity(
-                trigger     = trigger,
-                dexUsdc     = dexUsdc,
-                dexTotalUsd = dexTotal,
-                cexEth      = cexEth,
-                cexUsdt     = cexUsdt,
-                cexTotalUsd = cexTotal,
-                ethPriceUsd = ethPriceUsd,
-                totalUsd    = totalUsd,
+                trigger       = trigger,
+                dexUsdc       = dexUsdc,
+                dexTotalUsd   = dexTotal,
+                cexEth        = cexEth,
+                cexUsdt       = cexUsdt,
+                cexTotalUsd   = cexTotal,
+                ethPriceUsd   = ethPriceUsd,
+                totalUsd      = totalUsd,
+                sourceTradeId = sourceTradeId,
             ))
 
             log.info(
-                "[EQUITY] Snapshot gravado  dex_total=\${}  dex_usdc=\${}  cex_total=\${}  total=\${}",
-                dexTotal?.setScale(2, HALF_UP),
+                "[EQUITY] Snapshot gravado  trigger={}  trade={}  dex_usdc=\${}  cex_total=\${}  total=\${}",
+                trigger,
+                sourceTradeId ?: "—",
                 dexUsdc?.setScale(2, HALF_UP),
                 cexTotal?.setScale(2, HALF_UP),
                 totalUsd?.setScale(2, HALF_UP),

@@ -3,6 +3,8 @@ package com.uniswap.lab.core.execution
 import com.uniswap.lab.cex.CexInventoryService
 import com.uniswap.lab.cex.CexOrderResult
 import com.uniswap.lab.cex.CexTradeClient
+import com.uniswap.lab.core.equity.EquityRecorder
+import com.uniswap.lab.core.inventory.SharedUsdcReserve
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
 import com.uniswap.lab.core.rebalance.RebalanceService
 import com.uniswap.lab.core.service.TelegramNotifier
@@ -57,6 +59,12 @@ class HedgedExecutionService(
     @Autowired(required = false)
     private var tradeRecorder: TradeRecorder? = null
 
+    @Autowired(required = false)
+    private var equityRecorder: EquityRecorder? = null
+
+    @Autowired(required = false)
+    private var sharedUsdc: SharedUsdcReserve? = null
+
     // Pool de threads DEX: uma thread dedicada por par para evitar que múltiplos pares
     // enfileirem na mesma thread e percam janelas de arbitragem pelo timeout de 30s.
     // O cache é lazy: a thread só é criada quando o par executa o primeiro hedge.
@@ -105,6 +113,7 @@ class HedgedExecutionService(
         expectedMetrics: TradeMetrics? = null,
     ): HedgeResult {
         val tradeStart    = System.currentTimeMillis()
+        val tradeId       = UUID.randomUUID()
         val clientOrderId = UUID.randomUUID().toString().replace("-", "")
         val cexSide       = direction.cexSide
 
@@ -201,6 +210,7 @@ class HedgedExecutionService(
             metrics.recordHedgeTrade(BigDecimal.ZERO, false)
             cexInventory.refreshBalances()
             tradeRecorder?.record(
+                tradeId      = tradeId,
                 success      = false,
                 dexTxHash    = null,
                 cexOrderId   = cexResult.orderId,
@@ -232,6 +242,7 @@ class HedgedExecutionService(
             metrics.recordHedgeTrade(BigDecimal.ZERO, false)
             cexInventory.refreshBalances()
             tradeRecorder?.record(
+                tradeId      = tradeId,
                 success      = false,
                 dexTxHash    = null,
                 cexOrderId   = orderId.takeIf { it != "N/A" },
@@ -255,6 +266,7 @@ class HedgedExecutionService(
             hedgeRepo.deleteById(pendingEntry.id)
             metrics.recordHedgeTrade(BigDecimal.ZERO, false)
             tradeRecorder?.record(
+                tradeId      = tradeId,
                 success      = false,
                 dexTxHash    = null,
                 cexOrderId   = null,
@@ -312,10 +324,11 @@ class HedgedExecutionService(
             lockedSpreadPct, netProfitUsd,
         )
 
-        // Fire-and-forget: grava trade no banco sem impactar latência
+        // Fire-and-forget: grava trade e snapshot de equity no banco sem impactar latência
         val latencyMs = System.currentTimeMillis() - tradeStart
         val sizeUsd   = amount.multiply(cexPrice).setScale(4, RoundingMode.HALF_UP)
         tradeRecorder?.record(
+            tradeId      = tradeId,
             success      = true,
             dexTxHash    = dexTxHash,
             cexOrderId   = cexResult.orderId,
@@ -330,6 +343,19 @@ class HedgedExecutionService(
             cexFeeUsd    = cexFee,
             poolFeeUsd   = poolFeeUsd,
             latencyMs    = latencyMs,
+        )
+
+        // Snapshot pós-trade: captura saldo CEX (já atualizado acima) e USDC DEX
+        val cexSnap = cexInventory.snapshot()
+        equityRecorder?.record(
+            trigger       = "TRADE",
+            dexUsdc       = sharedUsdc?.currentBalance(),
+            dexTotalUsd   = null,
+            cexEth        = cexSnap?.ethBalance,
+            cexUsdt       = cexSnap?.usdBalance,
+            cexTotalUsd   = null,
+            ethPriceUsd   = null,
+            sourceTradeId = tradeId,
         )
 
         return HedgeResult(

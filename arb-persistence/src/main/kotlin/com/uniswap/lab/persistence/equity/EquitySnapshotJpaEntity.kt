@@ -3,6 +3,7 @@ package com.uniswap.lab.persistence.equity
 import jakarta.persistence.*
 import java.math.BigDecimal
 import java.time.Instant
+import java.util.UUID
 
 @Entity
 @Table(name = "equity_snapshots")
@@ -23,4 +24,7 @@ class EquitySnapshotJpaEntity(
 
     @Column(precision = 20, scale = 4) val ethPriceUsd: BigDecimal?,
     @Column(precision = 20, scale = 4) val totalUsd: BigDecimal?,
+
+    /** UUID do trade que originou este snapshot. null = snapshot de STARTUP. */
+    val sourceTradeId: UUID? = null,
 )

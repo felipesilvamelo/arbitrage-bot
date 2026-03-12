@@ -10,6 +10,7 @@ import org.springframework.scheduling.annotation.Async
 import org.springframework.stereotype.Service
 import java.math.BigDecimal
 import java.time.Instant
+import java.util.UUID
 
 @Service
 class TradeRecordingService(private val tradeRepository: TradeRepository) : TradeRecorder {
@@ -17,24 +18,25 @@ class TradeRecordingService(private val tradeRepository: TradeRepository) : Trad
 
     @Async
     override fun record(
-        success: Boolean,
-        dexTxHash: String?,
-        cexOrderId: String?,
+        tradeId:      UUID,
+        success:      Boolean,
+        dexTxHash:    String?,
+        cexOrderId:   String?,
         netProfitUsd: BigDecimal,
-        pair: String,
-        direction: TradeDirection,
-        sizeBase: BigDecimal,
-        sizeUsd: BigDecimal,
-        dexPrice: BigDecimal,
-        cexPrice: BigDecimal,
-        gasCostUsd: BigDecimal,
-        cexFeeUsd: BigDecimal,
-        poolFeeUsd: BigDecimal,
-        latencyMs: Long,
+        pair:         String,
+        direction:    TradeDirection,
+        sizeBase:     BigDecimal,
+        sizeUsd:      BigDecimal,
+        dexPrice:     BigDecimal,
+        cexPrice:     BigDecimal,
+        gasCostUsd:   BigDecimal,
+        cexFeeUsd:    BigDecimal,
+        poolFeeUsd:   BigDecimal,
+        latencyMs:    Long,
     ) {
         try {
             val trade = Trade(
-                id           = TradeId.generate(),
+                id           = TradeId(tradeId),
                 pair         = pair,
                 direction    = direction,
                 sizeBase     = sizeBase,
