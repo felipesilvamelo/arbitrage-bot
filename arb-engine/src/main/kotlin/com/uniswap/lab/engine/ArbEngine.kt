@@ -9,7 +9,10 @@ import com.uniswap.lab.core.execution.HedgedExecutionService
 import com.uniswap.lab.core.inventory.PairInventoryService
 import com.uniswap.lab.cex.CexInventoryService
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
+import com.uniswap.lab.core.rebalance.CexLiquidityManager
 import com.uniswap.lab.core.service.TelegramNotifier
+import com.uniswap.lab.domain.models.CexDeficitEvent
+import com.uniswap.lab.domain.models.CexDeficitType
 import com.uniswap.lab.domain.models.PairConfig
 import com.uniswap.lab.domain.models.TradeContext
 import com.uniswap.lab.domain.models.TradeDirection
@@ -53,6 +56,7 @@ class ArbEngine(
     private val cooldownBetweenTradesMs: Long       = 3_000L,
     private val gasPriceGwei:           Double     = 0.1,
     private val loggingConfig:          ArbitrageLoggingConfig = ArbitrageLoggingConfig(),
+    private val liquidityManager:       CexLiquidityManager,
 ) {
     private val log = LoggerFactory.getLogger(ArbEngine::class.java)
 
@@ -412,8 +416,16 @@ class ArbEngine(
                     .add(pair.minCexQuoteReserve)
                     .setScale(2, RoundingMode.HALF_UP)
                 val ok = snap.usdBalance >= required
-                if (!ok) log.warn("[{}] CEX USDT insuficiente — disp={} req={}",
-                    pair.id, snap.usdBalance.setScale(2, RoundingMode.HALF_UP), required)
+                if (!ok) {
+                    log.warn("[{}] CEX USDT insuficiente — disp={} req={}",
+                        pair.id, snap.usdBalance.setScale(2, RoundingMode.HALF_UP), required)
+                    val deficit = required.subtract(snap.usdBalance).max(BigDecimal.ZERO)
+                    liquidityManager.publishDeficit(CexDeficitEvent(
+                        requestingPair = pair.id,
+                        deficitType    = CexDeficitType.QUOTE,
+                        deficitAmount  = deficit,
+                    ))
+                }
                 ok
             }
             TradeDirection.DEX_BUY -> {
@@ -427,9 +439,18 @@ class ArbEngine(
                     ?: cexInventory.refreshBaseBalance(pair.baseToken.symbol)
                     ?: BigDecimal.ZERO
                 val ok = baseBalance >= required
-                if (!ok) log.warn("[{}] CEX {} insuficiente — disp={} req={}",
-                    pair.id, pair.baseToken.symbol,
-                    baseBalance.setScale(6, RoundingMode.HALF_UP), required)
+                if (!ok) {
+                    log.warn("[{}] CEX {} insuficiente — disp={} req={}",
+                        pair.id, pair.baseToken.symbol,
+                        baseBalance.setScale(6, RoundingMode.HALF_UP), required)
+                    val deficit = required.subtract(baseBalance).max(BigDecimal.ZERO)
+                    liquidityManager.publishDeficit(CexDeficitEvent(
+                        requestingPair = pair.id,
+                        deficitType    = CexDeficitType.BASE,
+                        deficitAmount  = deficit,
+                        baseSymbol     = pair.baseToken.symbol,
+                    ))
+                }
                 ok
             }
         }

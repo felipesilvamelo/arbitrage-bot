@@ -15,6 +15,7 @@ import com.uniswap.lab.core.inventory.SharedUsdcReserve
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
 import com.uniswap.lab.core.service.TelegramNotifier
 import com.uniswap.lab.domain.models.PairConfig
+import com.uniswap.lab.core.rebalance.CexLiquidityManager
 import com.uniswap.lab.engine.ArbEngine
 import com.uniswap.lab.monitor.OkxPriceFeed
 import com.uniswap.lab.monitor.UniswapDexPriceFeed
@@ -66,6 +67,7 @@ class PairEngineConfig(
     private val defaults: ArbitrageDefaults,
     private val loggingConfig: ArbitrageLoggingConfig,
     private val cexFeeProvider: CexFeeProvider,
+    private val liquidityManager: CexLiquidityManager,
     @Value("\${arbitrage.max-consecutive-reverts:5}")
     private val maxReverts: Int,
     @Value("\${arbitrage.cooldown-minutes:5}")
@@ -154,6 +156,7 @@ class PairEngineConfig(
                 cooldownBetweenTradesMs = cooldownBetweenTradesMs,
                 gasPriceGwei            = gasPriceGwei,
                 loggingConfig           = loggingConfig,
+                liquidityManager        = liquidityManager,
             )
 
             // Thread dedicada por par: garante que o nome do thread nos logs
