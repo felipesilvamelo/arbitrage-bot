@@ -9,6 +9,7 @@ import com.uniswap.lab.core.config.ArbitrageLoggingConfig
 import com.uniswap.lab.core.config.PairConfigProvider
 import com.uniswap.lab.core.execution.ExecutionService
 import com.uniswap.lab.core.execution.HedgedExecutionService
+import com.uniswap.lab.core.execution.PoolStateReader
 import com.uniswap.lab.core.inventory.PairInventoryService
 import com.uniswap.lab.core.inventory.SharedUsdcReserve
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
@@ -53,6 +54,7 @@ import org.springframework.context.annotation.Configuration
 class PairEngineConfig(
     private val pairProps:    PairConfigProvider,
     private val execution:    ExecutionService,
+    private val poolReader:   PoolStateReader,
     private val hedged:       HedgedExecutionService,
     private val cexInventory: CexInventoryService,
     private val priceFeed:    OkxPriceFeed,
@@ -137,6 +139,7 @@ class PairEngineConfig(
             val engine = ArbEngine(
                 pair           = pair,
                 execution      = execution,
+                poolReader     = poolReader,
                 hedged         = hedged,
                 pairInventory  = pairInventory,
                 cexInventory   = cexInventory,
@@ -214,7 +217,7 @@ class PairEngineConfig(
 
         for (pair in activePairs) {
             val discovery = try {
-                execution.discoverActivePool(pair)
+                poolReader.discoverActivePool(pair)
             } catch (e: Exception) {
                 log.error("[MULTI-PAR][{}] Falha ao consultar StateView: {}", pair.id, e.message)
                 failures.add("${pair.id}: RPC error — ${e.message}")
@@ -228,7 +231,7 @@ class PairEngineConfig(
                         "({}) retornou sqrtPriceX96 > 0. Verifique se a pool existe na " +
                         "Uniswap V4 Base e se hooks-address está correto.",
                         pair.id,
-                        ExecutionService.KNOWN_FEE_TIERS
+                        PoolStateReader.KNOWN_FEE_TIERS
                             .map { (f, t) -> "fee=$f/tick=$t" },
                     )
                     failures.add("${pair.id}: pool ausente em todos os fee tiers")

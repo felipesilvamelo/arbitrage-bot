@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.uniswap.lab.cex.CexFeeProvider
 import com.uniswap.lab.core.config.ArbitrageLoggingConfig
 import com.uniswap.lab.core.execution.ExecutionService
+import com.uniswap.lab.core.execution.PoolStateReader
 import com.uniswap.lab.core.execution.HedgedExecutionService
 import com.uniswap.lab.core.inventory.PairInventoryService
 import com.uniswap.lab.cex.CexInventoryService
@@ -37,6 +38,7 @@ import java.util.concurrent.ConcurrentHashMap
 class ArbEngine(
     val pair:                    PairConfig,
     private val execution:       ExecutionService,
+    private val poolReader:      PoolStateReader,
     private val hedged:          HedgedExecutionService,
     private val pairInventory:   PairInventoryService,
     private val cexInventory:    CexInventoryService,
@@ -88,7 +90,7 @@ class ArbEngine(
             ?: run { logSkipIfDue("NO_CEX_PRICE", "preço CEX (${pair.cexPriceFeedProductId}) indisponível — aguardando feed OKX"); return }
         val start    = System.currentTimeMillis()
         val dexPrice = dexFeed.latestPriceFor(pair)
-            ?: execution.withRetry("fetchDexPrice[${pair.id}]") { execution.fetchDexPrice(pair) }
+            ?: execution.withRetry("fetchDexPrice[${pair.id}]") { poolReader.fetchDexPrice(pair) }
             ?: run { logSkipIfDue("NO_DEX_PRICE", "preço DEX indisponível — sem dado WebSocket nem RPC"); return }
 
         val spread    = cexPrice.subtract(dexPrice).abs().divide(cexPrice, 8, RoundingMode.HALF_UP)
@@ -217,7 +219,7 @@ class ArbEngine(
 
         try {
             val freshDexPrice = execution.withRetry("fetchDexPrice.guard[${pair.id}]") {
-                execution.fetchDexPrice(pair)
+                poolReader.fetchDexPrice(pair)
             }
             if (freshDexPrice == null) {
                 log.warn("[{}] Guard: DEX price indisponível.", pair.id)
@@ -326,7 +328,7 @@ class ArbEngine(
         val now = System.currentTimeMillis()
         if (now - liquidityFetchedAtMs < LIQUIDITY_TTL_MS) return
         try {
-            cachedLiquidity      = execution.fetchPoolLiquidity(pair)
+            cachedLiquidity      = poolReader.fetchPoolLiquidity(pair)
             liquidityFetchedAtMs = now
         } catch (e: Exception) {
             log.debug("[{}] fetchPoolLiquidity falhou (usando cache): {}", pair.id, e.message)
