@@ -54,7 +54,7 @@ class ArbEngine(
     private val gasPriceGwei:           Double     = 0.1,
     private val loggingConfig:          ArbitrageLoggingConfig = ArbitrageLoggingConfig(),
 ) {
-    private val log = LoggerFactory.getLogger("ArbEngine[${pair.id}]")
+    private val log = LoggerFactory.getLogger(ArbEngine::class.java)
 
     @Volatile private var lastTradeTime          = 0L
     @Volatile private var lastSkipLogTime        = 0L
