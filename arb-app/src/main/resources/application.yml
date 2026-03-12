@@ -87,49 +87,19 @@ arbitrage:
       interval-ms:  10000  # intervalo entre emissões (ms)
       log-equity:   true   # false → omite o cálculo de Equity no log
 
-  profile: AGGRESSIVE # Opções: CONSERVATIVE, MODERATE, AGGRESSIVE
-
   # ──────────────────────────────────────────────────────────────────────────
-  # PERFIS DE ESTRATÉGIA — Como calibrar sem causar prejuízo
+  # DEFAULTS GLOBAIS — Fallback quando um par não tem configuração específica
   #
-  # O bot só executa um trade quando o spread supera o "piso dinâmico":
+  # O bot só executa quando o spread supera o "piso dinâmico":
+  #   dynamicFloor = (gasCostUsd + poolFeeUsd + cexFeeUsd + min-net-profit-usd) / tradeSizeUsd
   #
-  #   dynamicFloor = (gasCostUsd + poolFeeUsd + min-net-profit-usd) / tradeSizeUsd
-  #
-  # Onde (Base mainnet, Uniswap V4, pool ETH/USDC fee=0.3%):
-  #   gasCostUsd  ≈ $0.05   (200k gas × 0.1 gwei × preço ETH)
-  #   poolFeeUsd  = 0.3% × tradeSizeUsd
-  #
-  # No modo hedge há dois pool fees (DEX 0.3% + CEX ~0.0%–0.1%) —
-  # o dynamicFloor já incorpora o custo da perna DEX. A perna CEX
-  # (IOC a mercado) tem taxa de 0.40% taker na OKX (Lv1).
-  #
-  # Tabela de referência (carteira DEX: $500 USDC, CEX: $500 USD + 0.2 ETH):
-  # ┌───────────────┬──────────────┬─────────────┬──────────────┬─────────────────────────┐
-  # │ Perfil        │ Tamanho/trade│ Min. lucro  │ Spread mínimo│ Frequência esperada     │
-  # ├───────────────┼──────────────┼─────────────┼──────────────┼─────────────────────────┤
-  # │ CONSERVATIVE  │ $50  (10%)   │ $0.15       │ ~0.70%       │ Baixa (alta volatil.)   │
-  # │ MODERATE      │ $150 (30%)   │ $0.10       │ ~0.47%       │ Média                   │
-  # │ AGGRESSIVE    │ $200 (40%)   │ $0.05       │ ~0.33%       │ Alta                    │
-  # └───────────────┴──────────────┴─────────────┴──────────────┴─────────────────────────┘
-  #
-  # slippage-bps: tolerância máxima de movimento de preço na perna DEX.
-  #   Muito baixo (< 50): reverts em mercados movimentados.
-  #   Muito alto (> 200): risco de execução a preço degradado.
+  # Por par, esses valores podem ser sobrescritos via `pair.minNetProfitUsd` e
+  # `pair.tradeSizeUsd` na tabela `pair_configs` do banco.
   # ──────────────────────────────────────────────────────────────────────────
-  settings:
-    CONSERVATIVE:
-      trade-size-factor: 0.10
-      min-net-profit-usd: 0.15
-      slippage-bps: 50
-    MODERATE:
-      trade-size-factor: 0.30
-      min-net-profit-usd: 0.10
-      slippage-bps: 100
-    AGGRESSIVE:
-      trade-size-factor: 0.40  # 40% do saldo disponível por trade
-      min-net-profit-usd: 0.25    # era 0.05 — elimina execuções borderline no ETH
-      slippage-bps: 200           # era 150 — quando o spread existe, não deixa o slippage matar o tx
+  defaults:
+    trade-size-factor: 0.30   # fração do saldo disponível por trade (fallback quando tradeSizeUsd não definido)
+    min-net-profit-usd: 0.25  # lucro líquido mínimo por trade em USD
+    slippage-bps: 200         # tolerância de slippage DEX (sqrtPriceLimitX96); < 50 = reverts, > 300 = risco de fill ruim
 
   # ──────────────────────────────────────────────────────────────────────────
   # MULTI-PAR — Feeds adicionais do OKX além do padrão (ETH-USDT, LINK-USDT, UNI-USDT).

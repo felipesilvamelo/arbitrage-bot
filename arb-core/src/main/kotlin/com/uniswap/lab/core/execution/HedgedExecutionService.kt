@@ -74,7 +74,7 @@ class HedgedExecutionService(
 
     companion object {
         private val WEI_PER_ETH       = BigDecimal("1e18")
-        private val GAS_LIMIT         = BigInteger.valueOf(200_000L)
+        private val GAS_ESTIMATE      = ExecutionService.GAS_ESTIMATE
         private val HUNDRED           = BigDecimal("100")
         private val CEX_BUY_BUFFER    = BigDecimal("1.01")
         private const val DEX_TIMEOUT_S   = 30L
@@ -285,7 +285,7 @@ class HedgedExecutionService(
             .divide(cexFillPrice, 8, RoundingMode.HALF_UP)
             .multiply(HUNDRED).setScale(4, RoundingMode.HALF_UP)
 
-        val gasCostUsd = BigDecimal(GAS_LIMIT.multiply(GAS_PRICE))
+        val gasCostUsd = BigDecimal(GAS_ESTIMATE.multiply(GAS_PRICE))
             .divide(WEI_PER_ETH, 18, RoundingMode.HALF_UP)
             .multiply(cexPrice).setScale(4, RoundingMode.HALF_UP)
 

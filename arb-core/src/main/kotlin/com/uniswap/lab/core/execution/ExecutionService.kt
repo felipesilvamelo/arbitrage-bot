@@ -7,7 +7,7 @@ import com.uniswap.lab.domain.models.TradeMetrics
 import com.uniswap.lab.domain.models.TradeContext
 import com.uniswap.lab.domain.models.TradeError
 import com.uniswap.lab.core.blockchain.WalletManager
-import com.uniswap.lab.core.config.ArbitrageProfileConfig
+import com.uniswap.lab.core.config.ArbitrageDefaults
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.uniswap.lab.cex.CexInventoryService
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
@@ -52,7 +52,7 @@ class ExecutionService(
     private val priceFeed:     PriceFeed,
     private val metrics:       ArbitrageMetrics,
     private val telegram:      TelegramNotifier,
-    private val profileConfig: ArbitrageProfileConfig,
+    private val defaults:      ArbitrageDefaults,
     private val objectMapper:  ObjectMapper,
     private val routerV2Address: String,
     private val txFactory:     TransactionFactory,
@@ -79,7 +79,10 @@ class ExecutionService(
         // ── Network ────────────────────────────────────────────────────────────
         private const val BASE_CHAIN_ID = 8453L
         val GAS_PRICE = BigInteger.valueOf(100_000_000L)   // 0.1 gwei
-        val GAS_LIMIT = BigInteger.valueOf(2_000_000L)
+        /** Teto de gas enviado na transação on-chain (campo `gas` do RLP). Não é custo esperado. */
+        val TX_GAS_LIMIT_CAP = BigInteger.valueOf(2_000_000L)
+        /** Consumo esperado de gas para estimativa de custo (profitability + preflight). */
+        val GAS_ESTIMATE     = BigInteger.valueOf(200_000L)
 
         // ── Constants ──────────────────────────────────────────────────────────
         private val WEI_PER_ETH       = BigDecimal("1e18")
@@ -354,8 +357,7 @@ class ExecutionService(
         slippageOverrideBps: Int? = null,
     ): PairTradeResult {
         val side             = direction.label
-        val strategySettings = profileConfig.current()
-        val slippageBps      = slippageOverrideBps ?: strategySettings.slippageBps
+        val slippageBps = slippageOverrideBps ?: defaults.slippageBps
 
         // ── Ordenação e parâmetros de swap ────────────────────────────────────
         val (currency0, currency1) = sortedTokens(pair)
@@ -395,7 +397,7 @@ class ExecutionService(
         val sqrtLimit = encoded.sqrtLimit
 
         val txManager   = RawTransactionManager(web3j, credentials, BASE_CHAIN_ID)
-        val gasProvider = StaticGasProvider(GAS_PRICE, GAS_LIMIT)
+        val gasProvider = StaticGasProvider(GAS_PRICE, TX_GAS_LIMIT_CAP)
 
         // ── Simulação eth_call ────────────────────────────────────────────────
         log.info("[SIMULATION][{}] amountSpec={} wei  side={}", pair.id, amountSpec.abs(), side)
@@ -510,7 +512,7 @@ class ExecutionService(
         preloadedQuote: BigDecimal? = null,
     ): Boolean {
         return try {
-            val gasCostEth = BigDecimal(GAS_LIMIT.multiply(GAS_PRICE))
+            val gasCostEth = BigDecimal(TX_GAS_LIMIT_CAP.multiply(GAS_PRICE))
                 .divide(WEI_PER_ETH, 18, RoundingMode.HALF_UP)
             val ethReserve = gasCostEth.add(MIN_ETH_BUFFER)
 

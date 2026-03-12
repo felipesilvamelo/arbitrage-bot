@@ -3,6 +3,7 @@ package com.uniswap.lab.app.service
 import com.uniswap.lab.core.service.TelegramNotifier
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
+import org.springframework.http.client.SimpleClientHttpRequestFactory
 import org.springframework.scheduling.annotation.Async
 import org.springframework.stereotype.Service
 import org.springframework.web.client.RestTemplate
@@ -17,7 +18,10 @@ class TelegramService(
     @Value("\${telegram.chat-id:}")   private val chatId:   String,
 ) : TelegramNotifier {
     private val log          = LoggerFactory.getLogger(TelegramService::class.java)
-    private val rest         = RestTemplate()
+    private val rest         = RestTemplate(SimpleClientHttpRequestFactory().apply {
+        setConnectTimeout(5_000)   // 5s — evita bloquear o pool @Async se Telegram estiver fora
+        setReadTimeout(10_000)     // 10s — timeout para receber resposta da API
+    })
     private val timestampFmt = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm:ss")
 
     @Async
