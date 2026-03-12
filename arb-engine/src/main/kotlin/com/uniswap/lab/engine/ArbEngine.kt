@@ -27,8 +27,8 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * Engine de arbitragem hedge delta-neutro para qualquer par ERC-20/USDC.
  *
- * Complementa o [EthArbEngine] (par ETH/USDC) adicionando suporte a pares como
- * LINK/USDC e UNI/USDC. Usa [PairConfig] para parametrizar todos os aspectos
+ * Engine genérico de arbitragem para qualquer par configurado via [com.uniswap.lab.domain.models.PairConfig]. Suporta pares como
+ * ETH/USDC, LINK/USDC, UNI/USDC etc. Usa [com.uniswap.lab.domain.models.PairConfig] para parametrizar todos os aspectos
  * específicos do par — tokens, pool V4, produto CEX e limites operacionais.
  *
  * NÃO é um @Service Spring — instanciado programaticamente pelo

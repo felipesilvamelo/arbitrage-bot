@@ -29,7 +29,7 @@ O bot atual implementa arbitragem CEX-DEX em modo hedge simultâneo, com foco em
 
 **Execução & Estratégia:**
 - Arbitragem CEX-DEX delta-neutral (hedge simultâneo nos dois lados)
-- 2 engines: `EthArbEngine` (ETH/USDC) e `ArbEngine` (multi-par genérico)
+- Engine genérico `ArbEngine` com suporte multi-par via `PairConfig`
 - 3 perfis de risco: CONSERVATIVE, MODERATE, AGGRESSIVE
 - Floor dinâmico: `spread > (gas + fee DEX + fee CEX + lucro mínimo) / tamanho`
 - Re-validação do preço DEX imediatamente antes de assinar a transação

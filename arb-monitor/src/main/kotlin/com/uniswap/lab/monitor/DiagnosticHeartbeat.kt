@@ -50,7 +50,7 @@ class DiagnosticHeartbeat(
      * Executa no intervalo configurado em `arbitrage.monitor.heartbeat.interval-ms` para
      * registrar o spread CEX vs DEX e (opcionalmente) o Equity estimado da carteira.
      *
-     * Mantido fora do loop crítico de 500ms do EthArbEngine para não
+     * Mantido fora do loop crítico de arbitragem para não
      * impactar a latência de decisão de arbitragem.
      */
     @Scheduled(fixedRateString = "\${arbitrage.monitor.heartbeat.interval-ms:10000}")

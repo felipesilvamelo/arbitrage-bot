@@ -40,7 +40,7 @@ import org.springframework.context.annotation.Configuration
  * Arquitetura de scheduling:
  *  - Um ScheduledExecutorService com N threads (N = pares ativos)
  *  - Cada engine roda em sua thread dedicada (sem contenção de threads)
- *  - O par ETH/USDC continua no @Scheduled do EthArbEngine (Spring thread pool)
+ *  - Cada par ativo recebe uma thread dedicada neste pool
  *
  * Aprovações no startup:
  *  - Garantidas via [WalletManager.ensureStartupApprovalsForTokens] com a lista
@@ -99,7 +99,7 @@ class PairEngineConfig(
 
         // Registra os pools alt (ou lista vazia) e dispara a conexão WebSocket inicial.
         // Deve ocorrer antes do early-return para garantir que o feed DEX seja conectado
-        // mesmo quando não há alt pairs ativos (EthArbEngine depende do feed).
+        // mesmo quando não há pares ativos (o feed DEX deve estar conectado antes do primeiro tick).
         dexFeed.registerAltPairs(activePairs)
 
         if (activePairs.isEmpty()) {

@@ -14,8 +14,7 @@ import java.math.BigDecimal
  * Cada entrada com `enabled: true` gera um [ArbEngine] ativo via
  * [com.uniswap.lab.app.config.PairEngineConfig].
  *
- * O par ETH/USDC NÃO é configurado aqui — continua gerenciado pelo [EthArbEngine]
- * com suas constantes hardcoded (backward compat total).
+ * Cada par configurado aqui gera um [ArbEngine] dedicado no startup via [com.uniswap.lab.app.config.PairEngineConfig].
  *
  * Exemplo YAML:
  * ```yaml
