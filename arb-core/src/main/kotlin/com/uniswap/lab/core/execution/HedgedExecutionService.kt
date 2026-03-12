@@ -141,12 +141,14 @@ class HedgedExecutionService(
 
         // ── Leg CEX: síncrono ─────────────────────────────────────────────────
         var cexResult: CexOrderResult? = try {
+            // Para hedge preciso: usar baseSize em ambos os lados para garantir quantidade idêntica nas duas pernas.
+            // SELL: arredonda para baixo para não vender mais do que o DEX recebeu.
+            // BUY:  arredonda para cima para cobrir exatamente o que foi vendido na DEX.
             val baseSize  = if (cexSide == "SELL")
                 amount.setScale(pair.cexBaseDecimals, RoundingMode.DOWN)
-            else null
-            val quoteSize = if (cexSide == "BUY")
-                amount.multiply(cexPrice).multiply(CEX_BUY_BUFFER).setScale(2, RoundingMode.HALF_UP)
-            else null
+            else
+                amount.setScale(pair.cexBaseDecimals, RoundingMode.UP)
+            val quoteSize = null  // não usar quoteSize — baseSize garante hedge delta-neutro exato
             cex.placeMarketOrder(
                 productId     = pair.cexTradingProductId,
                 side          = cexSide,
@@ -358,10 +360,10 @@ class HedgedExecutionService(
             try {
                 val retryId   = "${clientOrderId.take(29)}r${i}"
                 val baseSize  = if (cexSide == "SELL")
-                    amount.setScale(pair.cexBaseDecimals, RoundingMode.DOWN) else null
-                val quoteSize = if (cexSide == "BUY")
-                    amount.multiply(cexPrice).multiply(CEX_BUY_BUFFER).setScale(2, RoundingMode.HALF_UP) else null
-                return cex.placeMarketOrder(pair.cexTradingProductId, cexSide, baseSize, quoteSize, retryId)
+                    amount.setScale(pair.cexBaseDecimals, RoundingMode.DOWN)
+                else
+                    amount.setScale(pair.cexBaseDecimals, RoundingMode.UP)
+                return cex.placeMarketOrder(pair.cexTradingProductId, cexSide, baseSize, null, retryId)
             } catch (e: Exception) {
                 log.warn("[HEDGE][{}] CEX retry {} falhou: {}", pair.id, i + 1, e.message)
             }

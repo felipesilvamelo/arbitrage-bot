@@ -70,10 +70,16 @@ class OkxTradeClient(
                 ?: throw IllegalArgumentException("baseSize required for SELL"))
                 .stripTrailingZeros().toPlainString()
             "buy"  -> {
-                bodyMap["sz"]     = (quoteSize
-                    ?: throw IllegalArgumentException("quoteSize required for BUY"))
-                    .setScale(2, RoundingMode.DOWN).toPlainString()
-                bodyMap["tgtCcy"] = "quote_ccy"  // sz em USDT
+                if (baseSize != null) {
+                    // baseSize fornecido: compra quantidade exata do token base (hedge preciso)
+                    bodyMap["sz"] = baseSize.stripTrailingZeros().toPlainString()
+                    // sem tgtCcy — sz interpretado como unidades do token base
+                } else {
+                    bodyMap["sz"]     = (quoteSize
+                        ?: throw IllegalArgumentException("baseSize ou quoteSize required for BUY"))
+                        .setScale(2, RoundingMode.DOWN).toPlainString()
+                    bodyMap["tgtCcy"] = "quote_ccy"  // sz em USDT
+                }
             }
             else   -> throw IllegalArgumentException("side must be buy or sell, got: $side")
         }
@@ -137,19 +143,26 @@ class OkxTradeClient(
         val root = objectMapper.readValue(response, OkxGetOrderResponse::class.java)
         val data = root.data?.firstOrNull() ?: return null
         if (data.state != "filled") return null
-        val fee    = data.fee?.toBigDecimalOrNull()?.abs() ?: BigDecimal.ZERO
         val fillSz = data.fillSz?.toBigDecimalOrNull() ?: BigDecimal.ZERO
         // avgPx é o preço médio ponderado por volume — mais preciso que fillPx (último fill)
         val avgPx  = data.avgPx?.toBigDecimalOrNull()?.takeIf { it > BigDecimal.ZERO }
             ?: data.fillPx?.toBigDecimalOrNull()
             ?: BigDecimal.ZERO
+        val feeRaw = data.fee?.toBigDecimalOrNull()?.abs() ?: BigDecimal.ZERO
+        val feeCcy = data.feeCcy ?: ""
+        // OKX cobra fee no token base (ex: UNI) para ordens de compra — converter para USD
+        val feeUsd = if (feeCcy.equals("USDT", ignoreCase = true) || feeCcy.equals("USDC", ignoreCase = true) || feeCcy.isBlank()) {
+            feeRaw
+        } else {
+            feeRaw.multiply(avgPx)
+        }
         return CexOrderResult(
             orderId      = data.ordId ?: "",
             filled       = true,
             filledSize   = fillSz,
             filledValue  = fillSz.multiply(avgPx),
             avgFillPrice = avgPx,
-            fee          = fee,
+            fee          = feeUsd,
         )
     }
 
@@ -212,19 +225,26 @@ class OkxTradeClient(
 
             if (data != null && data.state in TERMINAL_STATUSES) {
                 if (data.state == "filled") {
-                    val fee    = data.fee?.toBigDecimalOrNull()?.abs() ?: BigDecimal.ZERO
                     val fillSz = data.fillSz?.toBigDecimalOrNull() ?: BigDecimal.ZERO
                     // avgPx é o preço médio ponderado pela OKX — mais preciso que fillPx (último fill)
                     val avgPx  = data.avgPx?.toBigDecimalOrNull()?.takeIf { it > BigDecimal.ZERO }
                         ?: data.fillPx?.toBigDecimalOrNull()
                         ?: BigDecimal.ZERO
+                    val feeRaw = data.fee?.toBigDecimalOrNull()?.abs() ?: BigDecimal.ZERO
+                    val feeCcy = data.feeCcy ?: ""
+                    // OKX cobra fee no token base (ex: UNI) para ordens de compra — converter para USD
+                    val feeUsd = if (feeCcy.equals("USDT", ignoreCase = true) || feeCcy.equals("USDC", ignoreCase = true) || feeCcy.isBlank()) {
+                        feeRaw
+                    } else {
+                        feeRaw.multiply(avgPx)
+                    }
                     return CexOrderResult(
                         orderId      = orderId,
                         filled       = true,
                         filledSize   = fillSz,
                         filledValue  = fillSz.multiply(avgPx),
                         avgFillPrice = avgPx,
-                        fee          = fee,
+                        fee          = feeUsd,
                     )
                 }
                 throw RuntimeException("OKX order $orderId ended with status ${data.state}")
@@ -330,6 +350,7 @@ class OkxTradeClient(
             val fillPx: String? = null,
             val avgPx:  String? = null,  // preço médio ponderado (VWAP) do fill completo
             val fee:    String? = null,
+            val feeCcy: String? = null,  // moeda em que a fee foi cobrada (ex: UNI, LINK, USDT)
         )
     }
 
