@@ -18,7 +18,6 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -43,8 +42,8 @@ class OkxPriceFeed(
 
     private val latestPrice: AtomicReference<BigDecimal?> = AtomicReference(null)
 
-    /** Epoch ms do último tick ETH-USDT recebido — usado pelo stale guard. */
-    private val lastPriceUpdateMs = AtomicLong(0L)
+    /** Epoch ms do último tick recebido por produto — usado pelo stale guard. */
+    private val lastPriceUpdateMsByProduct = ConcurrentHashMap<String, Long>()
 
     /** Callback invocado a cada tick ETH-USDT recebido. */
     var onPriceUpdate: ((BigDecimal) -> Unit)? = null
@@ -107,9 +106,9 @@ class OkxPriceFeed(
                     val rawPrice = dataArr.firstOrNull()?.get("last")?.asText() ?: return
                     val price = BigDecimal(rawPrice)
                     prices[instId] = price
+                    lastPriceUpdateMsByProduct[instId] = System.currentTimeMillis()
                     if (instId == "ETH-USDT") {
                         latestPrice.set(price)
-                        lastPriceUpdateMs.set(System.currentTimeMillis())
                         onPriceUpdate?.invoke(price)
                     }
                 } catch (ex: Exception) {
@@ -140,7 +139,8 @@ class OkxPriceFeed(
 
     override fun getLatestPrice(): BigDecimal? {
         val price = latestPrice.get() ?: return null
-        val ageMs = System.currentTimeMillis() - lastPriceUpdateMs.get()
+        val lastUpdate = lastPriceUpdateMsByProduct["ETH-USDT"] ?: return null
+        val ageMs = System.currentTimeMillis() - lastUpdate
         if (ageMs > STALE_TIMEOUT_MS) {
             log.warn("[PRICE FEED] Preço OKX desatualizado há {} ms — ciclo pausado.", ageMs)
             return null
@@ -148,7 +148,16 @@ class OkxPriceFeed(
         return price
     }
 
-    override fun getLatestPriceFor(productId: String): BigDecimal? = prices[productId]
+    override fun getLatestPriceFor(productId: String): BigDecimal? {
+        val price = prices[productId] ?: return null
+        val lastUpdate = lastPriceUpdateMsByProduct[productId] ?: return null
+        val ageMs = System.currentTimeMillis() - lastUpdate
+        if (ageMs > STALE_TIMEOUT_MS) {
+            log.warn("[PRICE FEED] Preço {} desatualizado há {} ms — ciclo pausado.", productId, ageMs)
+            return null
+        }
+        return price
+    }
 
     private fun scheduleReconnect() {
         if (shuttingDown) return
