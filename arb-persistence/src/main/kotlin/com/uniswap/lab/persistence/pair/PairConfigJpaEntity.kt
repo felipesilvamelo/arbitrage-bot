@@ -56,6 +56,9 @@ class PairConfigJpaEntity(
     @Column(precision = 5, scale = 4) val rebalanceTargetBasePct: BigDecimal?,
     @Column(precision = 5, scale = 4) val rebalanceThresholdPct:  BigDecimal?,
 
+    // Conversão oportunista CEX
+    val opportunisticConversionEnabled: Boolean = false,
+
     val updatedAt: Instant,
 ) {
     fun toDomain(): PairConfig = PairConfig(
@@ -83,5 +86,6 @@ class PairConfigJpaEntity(
                 targetBasePct  = rebalanceTargetBasePct.toDouble(),
                 thresholdPct   = rebalanceThresholdPct.toDouble(),
             ) else null,
+        opportunisticConversionEnabled = opportunisticConversionEnabled,
     )
 }

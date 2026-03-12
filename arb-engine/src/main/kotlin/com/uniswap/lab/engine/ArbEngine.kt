@@ -2,6 +2,7 @@ package com.uniswap.lab.engine
 
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.uniswap.lab.cex.CexFeeProvider
+import com.uniswap.lab.cex.CexTradeClient
 import com.uniswap.lab.core.config.ArbitrageLoggingConfig
 import com.uniswap.lab.core.execution.ExecutionService
 import com.uniswap.lab.core.execution.PoolStateReader
@@ -22,6 +23,7 @@ import org.slf4j.LoggerFactory
 import java.math.BigDecimal
 import java.math.BigInteger
 import java.math.RoundingMode
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -50,6 +52,7 @@ class ArbEngine(
     private val maxReverts:              Int        = 5,
     private val cooldownMin:             Long       = 5L,
     private val cexFeeProvider:         CexFeeProvider,
+    private val cexTrade:               CexTradeClient,
     private val cooldownBetweenTradesMs: Long       = 3_000L,
     private val gasPriceGwei:           Double     = 0.1,
     private val loggingConfig:          ArbitrageLoggingConfig = ArbitrageLoggingConfig(),
@@ -197,8 +200,10 @@ class ArbEngine(
         )
 
         if (!checkCexBalance(direction, tradeSizeBase, cexPrice)) {
-            log.warn("[{}] CEX sem saldo suficiente — trade pulado.", pair.id)
-            return
+            if (!tryOpportunisticCexConversion(direction, tradeSizeBase, cexPrice, netProfitUsd, minNetProfit)) {
+                log.warn("[{}] CEX sem saldo — conversão oportunista inviável — trade pulado.", pair.id)
+                return
+            }
         }
 
         if (!execution.checkPairTradeBalance(
@@ -391,6 +396,127 @@ class ArbEngine(
             consecutiveReverts = 0
         } else if (consecutiveReverts >= 3) {
             log.warn("[{}] {} falhas consecutivas — verifique slippage.", pair.id, consecutiveReverts)
+        }
+    }
+
+    /**
+     * Tenta converter apenas o shortfall de saldo no CEX via market order,
+     * desde que o lucro líquido pós-conversão ainda supere [minNetProfit].
+     *
+     * Chamado quando [checkCexBalance] retorna false e
+     * [PairConfig.opportunisticConversionEnabled] = true.
+     *
+     * DEX_SELL: CEX precisa de USDT → vende o shortfall de base no CEX.
+     * DEX_BUY:  CEX precisa de base → compra o shortfall de base com USDT no CEX.
+     */
+    private fun tryOpportunisticCexConversion(
+        direction: TradeDirection,
+        tradeSizeBase: BigDecimal,
+        cexPrice: BigDecimal,
+        netProfitUsd: BigDecimal,
+        minNetProfit: BigDecimal,
+    ): Boolean {
+        if (!pair.opportunisticConversionEnabled) return false
+
+        val feeRate = cexFeeProvider.getTakerFeeRate()
+
+        return when (direction) {
+
+            TradeDirection.DEX_SELL -> {
+                // CEX needs USDT → sell base shortfall
+                val snap = cexInventory.snapshot() ?: return false
+                val required = tradeSizeBase.multiply(cexPrice)
+                    .multiply(BigDecimal("1.01")).add(pair.minCexQuoteReserve)
+                    .setScale(2, RoundingMode.HALF_UP)
+                val shortfallUsdt = required.subtract(snap.usdBalance).max(BigDecimal.ZERO)
+                if (shortfallUsdt <= BigDecimal.ZERO) return true
+
+                val baseToSell = shortfallUsdt.divide(cexPrice, pair.cexBaseDecimals, RoundingMode.UP)
+                val baseAvail = cexInventory.getBaseBalance(pair.baseToken.symbol) ?: return false
+                if (baseAvail < baseToSell) {
+                    log.warn("[{}][OPP_CONV] CEX sem {} suficiente para vender (disp={} req={})",
+                        pair.id, pair.baseToken.symbol, baseAvail.setScale(6), baseToSell)
+                    return false
+                }
+                val convCost = feeRate.multiply(shortfallUsdt).setScale(4, RoundingMode.HALF_UP)
+                if (netProfitUsd.subtract(convCost) < minNetProfit) {
+                    log.info("[{}][OPP_CONV] Inviável: net=\${} - convCost=\${} < min=\${}",
+                        pair.id, netProfitUsd, convCost, minNetProfit)
+                    return false
+                }
+                log.info("[{}][OPP_CONV] SELL {} {} → ~\${} USDT (custo conv ~\${})",
+                    pair.id, baseToSell, pair.baseToken.symbol,
+                    shortfallUsdt.setScale(2), convCost)
+                telegram.sendTradeNotification(
+                    side     = "OPP_CONV_SELL[${pair.id}]",
+                    amount   = shortfallUsdt.setScale(2, RoundingMode.HALF_UP),
+                    deltaUsd = convCost.negate(),
+                    totalUsd = BigDecimal.ZERO,
+                    txHash   = "CEX_OPP_CONV",
+                )
+                cexTrade.placeMarketOrder(
+                    productId     = pair.cexTradingProductId,
+                    side          = "SELL",
+                    baseSize      = baseToSell,
+                    quoteSize     = null,
+                    clientOrderId = UUID.randomUUID().toString(),
+                )
+                Thread.sleep(500)
+                cexInventory.refreshBalances()
+                val snapAfter = cexInventory.snapshot() ?: return false
+                val ok = snapAfter.usdBalance >= required
+                if (!ok) log.warn("[{}][OPP_CONV] USDT pós-conversão ainda insuficiente (disp={} req={})",
+                    pair.id, snapAfter.usdBalance.setScale(2), required)
+                ok
+            }
+
+            TradeDirection.DEX_BUY -> {
+                // CEX needs base → buy base shortfall with USDT
+                val required = tradeSizeBase.add(pair.minCexBaseReserve).setScale(8, RoundingMode.HALF_UP)
+                val baseAvail = cexInventory.getBaseBalance(pair.baseToken.symbol) ?: BigDecimal.ZERO
+                val shortfallBase = required.subtract(baseAvail).max(BigDecimal.ZERO)
+                if (shortfallBase <= BigDecimal.ZERO) return true
+
+                val shortfallUsd = shortfallBase.multiply(cexPrice)
+                    .multiply(BigDecimal("1.01")).setScale(2, RoundingMode.UP)
+                val snap = cexInventory.snapshot() ?: return false
+                if (snap.usdBalance < shortfallUsd) {
+                    log.warn("[{}][OPP_CONV] CEX sem USDT suficiente para comprar {} (disp={} req={})",
+                        pair.id, pair.baseToken.symbol,
+                        snap.usdBalance.setScale(2), shortfallUsd)
+                    return false
+                }
+                val convCost = feeRate.multiply(shortfallUsd).setScale(4, RoundingMode.HALF_UP)
+                if (netProfitUsd.subtract(convCost) < minNetProfit) {
+                    log.info("[{}][OPP_CONV] Inviável: net=\${} - convCost=\${} < min=\${}",
+                        pair.id, netProfitUsd, convCost, minNetProfit)
+                    return false
+                }
+                log.info("[{}][OPP_CONV] BUY ~{} {} com ~\${} USDT (custo conv ~\${})",
+                    pair.id, shortfallBase.setScale(pair.cexBaseDecimals),
+                    pair.baseToken.symbol, shortfallUsd, convCost)
+                telegram.sendTradeNotification(
+                    side     = "OPP_CONV_BUY[${pair.id}]",
+                    amount   = shortfallUsd,
+                    deltaUsd = convCost.negate(),
+                    totalUsd = BigDecimal.ZERO,
+                    txHash   = "CEX_OPP_CONV",
+                )
+                cexTrade.placeMarketOrder(
+                    productId     = pair.cexTradingProductId,
+                    side          = "BUY",
+                    baseSize      = null,
+                    quoteSize     = shortfallUsd,
+                    clientOrderId = UUID.randomUUID().toString(),
+                )
+                Thread.sleep(500)
+                cexInventory.refreshBaseBalance(pair.baseToken.symbol)
+                val balAfter = cexInventory.getBaseBalance(pair.baseToken.symbol) ?: return false
+                val ok = balAfter >= required
+                if (!ok) log.warn("[{}][OPP_CONV] Base pós-conversão ainda insuficiente (disp={} req={})",
+                    pair.id, balAfter.setScale(6), required)
+                ok
+            }
         }
     }
 

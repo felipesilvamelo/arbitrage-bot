@@ -129,6 +129,18 @@ data class PairConfig(
      * null (padrão) = filtro desabilitado; usa apenas minNetProfitUsd absoluto.
      */
     val minProfitCostRatio: BigDecimal? = null,
+
+    /**
+     * Habilita conversão oportunista no CEX quando o saldo está insuficiente.
+     *
+     * Quando true, ao invés de descartar a oportunidade por falta de saldo CEX,
+     * o engine tenta converter apenas o shortfall (market order no CEX) antes de
+     * executar o arb — desde que o lucro líquido pós-conversão ainda supere
+     * [minNetProfitUsd]. Recomendado para altcoins com spread > 0.5%.
+     *
+     * false (padrão) = comportamento original (skip imediato).
+     */
+    val opportunisticConversionEnabled: Boolean = false,
 ) {
     // ── Propriedades derivadas ────────────────────────────────────────────────
 

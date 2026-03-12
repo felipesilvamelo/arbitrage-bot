@@ -3,6 +3,7 @@ package com.uniswap.lab.app.config
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.uniswap.lab.cex.CexFeeProvider
 import com.uniswap.lab.cex.CexInventoryService
+import com.uniswap.lab.cex.CexTradeClient
 import com.uniswap.lab.core.blockchain.WalletManager
 import com.uniswap.lab.core.config.ArbitrageDefaults
 import com.uniswap.lab.core.config.ArbitrageLoggingConfig
@@ -57,6 +58,7 @@ class PairEngineConfig(
     private val poolReader:   PoolStateReader,
     private val hedged:       HedgedExecutionService,
     private val cexInventory: CexInventoryService,
+    private val cexTrade:     CexTradeClient,
     private val priceFeed:    OkxPriceFeed,
     private val dexFeed:      UniswapDexPriceFeed,
     private val metrics:      ArbitrageMetrics,
@@ -151,6 +153,7 @@ class PairEngineConfig(
                 maxReverts              = maxReverts,
                 cooldownMin             = cooldownMin,
                 cexFeeProvider          = cexFeeProvider,
+                cexTrade                = cexTrade,
                 cooldownBetweenTradesMs = cooldownBetweenTradesMs,
                 gasPriceGwei            = gasPriceGwei,
                 loggingConfig           = loggingConfig,
