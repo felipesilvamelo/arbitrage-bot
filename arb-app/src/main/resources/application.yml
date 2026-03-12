@@ -24,7 +24,8 @@ blockchain:
   private-key: ${WALLET_PK}
   router-address: "0x79e48210f10Cf3A83c3c0A6ee538719294f97287"
   pool-manager-address: "0x498581ff718922c3f8e6a244956af099b2652b2b"  # PoolManager V4 Base mainnet
-  gas-price-gwei: 0.1  # gwei — ajustar conforme congestionamento da Base (típico: 0.05–1.0 gwei)
+  gas-price-gwei: 0.1  # gwei — usado APENAS para estimar custo de gas no cálculo de lucro (ArbEngine/HedgedExecutionService)
+                       # O gas da transação on-chain real é hardcoded em ExecutionService.GAS_PRICE (0.1 gwei fixo)
 
 telegram:
   bot-token: ${TELEGRAM_BOT_TOKEN:}
@@ -47,11 +48,14 @@ okx:
   # Fallback interno em CexFeeProvider = 0.001 (0.1%) — este campo não é lido pelo código.
 
 # ──────────────────────────────────────────────────────────────────────────────
-# HEDGE — Limite de reserva ETH na OKX
-# (min-cex-usd-reserve removido — substituído por min-cex-quote-reserve por par)
+# HEDGE — Limite mínimo de ETH na carteira DEX (on-chain)
+#
+# Usado por WalletHealthCheck no startup para alertar se o saldo de gas está
+# baixo. NÃO é um guard de execução — não bloqueia trades em runtime.
+# Reserva CEX por par é configurada em pair_configs.min_cex_base_reserve (DB).
 # ──────────────────────────────────────────────────────────────────────────────
 hedge:
-  min-cex-eth-reserve: 0.005   # ETH mínimo a manter após cada trade OKX
+  min-cex-eth-reserve: 0.005   # ETH mínimo esperado na carteira DEX para o health check de startup
 
 arbitrage:
   max-consecutive-reverts: 5
@@ -59,18 +63,22 @@ arbitrage:
   cooldown-between-trades-ms: 1000  # era 3000 — captura oportunidades em sequência durante volatilidade
 
   rebalance:
-    check-interval-ms: 300000  # verificação periódica de rebalance CEX (5 min)
+    # ATENÇÃO: RebalanceService lê pares de arbitrage.multi-pair.pairs (YAML),
+    # NÃO do banco de dados. Só tem efeito se houver pares com rebalance ativo no YAML.
+    check-interval-ms: 300000    # intervalo de verificação (5 min)
+    trade-cooldown-ms: 600000    # bloqueio de rebalance após um trade confirmado (10 min)
 
   # ──────────────────────────────────────────────────────────────────────────
-  # POOL ETH/USDC (DEX) — Tier de fee da Uniswap V4 para o par principal
+  # FEED DEX ETH/USDC — Pool usada pela UniswapDexPriceFeed (WebSocket)
   #
-  # Padrão: fee=500 (0.05%) — menor custo DEX disponível.
-  # Verificar liquidez suficiente antes de usar em produção.
+  # Define qual pool o feed assina via eth_subscribe Swap events.
+  # NÃO afeta a execução de trades — fee/tick-spacing de execução vêm do banco
+  # (tabela pair_configs). Ambos devem ser idênticos para o par ETH/USDC.
   # Para reverter ao tier 0.3%: pool-fee: 3000, pool-tick-spacing: 60
   # ──────────────────────────────────────────────────────────────────────────
   eth-usdc:
-    pool-fee: 500          # 0.05% — 6× mais barato que o tier 0.3% anterior
-    pool-tick-spacing: 10  # tick spacing correspondente ao fee 500
+    pool-fee: 500         # tier de fee da pool assinada (0.05%)
+    pool-tick-spacing: 10 # tick spacing correspondente
 
   # ──────────────────────────────────────────────────────────────────────────
   # TOKENS — Endereços dos tokens operados (Base mainnet)
