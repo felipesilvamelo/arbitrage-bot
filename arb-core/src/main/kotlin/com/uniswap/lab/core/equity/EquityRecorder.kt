@@ -13,6 +13,7 @@ interface EquityRecorder {
     fun record(
         trigger:     String,
         dexUsdc:     BigDecimal?,
+        dexTotalUsd: BigDecimal?,
         cexEth:      BigDecimal?,
         cexUsdt:     BigDecimal?,
         ethPriceUsd: BigDecimal?,
