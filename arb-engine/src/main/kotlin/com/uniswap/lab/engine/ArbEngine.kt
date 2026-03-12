@@ -420,7 +420,7 @@ class ArbEngine(
 
         val feeRate = cexFeeProvider.getTakerFeeRate()
 
-        return when (direction) {
+        return try { when (direction) {
 
             TradeDirection.DEX_SELL -> {
                 // CEX needs USDT → sell base shortfall
@@ -517,6 +517,9 @@ class ArbEngine(
                     pair.id, balAfter.setScale(6, RoundingMode.HALF_UP), required)
                 ok
             }
+        } } catch (e: Exception) {
+            log.warn("[{}][OPP_CONV] Falha na conversão oportunista — trade pulado: {}", pair.id, e.message)
+            false
         }
     }
 
