@@ -83,13 +83,6 @@ class PairEngineConfig(
     private val scheduledFutures = mutableListOf<ScheduledFuture<*>>()
 
     /**
-     * Pool compartilhado de USDC entre todos os engines de pares ativos.
-     * Singleton: um único bean compartilhado para controle atômico de saldo.
-     */
-    @Bean
-    fun sharedUsdcReserve(): SharedUsdcReserve = SharedUsdcReserve()
-
-    /**
      * Cria e agenda todos os engines ativos.
      *
      * Chamado após o contexto Spring estar completamente inicializado.
