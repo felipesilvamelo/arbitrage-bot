@@ -83,6 +83,7 @@ O resultado é **delta-neutro**: a exposição líquida ao ativo após cada trad
 - **Versionamento de schema com Flyway**: migrações versionadas, rollback seguro
 - **HedgeJournal em PostgreSQL**: registro durável de ordens CEX pendentes — sobrevive a crashes e reinicializações
 - **Tabela de startup runs**: rastreia cada inicialização com resultado dos preflight checks
+- **Snapshots de equity no startup**: tabela `equity_snapshots` registra saldo DEX (USDC), saldo CEX (ETH + USDT) e patrimônio total em USD a cada restart — permite rastrear evolução do capital entre sessões
 - **Configuração de pares em PostgreSQL**: tabela `pair_configs` substitui o bloco YAML — adicionar, editar ou desativar pares sem alterar código
 
 ### Inventário e Rebalanceamento
@@ -225,7 +226,7 @@ Portanto, neste exemplo o spread observado precisa ser **≥ 0,19%** para que o 
 | `arb-cex`         | Cliente OKX: `OkxTradeClient`, `CexFeeProvider`, `CexInventoryService`                                    |
 | `arb-core`        | Serviços de infraestrutura: execução DEX/CEX, inventário, rebalanceamento, preflight checks               |
 | `arb-engine`      | Engine de arbitragem multi-par (`ArbEngine`) — instanciado por par via `PairEngineConfig`                 |
-| `arb-persistence` | PostgreSQL + Flyway: adaptadores JPA para `TradeRepository`, `HedgeRepository` e `PairConfigService`      |
+| `arb-persistence` | PostgreSQL + Flyway: adaptadores JPA para `TradeRepository`, `HedgeRepository`, `PairConfigService` e `EquityRecordingService` |
 | `arb-monitor`     | Feeds de preço: WebSocket OKX (`OkxPriceFeed`), eventos DEX (`UniswapDexPriceFeed`)                       |
 | `arb-app`         | Bootstrap Spring Boot, `PairEngineConfig`, `TelegramService`                                              |
 
