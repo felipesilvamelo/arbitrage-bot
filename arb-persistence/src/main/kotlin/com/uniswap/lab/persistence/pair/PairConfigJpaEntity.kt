@@ -1,5 +1,8 @@
 package com.uniswap.lab.persistence.pair
 
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.fasterxml.jackson.module.kotlin.readValue
+import com.uniswap.lab.domain.models.CexConversionFallback
 import com.uniswap.lab.domain.models.PairConfig
 import com.uniswap.lab.domain.models.PairRebalanceConfig
 import com.uniswap.lab.domain.models.TokenDescriptor
@@ -59,6 +62,9 @@ class PairConfigJpaEntity(
     // Conversão oportunista CEX
     val opportunisticConversionEnabled: Boolean = false,
 
+    @Column(columnDefinition = "text")
+    val cexFallbackConversionTokensJson: String = "[]",
+
     val updatedAt: Instant,
 ) {
     fun toDomain(): PairConfig = PairConfig(
@@ -87,5 +93,8 @@ class PairConfigJpaEntity(
                 thresholdPct   = rebalanceThresholdPct.toDouble(),
             ) else null,
         opportunisticConversionEnabled = opportunisticConversionEnabled,
+        cexFallbackConversionTokens    = try {
+            jacksonObjectMapper().readValue(cexFallbackConversionTokensJson)
+        } catch (e: Exception) { emptyList() },
     )
 }

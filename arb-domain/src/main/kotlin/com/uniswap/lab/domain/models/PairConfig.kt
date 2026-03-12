@@ -141,6 +141,14 @@ data class PairConfig(
      * false (padrão) = comportamento original (skip imediato).
      */
     val opportunisticConversionEnabled: Boolean = false,
+
+    /**
+     * Tokens alternativos no CEX que podem ser vendidos para USDT quando o token
+     * base do par está insuficiente para conversão oportunista.
+     * Iterados em ordem; o primeiro viável (saldo + lucratividade) é usado.
+     * Requer [opportunisticConversionEnabled] = true.
+     */
+    val cexFallbackConversionTokens: List<CexConversionFallback> = emptyList(),
 ) {
     // ── Propriedades derivadas ────────────────────────────────────────────────
 
@@ -205,6 +213,19 @@ data class PairRebalanceConfig(
     val targetBasePct: Double = 0.50,
     /** Desvio máximo tolerado antes de rebalancear (0.15 = 15 pontos percentuais). */
     val thresholdPct: Double = 0.15,
+)
+
+/**
+ * Token disponível no CEX que pode ser convertido para USDT quando o token
+ * base do par estiver insuficiente para uma conversão oportunista.
+ */
+data class CexConversionFallback(
+    /** Símbolo do token (ex: "ETH"). */
+    val symbol: String,
+    /** Product ID OKX para o par contra USDT (ex: "ETH-USDT"). */
+    val productId: String,
+    /** Precisão decimal aceita pelo exchange para este token (ex: 6 para ETH). */
+    val baseDecimals: Int = 6,
 )
 
 /**

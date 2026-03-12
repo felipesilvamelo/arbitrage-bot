@@ -438,9 +438,9 @@ class ArbEngine(
                     .divide(cexPrice, pair.cexBaseDecimals, RoundingMode.UP)
                 val baseAvail = cexInventory.getBaseBalance(pair.baseToken.symbol) ?: return false
                 if (baseAvail < baseToSell) {
-                    log.warn("[{}][OPP_CONV] CEX sem {} suficiente para vender (disp={} req={})",
+                    log.warn("[{}][OPP_CONV] CEX sem {} suficiente para vender (disp={} req={}) — tentando fallback",
                         pair.id, pair.baseToken.symbol, baseAvail.setScale(6, RoundingMode.HALF_UP), baseToSell)
-                    return false
+                    return tryFallbackTokenConversion(shortfallUsdt, required, feeRate, netProfitUsd, minNetProfit)
                 }
                 val convCost = feeRate.multiply(shortfallUsdt).setScale(4, RoundingMode.HALF_UP)
                 if (netProfitUsd.subtract(convCost) < minNetProfit) {
@@ -488,10 +488,16 @@ class ArbEngine(
                     .multiply(BigDecimal("1.01")).setScale(2, RoundingMode.UP)
                 val snap = cexInventory.snapshot() ?: return false
                 if (snap.usdBalance < shortfallUsd) {
-                    log.warn("[{}][OPP_CONV] CEX sem USDT suficiente para comprar {} (disp={} req={})",
+                    log.warn("[{}][OPP_CONV] CEX sem USDT para comprar {} (disp={} req={}) — tentando fallback",
                         pair.id, pair.baseToken.symbol,
                         snap.usdBalance.setScale(2, RoundingMode.HALF_UP), shortfallUsd)
-                    return false
+                    if (!tryFallbackTokenConversion(shortfallUsd, shortfallUsd, feeRate, netProfitUsd, minNetProfit)) return false
+                    val snapRefreshed = cexInventory.snapshot() ?: return false
+                    if (snapRefreshed.usdBalance < shortfallUsd) {
+                        log.warn("[{}][OPP_CONV] USDT pós-fallback ainda insuficiente (disp={} req={})",
+                            pair.id, snapRefreshed.usdBalance.setScale(2, RoundingMode.HALF_UP), shortfallUsd)
+                        return false
+                    }
                 }
                 val convCost = feeRate.multiply(shortfallUsd).setScale(4, RoundingMode.HALF_UP)
                 if (netProfitUsd.subtract(convCost) < minNetProfit) {
@@ -528,6 +534,64 @@ class ArbEngine(
             log.warn("[{}][OPP_CONV] Falha na conversão oportunista — trade pulado: {}", pair.id, e.message)
             false
         }
+    }
+
+    /**
+     * Vende um token de fallback configurado para obter USDT suficiente.
+     * Itera [pair.cexFallbackConversionTokens] em ordem, executa o primeiro viável.
+     */
+    private fun tryFallbackTokenConversion(
+        shortfallUsdt: BigDecimal,
+        requiredUsdt:  BigDecimal,
+        feeRate:       BigDecimal,
+        netProfitUsd:  BigDecimal,
+        minNetProfit:  BigDecimal,
+    ): Boolean {
+        if (pair.cexFallbackConversionTokens.isEmpty()) return false
+        for (fallback in pair.cexFallbackConversionTokens) {
+            val (bid, _) = try { cexTrade.getBestBidAsk(fallback.productId) }
+                           catch (e: Exception) {
+                               log.warn("[{}][OPP_CONV_FALLBACK] Erro ao obter bid para {}: {}", pair.id, fallback.symbol, e.message)
+                               continue
+                           }
+            if (bid <= BigDecimal.ZERO) continue
+            val sizeToSell = shortfallUsdt.multiply(BigDecimal("1.005"))
+                .divide(bid, fallback.baseDecimals, RoundingMode.UP)
+            val avail = cexInventory.refreshBaseBalance(fallback.symbol) ?: continue
+            if (avail < sizeToSell) {
+                log.warn("[{}][OPP_CONV_FALLBACK] Sem {} suficiente (disp={} req={})",
+                    pair.id, fallback.symbol, avail.setScale(6, RoundingMode.HALF_UP), sizeToSell)
+                continue
+            }
+            val convCost = feeRate.multiply(shortfallUsdt).setScale(4, RoundingMode.HALF_UP)
+            if (netProfitUsd.subtract(convCost) < minNetProfit) {
+                log.info("[{}][OPP_CONV_FALLBACK] Inviável com {}: net=\${} - cost=\${} < min=\${}",
+                    pair.id, fallback.symbol, netProfitUsd, convCost, minNetProfit)
+                continue
+            }
+            log.info("[{}][OPP_CONV_FALLBACK] SELL {} {} → ~\${} USDT (custo conv ~\${})",
+                pair.id, sizeToSell, fallback.symbol,
+                shortfallUsdt.setScale(2, RoundingMode.HALF_UP), convCost)
+            telegram.sendTradeNotification(
+                side     = "OPP_CONV_FALLBACK[${pair.id}]",
+                amount   = shortfallUsdt.setScale(2, RoundingMode.HALF_UP),
+                deltaUsd = convCost.negate(),
+                totalUsd = BigDecimal.ZERO,
+                txHash   = "CEX_FALLBACK",
+            )
+            cexTrade.placeMarketOrder(
+                productId     = fallback.productId,
+                side          = "SELL",
+                baseSize      = sizeToSell,
+                quoteSize     = null,
+                clientOrderId = UUID.randomUUID().toString().replace("-", ""),
+            )
+            Thread.sleep(500)
+            cexInventory.refreshBalances()
+            val snapAfter = cexInventory.snapshot() ?: return false
+            return snapAfter.usdBalance >= requiredUsdt
+        }
+        return false
     }
 
     private fun checkCexBalance(
