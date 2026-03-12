@@ -113,14 +113,6 @@ arbitrage:
     min-net-profit-usd: 0.25  # lucro líquido mínimo por trade em USD
     slippage-bps: 200         # tolerância de slippage DEX (sqrtPriceLimitX96); < 50 = reverts, > 300 = risco de fill ruim
 
-  # ──────────────────────────────────────────────────────────────────────────
-  # MULTI-PAR — Feeds adicionais do OKX além do padrão (ETH-USDT, LINK-USDT, UNI-USDT).
-  # Os pares de arbitragem agora são configurados na tabela `pair_configs` do banco.
-  # Para adicionar/editar/desativar um par: INSERT/UPDATE na tabela + restart.
-  # ──────────────────────────────────────────────────────────────────────────
-  multi-pair:
-    extra-price-feed-products: ""
-
 logging:
   level:
     root:               WARN

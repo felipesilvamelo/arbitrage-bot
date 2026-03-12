@@ -3,7 +3,6 @@ package com.uniswap.lab.core.execution
 import com.uniswap.lab.cex.CexInventoryService
 import com.uniswap.lab.cex.CexOrderResult
 import com.uniswap.lab.cex.CexTradeClient
-import com.uniswap.lab.core.config.PairArbitrageProperties
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
 import com.uniswap.lab.core.rebalance.RebalanceService
 import com.uniswap.lab.core.service.TelegramNotifier
@@ -50,9 +49,6 @@ class HedgedExecutionService(
     private val metrics:      ArbitrageMetrics,
     private val hedgeRepo:    HedgeRepository,
     private val rebalance:    RebalanceService,
-    private val pairProps:    PairArbitrageProperties,
-    @Value("\${arbitrage.eth-usdc.pool-fee:500}")
-    private val ethUsdcPoolFee: Int = 500,
     @Value("\${blockchain.gas-price-gwei:0.1}")
     private val gasPriceGwei: Double = 0.1,
 ) {
@@ -347,76 +343,6 @@ class HedgedExecutionService(
         )
     }
 
-    // ─── Reconciliação de hedge órfão (startup) ───────────────────────────────
-
-    /**
-     * Verifica se há entradas CEX pendentes persistidas (de uma sessão anterior que crashou)
-     * e reverte-as antes de iniciar o loop de arbitragem.
-     *
-     * @return true se alguma entrada foi encontrada e processada; false caso contrário
-     */
-    fun reconcileOrphanedEntry(): Boolean {
-        val pending = hedgeRepo.findPending()
-        if (pending.isEmpty()) return false
-
-        log.warn("[HEDGE] {} HEDGE_ORPHAN(s) detectado(s) no startup", pending.size)
-
-        // Mapa de pairId → pairConfig pré-carregado para evitar N lookups no loop
-        val pairConfigMap = pairProps.allConfiguredPairs().associateBy { it.id }
-
-        orphanLoop@ for (entry in pending) {
-            log.warn("[HEDGE] Processando órfão: pair={} side={} filled={} clientOrderId={}",
-                entry.pair, entry.direction.cexSide, entry.filled, entry.clientOrderId)
-
-            val pairConfig = pairConfigMap[entry.pair]
-            // instId necessário para consultar ordens na OKX por orderId/clientOrderId
-            val instId = pairConfig?.cexTradingProductId ?: ""
-
-            if (!entry.filled) {
-                // Processo morreu antes/durante placeMarketOrder — consultar CEX por clientOrderId
-                val filledOrder = findFilledOrderForEntry(entry, instId)
-                if (filledOrder == null) {
-                    log.info("[HEDGE] Órfão {} — sem fill encontrado no CEX. Removendo.", entry.clientOrderId)
-                    hedgeRepo.deleteById(entry.id)
-                    continue
-                }
-                reverseOrphanedOrder(entry, filledOrder, pairConfig)
-            } else {
-                // Processo morreu após fill — consultar CEX por cexOrderId
-                val cexOrderId = entry.cexOrderId
-                if (cexOrderId == null) {
-                    log.warn("[HEDGE] Órfão filled=true sem cexOrderId — removendo.")
-                    hedgeRepo.deleteById(entry.id)
-                    continue@orphanLoop
-                }
-                val orderStatus = try {
-                    cex.getOrder(cexOrderId, instId)
-                } catch (e: Exception) {
-                    log.error("[HEDGE] Falha ao consultar órfão {} (instId={}): {}", cexOrderId, instId, e.message)
-                    hedgeRepo.deleteById(entry.id)
-                    continue
-                }
-                if (orderStatus.status != "FILLED") {
-                    log.info("[HEDGE] Órfão {} status={} — nada a reverter.", cexOrderId, orderStatus.status)
-                    hedgeRepo.deleteById(entry.id)
-                    continue
-                }
-                reverseOrphanedOrder(entry, CexOrderResult(
-                    orderId      = cexOrderId,
-                    filled       = true,
-                    filledSize   = entry.filledSize ?: entry.sizeBase,
-                    filledValue  = BigDecimal.ZERO,
-                    avgFillPrice = entry.avgFillPrice ?: BigDecimal.ZERO,
-                    fee          = BigDecimal.ZERO,
-                ), pairConfig)
-            }
-
-            hedgeRepo.deleteById(entry.id)
-            cexInventory.refreshBalances()
-        }
-        return true
-    }
-
     // ─── Helpers privados ─────────────────────────────────────────────────────
 
     private fun retryCexOrder(
@@ -473,68 +399,4 @@ class HedgedExecutionService(
         }
     }
 
-    private fun findFilledOrderForEntry(entry: HedgeEntry, instId: String): CexOrderResult? {
-        val ids = listOf(entry.clientOrderId) +
-            (0 until CEX_RETRY_COUNT).map { "${entry.clientOrderId.take(29)}r$it" }
-        return ids.firstNotNullOfOrNull { id ->
-            try { cex.getOrderByClientId(id, instId) }
-            catch (e: Exception) {
-                log.warn("[HEDGE] Falha ao consultar clientOrderId={} (instId={}): {}", id, instId, e.message)
-                null
-            }
-        }
-    }
-
-    private fun reverseOrphanedOrder(
-        entry:       HedgeEntry,
-        filledOrder: CexOrderResult,
-        pairConfig:  PairConfig?,
-    ) {
-        val originalSide = entry.direction.cexSide
-        val reverseSide  = if (originalSide == "BUY") "SELL" else "BUY"
-        val productId    = pairConfig?.cexTradingProductId ?: entry.pair.replace("/", "-")
-        val decimals     = pairConfig?.cexBaseDecimals ?: 6
-
-        telegram.sendTradeNotification(
-            side     = "HEDGE_ORPHAN_DETECTED[${entry.pair}/$originalSide]",
-            amount   = filledOrder.filledSize.setScale(6, RoundingMode.HALF_UP),
-            deltaUsd = BigDecimal.ZERO,
-            totalUsd = BigDecimal.ZERO,
-            txHash   = "CEX:${filledOrder.orderId}",
-        )
-
-        log.warn("[HEDGE] Revertendo órfão: {} {} {} @ aprox {}",
-            reverseSide, filledOrder.filledSize.setScale(6, RoundingMode.HALF_UP),
-            productId, filledOrder.avgFillPrice.setScale(4, RoundingMode.HALF_UP))
-
-        try {
-            val sizeForReverse = filledOrder.filledSize.takeIf { it > BigDecimal.ZERO }
-                ?: entry.sizeBase
-            val baseSize  = if (reverseSide == "SELL")
-                sizeForReverse.setScale(decimals, RoundingMode.DOWN) else null
-            val quoteSize = if (reverseSide == "BUY")
-                sizeForReverse.multiply(
-                    filledOrder.avgFillPrice.takeIf { it > BigDecimal.ZERO } ?: entry.sizeBase
-                ).multiply(CEX_BUY_BUFFER).setScale(2, RoundingMode.HALF_UP) else null
-            cex.placeMarketOrder(productId, reverseSide, baseSize, quoteSize,
-                UUID.randomUUID().toString().replace("-", ""))
-            log.info("[HEDGE] Posição órfã revertida com sucesso.")
-            telegram.sendTradeNotification(
-                side     = "HEDGE_ORPHAN_REVERSED[${entry.pair}/$reverseSide]",
-                amount   = sizeForReverse.setScale(6, RoundingMode.HALF_UP),
-                deltaUsd = BigDecimal.ZERO,
-                totalUsd = BigDecimal.ZERO,
-                txHash   = "CEX:${filledOrder.orderId}",
-            )
-        } catch (e: Exception) {
-            log.error("[HEDGE] CRÍTICO — falha ao reverter órfã: {}", e.message, e)
-            telegram.sendTradeNotification(
-                side     = "HEDGE_ORPHAN_REVERSE_FAILED[${entry.pair}]",
-                amount   = filledOrder.filledSize.setScale(6, RoundingMode.HALF_UP),
-                deltaUsd = BigDecimal.ZERO,
-                totalUsd = BigDecimal.ZERO,
-                txHash   = "CEX:${filledOrder.orderId}",
-            )
-        }
-    }
 }

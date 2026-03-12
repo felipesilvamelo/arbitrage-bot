@@ -1,7 +1,8 @@
 package com.uniswap.lab.monitor
 
 import com.uniswap.lab.core.blockchain.WalletManager
-import com.uniswap.lab.core.execution.ExecutionService
+import com.uniswap.lab.core.config.PairConfigProvider
+import com.uniswap.lab.core.execution.PoolStateReader
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
@@ -29,8 +30,9 @@ import java.math.RoundingMode
     matchIfMissing = true,
 )
 class DiagnosticHeartbeat(
-    private val priceFeed: OkxPriceFeed,
-    private val execution: ExecutionService,
+    private val priceFeed:    OkxPriceFeed,
+    private val poolReader:   PoolStateReader,
+    private val pairProps:    PairConfigProvider,
     private val walletManager: WalletManager,
     private val props: HeartbeatProperties,
     @Value("\${arbitrage.tokens.usdc}")
@@ -48,14 +50,19 @@ class DiagnosticHeartbeat(
      * Executa no intervalo configurado em `arbitrage.monitor.heartbeat.interval-ms` para
      * registrar o spread CEX vs DEX e (opcionalmente) o Equity estimado da carteira.
      *
-     * Mantido fora do loop crítico de 500ms do EthArbEngine para não
+     * Mantido fora do loop crítico de arbitragem para não
      * impactar a latência de decisão de arbitragem.
      */
     @Scheduled(fixedRateString = "\${arbitrage.monitor.heartbeat.interval-ms:10000}")
     fun logHeartbeat() {
         try {
             val cexPrice: BigDecimal? = priceFeed.getLatestPrice()
-            val dexPrice: BigDecimal? = execution.fetchDexPrice()
+            val ethPair = pairProps.activePairs().firstOrNull { it.baseIsNativeEth }
+                ?: run {
+                    log.warn("[HEARTBEAT] Par ETH/USDC não encontrado entre os pares ativos")
+                    return
+                }
+            val dexPrice: BigDecimal? = poolReader.fetchDexPrice(ethPair)
 
             if (cexPrice == null || dexPrice == null) {
                 log.warn(

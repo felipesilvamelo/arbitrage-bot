@@ -1,6 +1,6 @@
 package com.uniswap.lab.core.startup
 
-import com.uniswap.lab.core.execution.HedgedExecutionService
+import com.uniswap.lab.core.execution.HedgeReconciliationService
 import org.slf4j.LoggerFactory
 import org.springframework.boot.ApplicationArguments
 import org.springframework.boot.ApplicationRunner
@@ -17,8 +17,8 @@ import org.springframework.stereotype.Component
 @Component
 @Order(1)
 class StartupHealthCheck(
-    private val checks: List<PreflightCheck>,
-    private val hedged: HedgedExecutionService,
+    private val checks:         List<PreflightCheck>,
+    private val reconciliation: HedgeReconciliationService,
 ) : ApplicationRunner {
 
     private val log = LoggerFactory.getLogger(StartupHealthCheck::class.java)
@@ -35,7 +35,7 @@ class StartupHealthCheck(
             }
         }
 
-        // Adiciona reconciliação de hedge órfão (não é PreflightCheck pois requer HedgedExecutionService)
+        // Adiciona reconciliação de hedge órfão (não é PreflightCheck pois requer HedgeReconciliationService)
         val orphanResult = checkOrphanedHedge()
 
         log.info("[PREFLIGHT] ────────────────────────────────────────────")
@@ -59,7 +59,7 @@ class StartupHealthCheck(
     }
 
     private fun checkOrphanedHedge(): CheckResult = runCatching {
-        val found = hedged.reconcileOrphanedEntry()
+        val found = reconciliation.reconcileOrphanedEntry()
         if (found)
             CheckResult("ORPHAN_HEDGE", true, "posição órfã encontrada e processada")
         else

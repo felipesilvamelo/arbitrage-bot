@@ -4,6 +4,7 @@ import com.uniswap.lab.cex.CexFeeProvider
 import com.uniswap.lab.core.config.ArbitrageDefaults
 import com.uniswap.lab.core.config.PairConfigProvider
 import com.uniswap.lab.core.execution.ExecutionService
+import com.uniswap.lab.core.execution.PoolStateReader
 import com.uniswap.lab.core.monitor.PriceFeed
 import com.uniswap.lab.core.startup.CheckResult
 import com.uniswap.lab.core.startup.CheckSeverity
@@ -15,7 +16,7 @@ import java.math.RoundingMode
 @Component
 class TradeSizeViabilityCheck(
     private val pairProps:      PairConfigProvider,
-    private val execution:      ExecutionService,
+    private val poolReader:     PoolStateReader,
     private val priceFeed:      PriceFeed,
     private val cexFeeProvider: CexFeeProvider,
     private val defaults:       ArbitrageDefaults,
@@ -29,7 +30,7 @@ class TradeSizeViabilityCheck(
         var anyViable = false
 
         for (pair in pairProps.activePairs()) {
-            val dexPrice = execution.fetchDexPrice(pair)
+            val dexPrice = poolReader.fetchDexPrice(pair)
             val cexPrice = priceFeed.getLatestPriceFor(pair.cexPriceFeedProductId)
 
             if (dexPrice == null || cexPrice == null || dexPrice <= BigDecimal.ZERO || cexPrice <= BigDecimal.ZERO) {
