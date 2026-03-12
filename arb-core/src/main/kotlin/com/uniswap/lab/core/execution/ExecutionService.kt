@@ -8,11 +8,13 @@ import com.uniswap.lab.domain.models.TradeContext
 import com.uniswap.lab.domain.models.TradeError
 import com.uniswap.lab.core.blockchain.WalletManager
 import com.uniswap.lab.core.config.ArbitrageDefaults
+import com.uniswap.lab.core.config.ArbitrageLoggingConfig
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.uniswap.lab.cex.CexInventoryService
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
 import com.uniswap.lab.core.monitor.PriceFeed
 import com.uniswap.lab.core.service.TelegramNotifier
+import java.util.concurrent.ConcurrentHashMap
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.stereotype.Service
@@ -58,12 +60,16 @@ class ExecutionService(
     private val txFactory:     TransactionFactory,
     private val wallet:        WalletManager,
     private val cexInventory:  CexInventoryService,
+    private val loggingConfig: ArbitrageLoggingConfig,
     @Value("\${arbitrage.eth-usdc.pool-fee:500}")
     private val ethUsdcPoolFee: Int = 500,
     @Value("\${arbitrage.eth-usdc.pool-tick-spacing:10}")
     private val ethUsdcTickSpacing: Int = 10,
 ) {
     private val log = LoggerFactory.getLogger(ExecutionService::class.java)
+
+    // Rate-limit por par+motivo para logs de skip de saldo em checkPairTradeBalance
+    private val lastBalanceSkipLogTimes = ConcurrentHashMap<String, Long>()
 
     companion object {
         // ── Contracts ──────────────────────────────────────────────────────────
@@ -487,6 +493,20 @@ class ExecutionService(
     }
 
     /**
+     * Loga um motivo de skip de saldo com rate-limit por par+motivo.
+     * Silencioso se [ArbitrageLoggingConfig.skipLogsEnabled] = false.
+     */
+    private fun logBalanceSkipIfDue(pairId: String, reason: String, msg: String, vararg args: Any) {
+        if (!loggingConfig.skipLogsEnabled) return
+        val key = "$pairId:$reason"
+        val now = System.currentTimeMillis()
+        val last = lastBalanceSkipLogTimes[key] ?: 0L
+        if (now - last < loggingConfig.skipLogIntervalMs) return
+        lastBalanceSkipLogTimes[key] = now
+        log.warn(msg, *args)
+    }
+
+    /**
      * Verifica saldo e aprovação pré-trade para um par genérico.
      *
      * Para DEX_SELL de base ERC-20 (LINK, cbETH): verifica saldo do base token.
@@ -522,14 +542,16 @@ class ExecutionService(
                         // ETH nativo: lógica idêntica ao checkTradeBalance original
                         val totalRequired = amount.add(ethReserve)
                         if (ethBalance < totalRequired) {
-                            log.warn("SKIP[{}] ETH insuficiente SELL: {} < {}",
+                            logBalanceSkipIfDue(pair.id, "ETH_INSUF_SELL",
+                                "SKIP[{}] ETH insuficiente SELL: {} < {}",
                                 pair.id, ethBalance.setScale(6, RoundingMode.HALF_UP), totalRequired.setScale(6))
                             return false
                         }
                         val postTradeEth = ethBalance.subtract(amount).subtract(gasCostEth)
                         if (postTradeEth < MIN_GAS_RESERVE) {
-                            log.warn("SKIP[{}] Reserva gás insuficiente pós-SELL: {} ETH", pair.id,
-                                postTradeEth.setScale(6, RoundingMode.HALF_UP))
+                            logBalanceSkipIfDue(pair.id, "GAS_RESERVE_SELL",
+                                "SKIP[{}] Reserva gás insuficiente pós-SELL: {} ETH",
+                                pair.id, postTradeEth.setScale(6, RoundingMode.HALF_UP))
                             return false
                         }
                     } else {
@@ -540,7 +562,8 @@ class ExecutionService(
                                 pair.baseToken.decimals, RoundingMode.HALF_UP)
                         }
                         if (baseBalance < amount) {
-                            log.warn("SKIP[{}] {} insuficiente SELL: {} < {}",
+                            logBalanceSkipIfDue(pair.id, "BASE_INSUF_SELL",
+                                "SKIP[{}] {} insuficiente SELL: {} < {}",
                                 pair.id, pair.baseToken.symbol,
                                 baseBalance.setScale(6, RoundingMode.HALF_UP),
                                 amount.setScale(6, RoundingMode.HALF_UP))
@@ -548,7 +571,8 @@ class ExecutionService(
                         }
                         // Mesmo para ERC-20, ETH é necessário para gás
                         if (ethBalance < ethReserve) {
-                            log.warn("SKIP[{}] ETH insuficiente para gás: {} < {}",
+                            logBalanceSkipIfDue(pair.id, "ETH_GAS_ERC20_SELL",
+                                "SKIP[{}] ETH insuficiente para gás: {} < {}",
                                 pair.id, ethBalance.setScale(6), ethReserve.setScale(6))
                             return false
                         }
@@ -568,19 +592,22 @@ class ExecutionService(
                             pair.quoteToken.decimals, RoundingMode.HALF_UP)
                     }
                     if (quoteBalance < requiredQuote) {
-                        log.warn("SKIP[{}] {} insuficiente BUY: precisa {} tem {}",
+                        logBalanceSkipIfDue(pair.id, "QUOTE_INSUF_BUY",
+                            "SKIP[{}] {} insuficiente BUY: precisa {} tem {}",
                             pair.id, pair.quoteToken.symbol, requiredQuote.toPlainString(),
                             quoteBalance.setScale(2, RoundingMode.HALF_UP))
                         return false
                     }
                     val allowance = wallet.getTokenAllowance(pair.quoteToken.address, routerV2Address)
                     if (allowance < requiredQuoteRaw) {
-                        log.warn("SKIP[{}] {} sem aprovação Router: allowance={} necessário={}",
+                        logBalanceSkipIfDue(pair.id, "ALLOWANCE_BUY",
+                            "SKIP[{}] {} sem aprovação Router: allowance={} necessário={}",
                             pair.id, pair.quoteToken.symbol, allowance, requiredQuoteRaw)
                         return false
                     }
                     if (ethBalance < ethReserve) {
-                        log.warn("SKIP[{}] ETH insuficiente para gás: {} < {}",
+                        logBalanceSkipIfDue(pair.id, "ETH_GAS_BUY",
+                            "SKIP[{}] ETH insuficiente para gás: {} < {}",
                             pair.id, ethBalance.setScale(6), ethReserve.setScale(6))
                         return false
                     }
