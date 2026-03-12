@@ -61,8 +61,15 @@ class HedgedExecutionService(
     @Autowired(required = false)
     private var tradeRecorder: TradeRecorder? = null
 
-    private val dexExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "hedge-dex-leg").also { it.isDaemon = true }
+    // Pool de threads DEX: uma thread dedicada por par para evitar que múltiplos pares
+    // enfileirem na mesma thread e percam janelas de arbitragem pelo timeout de 30s.
+    // O cache é lazy: a thread só é criada quando o par executa o primeiro hedge.
+    private val dexExecutors = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.ExecutorService>()
+
+    private fun dexExecutorFor(pairId: String) = dexExecutors.computeIfAbsent(pairId) {
+        Executors.newSingleThreadExecutor { r ->
+            Thread(r, "hedge-dex-$pairId").also { it.isDaemon = true }
+        }
     }
 
     companion object {
@@ -105,8 +112,8 @@ class HedgedExecutionService(
         val clientOrderId = UUID.randomUUID().toString().replace("-", "")
         val cexSide       = direction.cexSide
 
-        // ── Leg DEX: background ───────────────────────────────────────────────
-        val dexFuture = dexExecutor.submit<Boolean> {
+        // ── Leg DEX: background — thread dedicada por par para não bloquear outros pares ──
+        val dexFuture = dexExecutorFor(pair.id).submit<ExecutionService.PairTradeResult> {
             try {
                 dex.executePairTrade(
                     pair            = pair,
@@ -114,10 +121,10 @@ class HedgedExecutionService(
                     amount          = amount,
                     dexPrice        = dexPrice,
                     expectedMetrics = expectedMetrics,
-                ).success
+                )
             } catch (e: Exception) {
                 log.error("[HEDGE][{}] DEX leg exception: {}", pair.id, e.message, e)
-                false
+                ExecutionService.PairTradeResult(success = false)
             }
         }
 
@@ -157,15 +164,17 @@ class HedgedExecutionService(
         }
 
         // ── Aguarda DEX ───────────────────────────────────────────────────────
-        val dexSuccess: Boolean = try {
-            dexFuture.get(DEX_TIMEOUT_S, TimeUnit.SECONDS) == true
+        val dexTradeResult: ExecutionService.PairTradeResult = try {
+            dexFuture.get(DEX_TIMEOUT_S, TimeUnit.SECONDS)
         } catch (e: TimeoutException) {
             log.error("[HEDGE][{}] DEX leg timeout após {} s", pair.id, DEX_TIMEOUT_S)
-            false
+            ExecutionService.PairTradeResult(success = false)
         } catch (e: ExecutionException) {
             log.error("[HEDGE][{}] DEX leg exception: {}", pair.id, e.cause?.message ?: e.message)
-            false
+            ExecutionService.PairTradeResult(success = false)
         }
+        val dexSuccess = dexTradeResult.success
+        val dexTxHash  = dexTradeResult.txHash
 
         // ── Retry CEX ────────────────────────────────────────────────────────
         if (cexResult == null) {
@@ -312,7 +321,7 @@ class HedgedExecutionService(
         val sizeUsd   = amount.multiply(cexPrice).setScale(4, RoundingMode.HALF_UP)
         tradeRecorder?.record(
             success      = true,
-            dexTxHash    = null,
+            dexTxHash    = dexTxHash,
             cexOrderId   = cexResult.orderId,
             netProfitUsd = netProfitUsd,
             pair         = pair.id,
@@ -329,6 +338,7 @@ class HedgedExecutionService(
 
         return HedgeResult(
             success           = true,
+            dexTxHash         = dexTxHash,
             cexOrderId        = cexResult.orderId,
             dexExecutionPrice = dexPrice,
             cexExecutionPrice = cexFillPrice,
@@ -351,15 +361,20 @@ class HedgedExecutionService(
 
         log.warn("[HEDGE] {} HEDGE_ORPHAN(s) detectado(s) no startup", pending.size)
 
+        // Mapa de pairId → pairConfig pré-carregado para evitar N lookups no loop
+        val pairConfigMap = pairProps.allConfiguredPairs().associateBy { it.id }
+
         orphanLoop@ for (entry in pending) {
             log.warn("[HEDGE] Processando órfão: pair={} side={} filled={} clientOrderId={}",
                 entry.pair, entry.direction.cexSide, entry.filled, entry.clientOrderId)
 
-            val pairConfig = pairProps.allConfiguredPairs().find { it.id == entry.pair }
+            val pairConfig = pairConfigMap[entry.pair]
+            // instId necessário para consultar ordens na OKX por orderId/clientOrderId
+            val instId = pairConfig?.cexTradingProductId ?: ""
 
             if (!entry.filled) {
                 // Processo morreu antes/durante placeMarketOrder — consultar CEX por clientOrderId
-                val filledOrder = findFilledOrderForEntry(entry)
+                val filledOrder = findFilledOrderForEntry(entry, instId)
                 if (filledOrder == null) {
                     log.info("[HEDGE] Órfão {} — sem fill encontrado no CEX. Removendo.", entry.clientOrderId)
                     hedgeRepo.deleteById(entry.id)
@@ -375,9 +390,9 @@ class HedgedExecutionService(
                     continue@orphanLoop
                 }
                 val orderStatus = try {
-                    cex.getOrder(cexOrderId)
+                    cex.getOrder(cexOrderId, instId)
                 } catch (e: Exception) {
-                    log.error("[HEDGE] Falha ao consultar órfão {}: {}", cexOrderId, e.message)
+                    log.error("[HEDGE] Falha ao consultar órfão {} (instId={}): {}", cexOrderId, instId, e.message)
                     hedgeRepo.deleteById(entry.id)
                     continue
                 }
@@ -458,13 +473,13 @@ class HedgedExecutionService(
         }
     }
 
-    private fun findFilledOrderForEntry(entry: HedgeEntry): CexOrderResult? {
+    private fun findFilledOrderForEntry(entry: HedgeEntry, instId: String): CexOrderResult? {
         val ids = listOf(entry.clientOrderId) +
             (0 until CEX_RETRY_COUNT).map { "${entry.clientOrderId.take(29)}r$it" }
         return ids.firstNotNullOfOrNull { id ->
-            try { cex.getOrderByClientId(id) }
+            try { cex.getOrderByClientId(id, instId) }
             catch (e: Exception) {
-                log.warn("[HEDGE] Falha ao consultar clientOrderId={}: {}", id, e.message)
+                log.warn("[HEDGE] Falha ao consultar clientOrderId={} (instId={}): {}", id, instId, e.message)
                 null
             }
         }
