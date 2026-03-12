@@ -97,14 +97,14 @@ class PairEngineConfig(
     fun altArbEngines(sharedUsdc: SharedUsdcReserve): List<ArbEngine> {
         val activePairs = pairProps.activePairs()
 
-        // Registra os pools alt (ou lista vazia) e dispara a conexão WebSocket inicial.
+        // Registra todos os pares (ou lista vazia) e dispara a conexão WebSocket inicial.
         // Deve ocorrer antes do early-return para garantir que o feed DEX seja conectado
         // mesmo quando não há pares ativos (o feed DEX deve estar conectado antes do primeiro tick).
-        dexFeed.registerAltPairs(activePairs)
+        dexFeed.registerPairs(activePairs)
 
         if (activePairs.isEmpty()) {
-            log.info("[MULTI-PAR] Nenhum par alternativo ativo. " +
-                "Para ativar, defina 'enabled: true' em arbitrage.multi-pair.pairs no YAML.")
+            log.info("[MULTI-PAR] Nenhum par ativo no banco. " +
+                "Para ativar, defina enabled=true na tabela pair_configs.")
             return emptyList()
         }
 

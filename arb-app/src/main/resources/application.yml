@@ -69,18 +69,6 @@ arbitrage:
     trade-cooldown-ms: 600000    # bloqueio de rebalance após um trade confirmado (10 min)
 
   # ──────────────────────────────────────────────────────────────────────────
-  # FEED DEX ETH/USDC — Pool usada pela UniswapDexPriceFeed (WebSocket)
-  #
-  # Define qual pool o feed assina via eth_subscribe Swap events.
-  # NÃO afeta a execução de trades — fee/tick-spacing de execução vêm do banco
-  # (tabela pair_configs). Ambos devem ser idênticos para o par ETH/USDC.
-  # Para reverter ao tier 0.3%: pool-fee: 3000, pool-tick-spacing: 60
-  # ──────────────────────────────────────────────────────────────────────────
-  eth-usdc:
-    pool-fee: 500         # tier de fee da pool assinada (0.05%)
-    pool-tick-spacing: 10 # tick spacing correspondente
-
-  # ──────────────────────────────────────────────────────────────────────────
   # TOKENS — Endereços dos tokens operados (Base mainnet)
   # ──────────────────────────────────────────────────────────────────────────
   tokens:
