@@ -4,7 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.uniswap.lab.cex.CexFeeProvider
 import com.uniswap.lab.cex.CexInventoryService
 import com.uniswap.lab.core.blockchain.WalletManager
-import com.uniswap.lab.core.config.ArbitrageProfileConfig
+import com.uniswap.lab.core.config.ArbitrageDefaults
 import com.uniswap.lab.core.config.PairConfigProvider
 import com.uniswap.lab.core.execution.ExecutionService
 import com.uniswap.lab.core.execution.HedgedExecutionService
@@ -60,7 +60,7 @@ class PairEngineConfig(
     private val telegram:     TelegramNotifier,
     private val objectMapper: ObjectMapper,
     private val wallet:       WalletManager,
-    private val profileConfig: ArbitrageProfileConfig,
+    private val defaults: ArbitrageDefaults,
     private val cexFeeProvider: CexFeeProvider,
     @Value("\${arbitrage.max-consecutive-reverts:5}")
     private val maxReverts: Int,
@@ -128,7 +128,7 @@ class PairEngineConfig(
                 pair          = pair,
                 wallet        = wallet,
                 priceFeed     = priceFeed,
-                profileConfig = profileConfig,
+                defaults      = defaults,
                 sharedUsdc    = sharedUsdc,
             )
 

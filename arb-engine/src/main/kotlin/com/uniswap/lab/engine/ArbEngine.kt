@@ -66,7 +66,7 @@ class ArbEngine(
         BigDecimal(gasPriceGwei.toString()).multiply(BigDecimal("1000000000")).toBigInteger()
 
     companion object {
-        private val GAS_LIMIT   = BigInteger.valueOf(200_000L)
+        private val GAS_ESTIMATE = ExecutionService.GAS_ESTIMATE
         private val WEI_PER_ETH = BigDecimal("1e18")
         private val HUNDRED     = BigDecimal("100")
 
@@ -89,7 +89,7 @@ class ArbEngine(
         val spread    = cexPrice.subtract(dexPrice).abs().divide(cexPrice, 8, RoundingMode.HALF_UP)
         val direction = TradeDirection.from(cexPrice, dexPrice)
         val side      = direction.label
-        val settings  = pairInventory.getCurrentSettings()
+        val defaults  = pairInventory.getDefaults()
 
         refreshLiquidityIfStale()
 
@@ -131,11 +131,11 @@ class ArbEngine(
                 if (fixedTradeUsd != null)
                     fixedTradeUsd.divide(cexPrice, pair.baseToken.decimals, RoundingMode.DOWN).min(usable)
                 else
-                    usable.multiply(settings.tradeSizeFactor).setScale(pair.baseToken.decimals, RoundingMode.DOWN)
+                    usable.multiply(defaults.tradeSizeFactor).setScale(pair.baseToken.decimals, RoundingMode.DOWN)
             }
             TradeDirection.DEX_BUY -> {
                 val usableUsdc = if (fixedTradeUsd != null) fixedTradeUsd.min(usdcBalance)
-                else usdcBalance.multiply(settings.tradeSizeFactor)
+                else usdcBalance.multiply(defaults.tradeSizeFactor)
                 if (dexPrice > BigDecimal.ZERO)
                     usableUsdc.divide(dexPrice, pair.baseToken.decimals, RoundingMode.DOWN)
                 else return
@@ -147,7 +147,7 @@ class ArbEngine(
             TradeDirection.DEX_BUY  -> tradeSizeBase.multiply(dexPrice)
             TradeDirection.DEX_SELL -> tradeSizeBase.multiply(cexPrice)
         }.setScale(4, RoundingMode.HALF_UP)
-        val gasCostUsd = BigDecimal(GAS_LIMIT.multiply(gasPrice))
+        val gasCostUsd = BigDecimal(GAS_ESTIMATE.multiply(gasPrice))
             .divide(WEI_PER_ETH, 18, RoundingMode.HALF_UP)
             .multiply(cexPrice).setScale(4, RoundingMode.HALF_UP)
 
@@ -155,7 +155,7 @@ class ArbEngine(
         val poolFeeUsd = poolFeePct.multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
         val cexFeeUsd  = cexFeeProvider.getTakerFeeRate().multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
 
-        val minNetProfit = pair.minNetProfitUsd ?: settings.minNetProfitUsd
+        val minNetProfit = pair.minNetProfitUsd ?: defaults.minNetProfitUsd
         val dynamicFloor = pairInventory.calculateDynamicMinSpread(
             tradeSizeUsd, gasCostUsd, poolFeeUsd, cexFeeUsd, pair.minNetProfitUsd)
         if (spread <= dynamicFloor) { logSkipFloor(side, spread, dynamicFloor); return }

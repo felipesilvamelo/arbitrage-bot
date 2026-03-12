@@ -78,7 +78,7 @@ data class PairConfig(
     /**
      * Tamanho fixo de trade em USD por avaliação (ex: 100.00).
      *
-     * null (padrão) = usa [com.uniswap.lab.core.config.ArbitrageProfileConfig.ProfileSettings.tradeSizeFactor]
+     * null (padrão) = usa [com.uniswap.lab.core.config.ArbitrageDefaults.tradeSizeFactor]
      *                 × saldo disponível — comportamento original.
      * Quando definido, o engine usa exatamente este valor por trade:
      *   DEX_SELL: converte USD → unidades do token base pelo preço CEX, limitado ao saldo usável.

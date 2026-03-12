@@ -1,7 +1,7 @@
 package com.uniswap.lab.core.inventory
 
 import com.uniswap.lab.core.blockchain.WalletManager
-import com.uniswap.lab.core.config.ArbitrageProfileConfig
+import com.uniswap.lab.core.config.ArbitrageDefaults
 import com.uniswap.lab.core.execution.InventorySnapshot
 import com.uniswap.lab.core.monitor.PriceFeed
 import com.uniswap.lab.domain.models.PairConfig
@@ -29,7 +29,7 @@ class PairInventoryService(
     val pair:              PairConfig,
     private val wallet:    WalletManager,
     private val priceFeed: PriceFeed,
-    private val profileConfig: ArbitrageProfileConfig,
+    private val defaults: ArbitrageDefaults,
     private val sharedUsdc: SharedUsdcReserve,
 ) {
     private val log = LoggerFactory.getLogger("PairInventory[${pair.id}]")
@@ -138,10 +138,10 @@ class PairInventoryService(
         minNetProfitOverride: BigDecimal? = null,
     ): BigDecimal {
         if (tradeSizeUsd <= BigDecimal.ZERO) return MIN_SPREAD_PCT
-        val minProfit = minNetProfitOverride ?: profileConfig.current().minNetProfitUsd
+        val minProfit = minNetProfitOverride ?: defaults.minNetProfitUsd
         return gasCostUsd.add(poolFeeUsd).add(cexFeeUsd).add(minProfit)
             .divide(tradeSizeUsd, 8, RoundingMode.CEILING)
     }
 
-    fun getCurrentSettings() = profileConfig.current()
+    fun getDefaults() = defaults
 }
