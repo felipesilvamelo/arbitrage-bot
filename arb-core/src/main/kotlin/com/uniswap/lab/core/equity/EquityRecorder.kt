@@ -16,6 +16,7 @@ interface EquityRecorder {
         dexTotalUsd: BigDecimal?,
         cexEth:      BigDecimal?,
         cexUsdt:     BigDecimal?,
+        cexTotalUsd: BigDecimal?,
         ethPriceUsd: BigDecimal?,
     )
 }

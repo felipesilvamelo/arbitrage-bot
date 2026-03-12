@@ -21,15 +21,18 @@ class EquityRecordingService(
         dexTotalUsd: BigDecimal?,
         cexEth:      BigDecimal?,
         cexUsdt:     BigDecimal?,
+        cexTotalUsd: BigDecimal?,
         ethPriceUsd: BigDecimal?,
     ) {
         try {
-            val dexTotal    = dexTotalUsd?.setScale(4, HALF_UP) ?: dexUsdc?.setScale(4, HALF_UP)
-            val cexEthUsd   = if (cexEth != null && ethPriceUsd != null)
-                                  cexEth.multiply(ethPriceUsd).setScale(4, HALF_UP)
-                              else null
-            val cexTotalUsd = sumNullable(cexEthUsd, cexUsdt)
-            val totalUsd    = sumNullable(dexTotal, cexTotalUsd)
+            val dexTotal = dexTotalUsd?.setScale(4, HALF_UP) ?: dexUsdc?.setScale(4, HALF_UP)
+            val cexTotal = cexTotalUsd?.setScale(4, HALF_UP) ?: run {
+                val cexEthUsd = if (cexEth != null && ethPriceUsd != null)
+                                    cexEth.multiply(ethPriceUsd).setScale(4, HALF_UP)
+                                else null
+                sumNullable(cexEthUsd, cexUsdt)
+            }
+            val totalUsd = sumNullable(dexTotal, cexTotal)
 
             repo.save(EquitySnapshotJpaEntity(
                 trigger     = trigger,
@@ -37,16 +40,16 @@ class EquityRecordingService(
                 dexTotalUsd = dexTotal,
                 cexEth      = cexEth,
                 cexUsdt     = cexUsdt,
-                cexTotalUsd = cexTotalUsd,
+                cexTotalUsd = cexTotal,
                 ethPriceUsd = ethPriceUsd,
                 totalUsd    = totalUsd,
             ))
 
             log.info(
-                "[EQUITY] Snapshot gravado  dex_total=\${}  dex_usdc=\${}  cex=\${}  total=\${}",
+                "[EQUITY] Snapshot gravado  dex_total=\${}  dex_usdc=\${}  cex_total=\${}  total=\${}",
                 dexTotal?.setScale(2, HALF_UP),
                 dexUsdc?.setScale(2, HALF_UP),
-                cexTotalUsd?.setScale(2, HALF_UP),
+                cexTotal?.setScale(2, HALF_UP),
                 totalUsd?.setScale(2, HALF_UP),
             )
         } catch (e: Exception) {

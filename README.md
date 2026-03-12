@@ -83,7 +83,7 @@ O resultado é **delta-neutro**: a exposição líquida ao ativo após cada trad
 - **Versionamento de schema com Flyway**: migrações versionadas, rollback seguro
 - **HedgeJournal em PostgreSQL**: registro durável de ordens CEX pendentes — sobrevive a crashes e reinicializações
 - **Tabela de startup runs**: rastreia cada inicialização com resultado dos preflight checks
-- **Snapshots de equity no startup**: tabela `equity_snapshots` registra saldo DEX (USDC), saldo CEX (ETH + USDT) e patrimônio total em USD a cada restart — permite rastrear evolução do capital entre sessões
+- **Snapshots de equity no startup**: tabela `equity_snapshots` registra saldo DEX (USDC + ETH + tokens de cada par ativo), saldo CEX (ETH + USDT + tokens de cada par ativo) e patrimônio total em USD a cada restart — permite rastrear evolução do capital entre sessões
 - **Configuração de pares em PostgreSQL**: tabela `pair_configs` substitui o bloco YAML — adicionar, editar ou desativar pares sem alterar código
 
 ### Inventário e Rebalanceamento
@@ -99,7 +99,6 @@ O resultado é **delta-neutro**: a exposição líquida ao ativo após cada trad
 - **Skip logging**: loga o motivo de cada tick descartado — `SKIP[NO_CEX_PRICE]`, `SKIP[NO_DEX_PRICE]`, `SKIP[ZERO_SIZE]`, `SKIP[FLOOR]`, `SKIP[MARGIN]` — controlável via YAML
 
 ### Configuração e Operação
-- **Perfis de estratégia**: `CONSERVATIVE` / `MODERATE` / `AGGRESSIVE` — ajustam trade size, lucro mínimo e slippage tolerance
 - **Taker fee dinâmica**: `CexFeeProvider` busca fee real da OKX com cache de 1h — elimina configuração manual
 - **Toggle por par**: cada par tem `enabled` independente na tabela `pair_configs` — `UPDATE ... SET enabled = false` + restart desativa com zero overhead
 - **Trade size fixo ou proporcional**: cada par pode ter tamanho fixo em USD (`trade_size_usd`) ou proporcional ao saldo disponível

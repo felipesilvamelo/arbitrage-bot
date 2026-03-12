@@ -44,13 +44,14 @@ class StartupEquityRunner(
             val dexUsdc  = sharedUsdc.currentBalance()
             val ethPrice = priceFeed.getLatestPriceFor("ETH-USDT") ?: BigDecimal.ZERO
 
+            // ── DEX ──────────────────────────────────────────────────────────
             // ETH nativo da carteira DEX
             val ethRaw = wallet.getEthBalanceRaw(wallet.walletAddress)
             val ethBal = BigDecimal(ethRaw).divide(WEI_PER_ETH, 18, RoundingMode.HALF_UP)
             val ethUsd = ethBal.multiply(ethPrice).setScale(4, RoundingMode.HALF_UP)
 
             // Tokens ERC-20 de cada par ativo (LINK, cbETH, DEGEN, etc.)
-            var altTokensUsd = BigDecimal.ZERO
+            var dexAltTokensUsd = BigDecimal.ZERO
             for (pair in pairConfigProvider.activePairs()) {
                 if (pair.baseIsNativeEth) continue
                 val price = priceFeed.getLatestPriceFor(pair.cexPriceFeedProductId) ?: continue
@@ -59,10 +60,27 @@ class StartupEquityRunner(
                     BigDecimal.TEN.pow(pair.baseToken.decimals),
                     pair.baseToken.decimals, RoundingMode.HALF_UP,
                 )
-                altTokensUsd = altTokensUsd.add(bal.multiply(price))
+                dexAltTokensUsd = dexAltTokensUsd.add(bal.multiply(price))
             }
 
-            val dexTotalUsd = dexUsdc.add(ethUsd).add(altTokensUsd)
+            val dexTotalUsd = dexUsdc.add(ethUsd).add(dexAltTokensUsd)
+                .setScale(4, RoundingMode.HALF_UP)
+
+            // ── CEX ──────────────────────────────────────────────────────────
+            val cexEthBal  = cexSnap?.ethBalance ?: BigDecimal.ZERO
+            val cexUsdtBal = cexSnap?.usdBalance ?: BigDecimal.ZERO
+            val cexEthUsd  = cexEthBal.multiply(ethPrice).setScale(4, RoundingMode.HALF_UP)
+
+            // Tokens altcoin na carteira CEX (LINK, cbETH, etc.)
+            var cexAltTokensUsd = BigDecimal.ZERO
+            for (pair in pairConfigProvider.activePairs()) {
+                if (pair.baseIsNativeEth) continue
+                val price = priceFeed.getLatestPriceFor(pair.cexPriceFeedProductId) ?: continue
+                val bal   = cexInventory.refreshBaseBalance(pair.baseToken.symbol) ?: continue
+                cexAltTokensUsd = cexAltTokensUsd.add(bal.multiply(price))
+            }
+
+            val cexTotalUsd = cexEthUsd.add(cexUsdtBal).add(cexAltTokensUsd)
                 .setScale(4, RoundingMode.HALF_UP)
 
             equityRecorder.record(
@@ -71,6 +89,7 @@ class StartupEquityRunner(
                 dexTotalUsd = dexTotalUsd,
                 cexEth      = cexSnap?.ethBalance,
                 cexUsdt     = cexSnap?.usdBalance,
+                cexTotalUsd = cexTotalUsd,
                 ethPriceUsd = ethPrice.takeIf { it > BigDecimal.ZERO },
             )
         } catch (e: Exception) {
