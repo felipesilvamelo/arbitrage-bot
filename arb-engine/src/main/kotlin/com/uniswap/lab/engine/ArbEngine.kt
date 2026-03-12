@@ -459,7 +459,7 @@ class ArbEngine(
                     side          = "SELL",
                     baseSize      = baseToSell,
                     quoteSize     = null,
-                    clientOrderId = UUID.randomUUID().toString(),
+                    clientOrderId = UUID.randomUUID().toString().replace("-", ""),
                 )
                 Thread.sleep(500)
                 cexInventory.refreshBalances()
@@ -507,7 +507,7 @@ class ArbEngine(
                     side          = "BUY",
                     baseSize      = null,
                     quoteSize     = shortfallUsd,
-                    clientOrderId = UUID.randomUUID().toString(),
+                    clientOrderId = UUID.randomUUID().toString().replace("-", ""),
                 )
                 Thread.sleep(500)
                 cexInventory.refreshBaseBalance(pair.baseToken.symbol)
