@@ -435,7 +435,7 @@ class ArbEngine(
                 val baseAvail = cexInventory.getBaseBalance(pair.baseToken.symbol) ?: return false
                 if (baseAvail < baseToSell) {
                     log.warn("[{}][OPP_CONV] CEX sem {} suficiente para vender (disp={} req={})",
-                        pair.id, pair.baseToken.symbol, baseAvail.setScale(6), baseToSell)
+                        pair.id, pair.baseToken.symbol, baseAvail.setScale(6, RoundingMode.HALF_UP), baseToSell)
                     return false
                 }
                 val convCost = feeRate.multiply(shortfallUsdt).setScale(4, RoundingMode.HALF_UP)
@@ -446,7 +446,7 @@ class ArbEngine(
                 }
                 log.info("[{}][OPP_CONV] SELL {} {} → ~\${} USDT (custo conv ~\${})",
                     pair.id, baseToSell, pair.baseToken.symbol,
-                    shortfallUsdt.setScale(2), convCost)
+                    shortfallUsdt.setScale(2, RoundingMode.HALF_UP), convCost)
                 telegram.sendTradeNotification(
                     side     = "OPP_CONV_SELL[${pair.id}]",
                     amount   = shortfallUsdt.setScale(2, RoundingMode.HALF_UP),
@@ -466,7 +466,7 @@ class ArbEngine(
                 val snapAfter = cexInventory.snapshot() ?: return false
                 val ok = snapAfter.usdBalance >= required
                 if (!ok) log.warn("[{}][OPP_CONV] USDT pós-conversão ainda insuficiente (disp={} req={})",
-                    pair.id, snapAfter.usdBalance.setScale(2), required)
+                    pair.id, snapAfter.usdBalance.setScale(2, RoundingMode.HALF_UP), required)
                 ok
             }
 
@@ -483,7 +483,7 @@ class ArbEngine(
                 if (snap.usdBalance < shortfallUsd) {
                     log.warn("[{}][OPP_CONV] CEX sem USDT suficiente para comprar {} (disp={} req={})",
                         pair.id, pair.baseToken.symbol,
-                        snap.usdBalance.setScale(2), shortfallUsd)
+                        snap.usdBalance.setScale(2, RoundingMode.HALF_UP), shortfallUsd)
                     return false
                 }
                 val convCost = feeRate.multiply(shortfallUsd).setScale(4, RoundingMode.HALF_UP)
@@ -493,7 +493,7 @@ class ArbEngine(
                     return false
                 }
                 log.info("[{}][OPP_CONV] BUY ~{} {} com ~\${} USDT (custo conv ~\${})",
-                    pair.id, shortfallBase.setScale(pair.cexBaseDecimals),
+                    pair.id, shortfallBase.setScale(pair.cexBaseDecimals, RoundingMode.HALF_UP),
                     pair.baseToken.symbol, shortfallUsd, convCost)
                 telegram.sendTradeNotification(
                     side     = "OPP_CONV_BUY[${pair.id}]",
@@ -514,7 +514,7 @@ class ArbEngine(
                 val balAfter = cexInventory.getBaseBalance(pair.baseToken.symbol) ?: return false
                 val ok = balAfter >= required
                 if (!ok) log.warn("[{}][OPP_CONV] Base pós-conversão ainda insuficiente (disp={} req={})",
-                    pair.id, balAfter.setScale(6), required)
+                    pair.id, balAfter.setScale(6, RoundingMode.HALF_UP), required)
                 ok
             }
         }
