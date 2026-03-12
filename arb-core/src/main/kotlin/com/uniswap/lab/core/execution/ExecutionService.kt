@@ -427,7 +427,7 @@ class ExecutionService(
             val poolId   = txFactory.computePoolId(c0, c1, pair.poolFee, pair.poolTickSpacing, pair.hooksAddress)
             val selector = Hash.sha3("getSlot0(bytes32)".toByteArray()).copyOf(4)
             val calldata = "0x" + (selector + poolId).joinToString("") { "%02x".format(it) }
-            val tx       = Transaction.createEthCallTransaction(null, STATE_VIEW_ADDRESS, calldata)
+            val tx       = Transaction.createEthCallTransaction(null, "0xa3c0c9b65bad0b08107aa264b0f3db444b867a71", calldata)
             val response = web3j.ethCall(tx, block).send()
 
             if (response.hasError()) {
