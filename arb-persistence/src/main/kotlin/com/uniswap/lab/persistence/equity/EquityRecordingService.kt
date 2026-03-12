@@ -18,22 +18,23 @@ class EquityRecordingService(
     override fun record(
         trigger:     String,
         dexUsdc:     BigDecimal?,
+        dexTotalUsd: BigDecimal?,
         cexEth:      BigDecimal?,
         cexUsdt:     BigDecimal?,
         ethPriceUsd: BigDecimal?,
     ) {
         try {
-            val dexTotalUsd = dexUsdc?.setScale(4, HALF_UP)
+            val dexTotal    = dexTotalUsd?.setScale(4, HALF_UP) ?: dexUsdc?.setScale(4, HALF_UP)
             val cexEthUsd   = if (cexEth != null && ethPriceUsd != null)
                                   cexEth.multiply(ethPriceUsd).setScale(4, HALF_UP)
                               else null
             val cexTotalUsd = sumNullable(cexEthUsd, cexUsdt)
-            val totalUsd    = sumNullable(dexTotalUsd, cexTotalUsd)
+            val totalUsd    = sumNullable(dexTotal, cexTotalUsd)
 
             repo.save(EquitySnapshotJpaEntity(
                 trigger     = trigger,
                 dexUsdc     = dexUsdc,
-                dexTotalUsd = dexTotalUsd,
+                dexTotalUsd = dexTotal,
                 cexEth      = cexEth,
                 cexUsdt     = cexUsdt,
                 cexTotalUsd = cexTotalUsd,
@@ -42,7 +43,8 @@ class EquityRecordingService(
             ))
 
             log.info(
-                "[EQUITY] Snapshot gravado  dex_usdc=\${}  cex=\${}  total=\${}",
+                "[EQUITY] Snapshot gravado  dex_total=\${}  dex_usdc=\${}  cex=\${}  total=\${}",
+                dexTotal?.setScale(2, HALF_UP),
                 dexUsdc?.setScale(2, HALF_UP),
                 cexTotalUsd?.setScale(2, HALF_UP),
                 totalUsd?.setScale(2, HALF_UP),
