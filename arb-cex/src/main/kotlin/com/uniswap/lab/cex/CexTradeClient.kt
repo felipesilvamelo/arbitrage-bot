@@ -13,9 +13,18 @@ interface CexTradeClient {
 
     fun getAccountBalance(currency: String): BigDecimal
 
-    fun getOrder(orderId: String): CexOrderStatus
+    /**
+     * Consulta status de uma ordem por orderId.
+     * [instId] é obrigatório para exchanges que exigem o produto (ex: OKX).
+     */
+    fun getOrder(orderId: String, instId: String = ""): CexOrderStatus
 
-    fun getOrderByClientId(clientOrderId: String): CexOrderResult?
+    /**
+     * Consulta resultado de uma ordem por clientOrderId.
+     * [instId] é obrigatório para exchanges que exigem o produto (ex: OKX).
+     * Retorna null se não encontrada ou não preenchida.
+     */
+    fun getOrderByClientId(clientOrderId: String, instId: String = ""): CexOrderResult?
 
     fun getBestBidAsk(productId: String): Pair<BigDecimal, BigDecimal>
 

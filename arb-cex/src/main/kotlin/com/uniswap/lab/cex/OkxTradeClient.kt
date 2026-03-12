@@ -105,15 +105,14 @@ class OkxTradeClient(
         return detail?.availBal?.toBigDecimalOrNull() ?: BigDecimal.ZERO
     }
 
-    override fun getOrder(orderId: String): CexOrderStatus {
-        // OKX requer instId — tentamos sem ele primeiro para obter o produto
-        // Na prática, getOrder é chamado após placement então já temos o instId via polling
-        throw UnsupportedOperationException(
-            "getOrder(orderId) sem instId não suportado na OKX — use getOrderWithInst"
-        )
-    }
-
-    fun getOrderWithInst(orderId: String, instId: String): CexOrderStatus {
+    /**
+     * Consulta status de uma ordem por orderId.
+     * [instId] deve ser fornecido — OKX exige o produto para consultar ordens.
+     */
+    override fun getOrder(orderId: String, instId: String): CexOrderStatus {
+        require(instId.isNotBlank()) {
+            "getOrder na OKX requer instId — forneça o cexTradingProductId do par"
+        }
         val path = "/api/v5/trade/order?instId=$instId&ordId=$orderId"
         val response = get(path)
         val root = objectMapper.readValue(response, OkxGetOrderResponse::class.java)
@@ -126,28 +125,30 @@ class OkxTradeClient(
         )
     }
 
-    override fun getOrderByClientId(clientOrderId: String): CexOrderResult? {
-        // OKX requer instId — este método não pode ser chamado sem o produto
-        // HedgedExecutionService usa entry.cexTradingProductId
-        // Retorna null se não encontrar (mesma semântica do Coinbase)
-        return null
-    }
-
-    fun getOrderByClientIdWithInst(clientOrderId: String, instId: String): CexOrderResult? {
+    /**
+     * Consulta resultado de uma ordem por clientOrderId.
+     * [instId] deve ser fornecido — OKX exige o produto para consultar ordens.
+     * Retorna null se não encontrada ou não preenchida.
+     */
+    override fun getOrderByClientId(clientOrderId: String, instId: String): CexOrderResult? {
+        if (instId.isBlank()) return null
         val path = "/api/v5/trade/order?instId=$instId&clOrdId=$clientOrderId"
         val response = get(path)
         val root = objectMapper.readValue(response, OkxGetOrderResponse::class.java)
         val data = root.data?.firstOrNull() ?: return null
         if (data.state != "filled") return null
-        val fee = data.fee?.toBigDecimalOrNull()?.abs() ?: BigDecimal.ZERO
+        val fee    = data.fee?.toBigDecimalOrNull()?.abs() ?: BigDecimal.ZERO
         val fillSz = data.fillSz?.toBigDecimalOrNull() ?: BigDecimal.ZERO
-        val fillPx = data.fillPx?.toBigDecimalOrNull() ?: BigDecimal.ZERO
+        // avgPx é o preço médio ponderado por volume — mais preciso que fillPx (último fill)
+        val avgPx  = data.avgPx?.toBigDecimalOrNull()?.takeIf { it > BigDecimal.ZERO }
+            ?: data.fillPx?.toBigDecimalOrNull()
+            ?: BigDecimal.ZERO
         return CexOrderResult(
             orderId      = data.ordId ?: "",
             filled       = true,
             filledSize   = fillSz,
-            filledValue  = fillSz.multiply(fillPx),
-            avgFillPrice = fillPx,
+            filledValue  = fillSz.multiply(avgPx),
+            avgFillPrice = avgPx,
             fee          = fee,
         )
     }
@@ -211,15 +212,18 @@ class OkxTradeClient(
 
             if (data != null && data.state in TERMINAL_STATUSES) {
                 if (data.state == "filled") {
-                    val fee = data.fee?.toBigDecimalOrNull()?.abs() ?: BigDecimal.ZERO
+                    val fee    = data.fee?.toBigDecimalOrNull()?.abs() ?: BigDecimal.ZERO
                     val fillSz = data.fillSz?.toBigDecimalOrNull() ?: BigDecimal.ZERO
-                    val fillPx = data.fillPx?.toBigDecimalOrNull() ?: BigDecimal.ZERO
+                    // avgPx é o preço médio ponderado pela OKX — mais preciso que fillPx (último fill)
+                    val avgPx  = data.avgPx?.toBigDecimalOrNull()?.takeIf { it > BigDecimal.ZERO }
+                        ?: data.fillPx?.toBigDecimalOrNull()
+                        ?: BigDecimal.ZERO
                     return CexOrderResult(
                         orderId      = orderId,
                         filled       = true,
                         filledSize   = fillSz,
-                        filledValue  = fillSz.multiply(fillPx),
-                        avgFillPrice = fillPx,
+                        filledValue  = fillSz.multiply(avgPx),
+                        avgFillPrice = avgPx,
                         fee          = fee,
                     )
                 }
@@ -324,6 +328,7 @@ class OkxTradeClient(
             val state:  String? = null,
             val fillSz: String? = null,
             val fillPx: String? = null,
+            val avgPx:  String? = null,  // preço médio ponderado (VWAP) do fill completo
             val fee:    String? = null,
         )
     }
