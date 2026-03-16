@@ -238,6 +238,9 @@ class HedgedExecutionService(
             cexReceivedUsd.subtract(dexPaidUsd).subtract(gasCostUsd).setScale(4, RoundingMode.HALF_UP)
         }
 
+        // Verifica self-arbitrage após confirmação — alerta se fill divergiu >2% do mercado atual
+        detectSelfArbitrage(pair, cexResult, direction)
+
         metrics.recordHedgeTrade(netProfitUsd, true)
         rebalance.notifyTrade(pair.id)
         hedgeRepo.deleteById(pendingEntry.id)
@@ -281,6 +284,58 @@ class HedgedExecutionService(
     }
 
     // ─── Helpers privados ─────────────────────────────────────────────────────
+
+    /**
+     * Detecta self-arbitrage comparando o fill real da CEX com o preço de mercado
+     * imediatamente após a execução.
+     *
+     * Se o fill foi mais de [thresholdPct] melhor que o mercado atual,
+     * provavelmente o bot moveu o próprio book com sua ordem.
+     *
+     * @return true se self-arbitrage detectado
+     */
+    internal fun detectSelfArbitrage(
+        pair:         PairConfig,
+        cexResult:    CexOrderResult,
+        direction:    TradeDirection,
+        thresholdPct: BigDecimal = BigDecimal("0.02"),
+    ): Boolean {
+        val (bid, ask) = try {
+            cex.getBestBidAsk(pair.cexTradingProductId)
+        } catch (e: Exception) {
+            return false
+        }
+
+        val marketPrice = when (direction) {
+            TradeDirection.DEX_SELL -> ask
+            TradeDirection.DEX_BUY  -> bid
+        }
+
+        if (marketPrice <= BigDecimal.ZERO) return false
+
+        val fillVsMarket = cexResult.avgFillPrice
+            .subtract(marketPrice).abs()
+            .divide(marketPrice, 8, RoundingMode.HALF_UP)
+
+        return if (fillVsMarket > thresholdPct) {
+            log.error(
+                "[HEDGE][{}] SELF_ARBITRAGE_DETECTED — fill={} market_now={} divergencia={}% " +
+                "Lucro reportado pode ser ficticio.",
+                pair.id,
+                cexResult.avgFillPrice.setScale(4),
+                marketPrice.setScale(4),
+                fillVsMarket.multiply(BigDecimal("100")).setScale(2),
+            )
+            telegram.sendTradeNotification(
+                side     = "SELF_ARB_ALERT[${pair.id}/${direction.label}]",
+                amount   = cexResult.filledSize,
+                deltaUsd = BigDecimal.ZERO,
+                totalUsd = BigDecimal.ZERO,
+                txHash   = "CEX:${cexResult.orderId}",
+            )
+            true
+        } else false
+    }
 
     /**
      * Executa a ordem CEX com retry automático (até [CEX_RETRY_COUNT] tentativas).

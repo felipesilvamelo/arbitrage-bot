@@ -68,6 +68,11 @@ class ArbEngine(
     @Volatile private var lastCexBaseRefreshMs   = 0L
     @Volatile private var lastCexQuoteRefreshMs  = 0L
 
+    // Circuit breaker de P&L real — detecta lucros fictícios acumulados
+    @Volatile private var sessionReportedPnl         = BigDecimal.ZERO
+    @Volatile private var sessionRealPnlCheckCount   = 0
+    private val REAL_PNL_CHECK_WINDOW                = 10
+
     // Timestamps de rate-limit para cada motivo de skip genérico (NO_CEX_PRICE, etc.)
     private val lastSkipLogTimes = ConcurrentHashMap<String, Long>()
 
@@ -365,6 +370,7 @@ class ArbEngine(
             when {
                 hedgeResult.success && !hedgeResult.splitFill -> {
                     consecutiveReverts = 0
+                    recordAndCheckPnlDivergence(hedgeResult.netProfitUsd)
                     pairInventory.refreshBalances()
                     log.info("[{}] lockedSpread={}%  net=\${}  cexOrder={}",
                         pair.id, hedgeResult.lockedSpreadPct,
@@ -489,6 +495,28 @@ class ArbEngine(
         } catch (e: Exception) {
             log.debug("[{}] computePriceImpact falhou: {}", pair.id, e.message)
             pair.priceImpactEstPct
+        }
+    }
+
+    /**
+     * Registra P&L reportado e verifica se o acumulado na janela é negativo.
+     * Ativa cooldown se detectar P&L negativo persistente (lucros fictícios).
+     */
+    private fun recordAndCheckPnlDivergence(reportedPnl: BigDecimal) {
+        sessionReportedPnl         = sessionReportedPnl.add(reportedPnl)
+        sessionRealPnlCheckCount++
+
+        if (sessionRealPnlCheckCount % REAL_PNL_CHECK_WINDOW == 0) {
+            if (sessionReportedPnl < BigDecimal.ZERO) {
+                log.error(
+                    "[{}] REAL_PNL_NEGATIVE — {} trades, P&L acumulado={}. Ativando cooldown.",
+                    pair.id, sessionRealPnlCheckCount,
+                    sessionReportedPnl.setScale(4, RoundingMode.HALF_UP),
+                )
+                cooldownUntil = System.currentTimeMillis() + cooldownMin * 60_000L
+            }
+            sessionReportedPnl       = BigDecimal.ZERO
+            sessionRealPnlCheckCount = 0
         }
     }
 
