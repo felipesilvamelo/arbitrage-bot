@@ -239,9 +239,13 @@ class ArbEngine(
             TradeDirection.DEX_BUY  -> effectiveTradeSizeBase.multiply(dexPrice)
             TradeDirection.DEX_SELL -> effectiveTradeSizeBase.multiply(cexExecutionPrice)
         }.setScale(4, RoundingMode.HALF_UP)
+        // Gas é pago em ETH na Base L2 — usar preço ETH, não preço do token base
+        val ethPriceUsd: BigDecimal = if (pair.baseIsNativeEth) cexMidPrice
+            else priceFeed.getLatestPriceFor("ETH-USDT")
+                ?: run { logSkipIfDue("NO_ETH_PRICE", "preço ETH indisponível para cálculo de gas"); return }
         val gasCostUsd = BigDecimal(GAS_ESTIMATE.multiply(gasPrice))
             .divide(WEI_PER_ETH, 18, RoundingMode.HALF_UP)
-            .multiply(cexMidPrice).setScale(4, RoundingMode.HALF_UP)
+            .multiply(ethPriceUsd).setScale(4, RoundingMode.HALF_UP)
 
         val poolFeePct = BigDecimal(pair.poolFee).divide(BigDecimal("1000000"), 8, RoundingMode.HALF_UP)
         val poolFeeUsd = poolFeePct.multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)

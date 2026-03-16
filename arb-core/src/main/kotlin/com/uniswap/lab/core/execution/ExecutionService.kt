@@ -74,7 +74,7 @@ class ExecutionService(
         // ── Gas Safety Net (absoluto, imutável) ────────────────────────────────
         // Piso de segurança gravado em código — independente da config YAML.
         // checkPairTradeBalance() bloqueia qualquer SELL que deixaria o saldo abaixo deste valor.
-        val MIN_GAS_RESERVE       = BigDecimal("0.01")   // 0.01 ETH — trava absoluta
+        val MIN_GAS_RESERVE       = BigDecimal("0.01")   // 0.01 ETH nativo (gas) — trava absoluta; independente do token base do par
         private val MIN_ETH_BUFFER = BigDecimal("0.001") // margem adicional sobre o custo de gás
 
         // USDC_COST_BUFFER: margem de segurança para verificação de saldo DEX pré-trade.

@@ -4,6 +4,7 @@ import com.uniswap.lab.cex.CexInventoryService
 import com.uniswap.lab.cex.CexOrderResult
 import com.uniswap.lab.cex.CexTradeClient
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
+import com.uniswap.lab.core.monitor.PriceFeed
 import com.uniswap.lab.core.rebalance.RebalanceService
 import com.uniswap.lab.core.service.TelegramNotifier
 import com.uniswap.lab.domain.hedge.HedgeEntry
@@ -47,6 +48,7 @@ class HedgedExecutionService(
     private val metrics:      ArbitrageMetrics,
     private val hedgeRepo:    HedgeRepository,
     private val rebalance:    RebalanceService,
+    private val priceFeed:    PriceFeed,
     @Value("\${blockchain.gas-price-gwei:0.1}")
     private val gasPriceGwei: Double = 0.1,
 ) {
@@ -219,9 +221,12 @@ class HedgedExecutionService(
             .divide(cexFillPrice, 8, RoundingMode.HALF_UP)
             .multiply(HUNDRED).setScale(4, RoundingMode.HALF_UP)
 
+        // Gas é pago em ETH na Base L2 — usar preço ETH, não preço do token base
+        val ethPriceUsd = if (pair.baseIsNativeEth) cexMidPrice
+            else priceFeed.getLatestPriceFor("ETH-USDT") ?: cexMidPrice
         val gasCostUsd = BigDecimal(GAS_ESTIMATE.multiply(GAS_PRICE))
             .divide(WEI_PER_ETH, 18, RoundingMode.HALF_UP)
-            .multiply(cexMidPrice).setScale(4, RoundingMode.HALF_UP)
+            .multiply(ethPriceUsd).setScale(4, RoundingMode.HALF_UP)
 
         val pairPoolFeePct = BigDecimal(pair.poolFee).divide(BigDecimal("1000000"), 8, RoundingMode.HALF_UP)
         val poolFeeUsd     = pairPoolFeePct.multiply(confirmedAmount.multiply(cexMidPrice)).setScale(4, RoundingMode.HALF_UP)

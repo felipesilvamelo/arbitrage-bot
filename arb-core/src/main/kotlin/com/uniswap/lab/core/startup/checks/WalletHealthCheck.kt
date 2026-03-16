@@ -14,7 +14,8 @@ import java.math.RoundingMode
 class WalletHealthCheck(
     private val wallet: WalletManager,
     @Value("\${arbitrage.tokens.usdc}") private val usdcAddress: String,
-    @Value("\${hedge.min-cex-eth-reserve:0.005}") private val minEth: BigDecimal,
+    @Value("\${hedge.min-dex-eth-reserve:0.005}") private val minEth: BigDecimal,
+    @Value("\${wallet.min-usdc:10.0}") private val minUsdc: BigDecimal,
 ) : PreflightCheck {
     override val name = "WALLET_HEALTH"
 
@@ -35,6 +36,9 @@ class WalletHealthCheck(
             ethBal < minEth ->
                 CheckResult(name, true,
                     "$shortAddr | ETH: $ethBal [abaixo da reserva de gas] | USDC: \$$usdcBal")
+            usdcBal < minUsdc ->
+                CheckResult(name, true,
+                    "$shortAddr | ETH: $ethBal | USDC: \$$usdcBal [abaixo do mínimo operacional]")
             else ->
                 CheckResult(name, true, "$shortAddr | ETH: $ethBal | USDC: \$$usdcBal")
         }

@@ -92,7 +92,7 @@ class PairInventoryService(
         return try {
             val base  = getBaseBalance()
             val usdc  = getQuoteBalance()
-            val price = priceFeed.getLatestPrice()
+            val price = priceFeed.getLatestPriceFor(pair.cexPriceFeedProductId)
 
             _cachedBase = base
             sharedUsdc.update(usdc)
@@ -102,7 +102,7 @@ class PairInventoryService(
                 usdc.setScale(2, RoundingMode.HALF_UP))
 
             InventorySnapshot(
-                ethBalance  = base,
+                baseBalance = base,
                 usdcBalance = usdc,
                 cexPrice    = price ?: BigDecimal.ZERO,
             )

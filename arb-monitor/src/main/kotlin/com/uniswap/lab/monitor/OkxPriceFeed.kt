@@ -26,7 +26,7 @@ import java.util.concurrent.atomic.AtomicReference
  * - Canal "tickers" para ETH-USDT, LINK-USDT, UNI-USDT
  * - Keep-alive: ping a cada 25s (resposta "pong" ignorada)
  * - Reconexão automática com backoff exponencial (5s → 60s)
- * - Guard de preço stale: [getLatestPrice] retorna null se tick > 30s atrás
+ * - Guard de preço stale: [getLatestPriceFor] retorna null se tick > 30s atrás
  */
 @Service
 class OkxPriceFeed(
@@ -45,8 +45,8 @@ class OkxPriceFeed(
     /** Epoch ms do último tick recebido por produto — usado pelo stale guard. */
     private val lastPriceUpdateMsByProduct = ConcurrentHashMap<String, Long>()
 
-    /** Callback invocado a cada tick ETH-USDT recebido. */
-    var onPriceUpdate: ((BigDecimal) -> Unit)? = null
+    /** Callbacks invocados a cada tick recebido, indexados por instId (ex: "ETH-USDT"). */
+    val onPriceUpdate: MutableMap<String, (BigDecimal) -> Unit> = mutableMapOf()
 
     @Volatile private var reconnectAttempt = 0
     @Volatile private var shuttingDown = false
@@ -107,10 +107,8 @@ class OkxPriceFeed(
                     val price = BigDecimal(rawPrice)
                     prices[instId] = price
                     lastPriceUpdateMsByProduct[instId] = System.currentTimeMillis()
-                    if (instId == "ETH-USDT") {
-                        latestPrice.set(price)
-                        onPriceUpdate?.invoke(price)
-                    }
+                    if (instId == "ETH-USDT") latestPrice.set(price)
+                    onPriceUpdate[instId]?.invoke(price)
                 } catch (ex: Exception) {
                     log.debug("[PRICE FEED] Frame ignorado: {}", ex.message)
                 }

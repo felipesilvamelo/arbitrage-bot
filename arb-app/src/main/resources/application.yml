@@ -48,14 +48,14 @@ okx:
   # Fallback interno em CexFeeProvider = 0.001 (0.1%) — este campo não é lido pelo código.
 
 # ──────────────────────────────────────────────────────────────────────────────
-# HEDGE — Limite mínimo de ETH na carteira DEX (on-chain)
+# HEDGE — Limite mínimo de ETH na carteira DEX (on-chain) para gas
 #
 # Usado por WalletHealthCheck no startup para alertar se o saldo de gas está
 # baixo. NÃO é um guard de execução — não bloqueia trades em runtime.
 # Reserva CEX por par é configurada em pair_configs.min_cex_base_reserve (DB).
 # ──────────────────────────────────────────────────────────────────────────────
 hedge:
-  min-cex-eth-reserve: 0.005   # ETH mínimo esperado na carteira DEX para o health check de startup
+  min-dex-eth-reserve: 0.005   # ETH mínimo esperado na carteira DEX para cobrir gas
 
 arbitrage:
   max-consecutive-reverts: 5
