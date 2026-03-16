@@ -97,13 +97,14 @@ class HedgedExecutionService(
      * @param expectedMetrics Métricas pré-calculadas para logging DEX
      */
     fun executePairHedgedTrade(
-        pair:            PairConfig,
-        direction:       TradeDirection,
-        amount:          BigDecimal,
-        dexPrice:        BigDecimal,
-        cexAsk:          BigDecimal,
-        cexBid:          BigDecimal,
-        expectedMetrics: TradeMetrics? = null,
+        pair:              PairConfig,
+        direction:         TradeDirection,
+        amount:            BigDecimal,
+        dexPrice:          BigDecimal,
+        cexAsk:            BigDecimal,
+        cexBid:            BigDecimal,
+        expectedFillPrice: BigDecimal,
+        expectedMetrics:   TradeMetrics? = null,
     ): HedgeResult {
         val tradeStart    = System.currentTimeMillis()
         val clientOrderId = UUID.randomUUID().toString().replace("-", "")
@@ -147,7 +148,7 @@ class HedgedExecutionService(
                 amount.setScale(pair.cexBaseDecimals, RoundingMode.DOWN)
             else null
             val quoteSize = if (cexSide == "BUY")
-                amount.multiply(cexAsk).setScale(2, RoundingMode.HALF_UP)
+                amount.multiply(expectedFillPrice).setScale(2, RoundingMode.HALF_UP)
             else null
             cex.placeMarketOrder(
                 productId     = pair.cexTradingProductId,
@@ -176,7 +177,7 @@ class HedgedExecutionService(
 
         // ── Retry CEX ────────────────────────────────────────────────────────
         if (cexResult == null) {
-            cexResult = retryCexOrder(pair, cexSide, amount, cexAsk, clientOrderId)
+            cexResult = retryCexOrder(pair, cexSide, amount, expectedFillPrice, clientOrderId)
         }
 
         // ── Atualiza journal: filled=true após fill confirmado ────────────────

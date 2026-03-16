@@ -3,6 +3,7 @@ package com.uniswap.lab.engine
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.uniswap.lab.cex.CexFeeProvider
 import com.uniswap.lab.cex.CexTradeClient
+import com.uniswap.lab.cex.OrderBookDepth
 import com.uniswap.lab.core.config.ArbitrageLoggingConfig
 import com.uniswap.lab.core.execution.ExecutionService
 import com.uniswap.lab.core.execution.PoolStateReader
@@ -195,9 +196,43 @@ class ArbEngine(
             return
         }
 
+        // Guard 1: tamanho máximo seguro dado o book atual (10bps)
+        val maxSafeSize = pairInventory.computeMaxTradeSizeForSlippage(
+            bookDepth      = bookDepth,
+            direction      = direction,
+            maxSlippageBps = 10,
+        )
+        if (maxSafeSize <= BigDecimal.ZERO) {
+            logSkipIfDue("NO_LIQUIDITY", "book sem liquidez dentro de 10bps")
+            return
+        }
+        val effectiveTradeSizeBase = tradeSizeBase.min(maxSafeSize)
+
+        // Guard 2: VWAP estimado — preço real que será pago/recebido
+        val expectedFillPrice = computeExpectedFillPrice(bookDepth, direction, effectiveTradeSizeBase)
+            ?: run {
+                logSkipIfDue(
+                    "THIN_BOOK",
+                    "book insuficiente para ${effectiveTradeSizeBase.setScale(4)} ${pair.baseToken.symbol}",
+                )
+                return
+            }
+
+        // Spread recalculado com VWAP real — detecta self-arb que best ask não captura
+        val spreadWithVwap = when (direction) {
+            TradeDirection.DEX_SELL ->
+                dexPrice.subtract(expectedFillPrice).divide(expectedFillPrice, 8, RoundingMode.HALF_UP)
+            TradeDirection.DEX_BUY  ->
+                expectedFillPrice.subtract(dexPrice).divide(dexPrice, 8, RoundingMode.HALF_UP)
+        }
+        if (spreadWithVwap <= BigDecimal.ZERO) {
+            logSkipIfDue("NEG_SPREAD_VWAP", "spread negativo após VWAP — self-arb detectado")
+            return
+        }
+
         val tradeSizeUsd = when (direction) {
-            TradeDirection.DEX_BUY  -> tradeSizeBase.multiply(dexPrice)
-            TradeDirection.DEX_SELL -> tradeSizeBase.multiply(cexExecutionPrice)
+            TradeDirection.DEX_BUY  -> effectiveTradeSizeBase.multiply(dexPrice)
+            TradeDirection.DEX_SELL -> effectiveTradeSizeBase.multiply(cexExecutionPrice)
         }.setScale(4, RoundingMode.HALF_UP)
         val gasCostUsd = BigDecimal(GAS_ESTIMATE.multiply(gasPrice))
             .divide(WEI_PER_ETH, 18, RoundingMode.HALF_UP)
@@ -210,9 +245,9 @@ class ArbEngine(
         val minNetProfit = pair.minNetProfitUsd ?: defaults.minNetProfitUsd
         val dynamicFloor = pairInventory.calculateDynamicMinSpread(
             tradeSizeUsd, gasCostUsd, poolFeeUsd, cexFeeUsd, pair.minNetProfitUsd)
-        if (spread <= dynamicFloor) { logSkipFloor(side, spread, dynamicFloor); return }
+        if (spreadWithVwap <= dynamicFloor) { logSkipFloor(side, spreadWithVwap, dynamicFloor); return }
 
-        val profitUsd      = spread.multiply(cexExecutionPrice).multiply(tradeSizeBase).setScale(4, RoundingMode.HALF_UP)
+        val profitUsd      = spreadWithVwap.multiply(expectedFillPrice).multiply(effectiveTradeSizeBase).setScale(4, RoundingMode.HALF_UP)
         val priceImpactUsd = computePriceImpact(tradeSizeUsd, dexPrice, direction)
             .multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
         val netProfitUsd   = profitUsd
@@ -220,8 +255,8 @@ class ArbEngine(
             .setScale(4, RoundingMode.HALF_UP)
 
         if (netProfitUsd < minNetProfit) {
-            logSkipMargin(side, spread, profitUsd, poolFeeUsd.add(gasCostUsd).add(cexFeeUsd),
-                netProfitUsd, priceImpactUsd, tradeSizeBase, cexMidPrice)
+            logSkipMargin(side, spreadWithVwap, profitUsd, poolFeeUsd.add(gasCostUsd).add(cexFeeUsd),
+                netProfitUsd, priceImpactUsd, effectiveTradeSizeBase, cexMidPrice)
             return
         }
 
@@ -233,7 +268,7 @@ class ArbEngine(
             latencyMs      = latencyMs,
         )
 
-        if (!checkCexBalance(direction, tradeSizeBase, cexAsk)) {
+        if (!checkCexBalance(direction, effectiveTradeSizeBase, cexAsk)) {
             log.warn("[{}] CEX sem saldo suficiente — trade pulado.", pair.id)
             return
         }
@@ -241,7 +276,7 @@ class ArbEngine(
         if (!execution.checkPairTradeBalance(
                 pair           = pair,
                 direction      = direction,
-                amount         = tradeSizeBase,
+                amount         = effectiveTradeSizeBase,
                 dexPrice       = dexPrice,
                 ethBalance     = ethBalance,
                 preloadedBase  = if (direction == TradeDirection.DEX_SELL) baseBalance else null,
@@ -290,11 +325,11 @@ class ArbEngine(
                 stage   = "STRATEGY[HEDGE]",
                 pair    = pair.id,
                 side    = side,
-                sizeBase = tradeSizeBase.setScale(6, RoundingMode.HALF_UP).toPlainString(),
+                sizeBase = effectiveTradeSizeBase.setScale(6, RoundingMode.HALF_UP).toPlainString(),
                 metrics = expectedMetrics,
                 context = TradeContext(
                     wallet            = "Bot",
-                    ethBalanceBefore  = baseBalance.toPlainString(),
+                    ethBalanceBefore  = if (pair.baseIsNativeEth) baseBalance.toPlainString() else ethBalance.toPlainString(),
                     usdcBalanceBefore = if (direction == TradeDirection.DEX_BUY) usdcBalance.toPlainString()
                                         else pairInventory.currentUsdcBalance().setScale(2, RoundingMode.HALF_UP).toPlainString(),
                     usdcAllowance     = "N/A",
@@ -306,19 +341,20 @@ class ArbEngine(
 
             val hedgeResult = try {
                 hedged.executePairHedgedTrade(
-                    pair            = pair,
-                    direction       = direction,
-                    amount          = tradeSizeBase,
-                    dexPrice        = freshDexPrice,
-                    cexAsk          = cexAsk,
-                    cexBid          = cexBid,
-                    expectedMetrics = expectedMetrics,
+                    pair              = pair,
+                    direction         = direction,
+                    amount            = effectiveTradeSizeBase,
+                    dexPrice          = freshDexPrice,
+                    cexAsk            = cexAsk,
+                    cexBid            = cexBid,
+                    expectedFillPrice = expectedFillPrice,
+                    expectedMetrics   = expectedMetrics,
                 )
             } catch (e: Exception) {
                 log.error(objectMapper.writeValueAsString(TradeEvent(
                     event = "TRADE_REVERT", stage = "HEDGE_DISPATCH",
                     pair = pair.id, side = side,
-                    sizeBase = tradeSizeBase.toPlainString(),
+                    sizeBase = effectiveTradeSizeBase.toPlainString(),
                     error = TradeError(reason = e.message ?: "Unknown Error"),
                 )))
                 consecutiveReverts++
@@ -351,7 +387,7 @@ class ArbEngine(
 
                     telegram.sendTradeNotification(
                         side     = "HEDGE_SUCCESS[${pair.id}/${direction.label}]",
-                        amount   = tradeSizeUsd.setScale(2, RoundingMode.HALF_UP),
+                        amount   = effectiveTradeSizeBase.multiply(cexMidPrice).setScale(2, RoundingMode.HALF_UP),
                         deltaUsd = hedgeResult.netProfitUsd,
                         totalUsd = totalUsd,
                         gainPct  = gainPct,
@@ -371,6 +407,35 @@ class ArbEngine(
         } finally {
             if (usdcReserved) pairInventory.releaseUsdc(usdcToReserve)
         }
+    }
+
+    /**
+     * Calcula o preço médio ponderado (VWAP) esperado dado o book e o tamanho do trade.
+     * Retorna null se o book não tem liquidez suficiente para preencher [tradeSizeBase].
+     */
+    private fun computeExpectedFillPrice(
+        bookDepth:     OrderBookDepth,
+        direction:     TradeDirection,
+        tradeSizeBase: BigDecimal,
+    ): BigDecimal? {
+        val levels = when (direction) {
+            TradeDirection.DEX_SELL -> bookDepth.asks  // compra na CEX
+            TradeDirection.DEX_BUY  -> bookDepth.bids  // vende na CEX
+        }
+
+        var remaining  = tradeSizeBase
+        var totalCost  = BigDecimal.ZERO
+
+        for (level in levels) {
+            if (remaining <= BigDecimal.ZERO) break
+            val filled = remaining.min(level.quantity)
+            totalCost  = totalCost.add(filled.multiply(level.price))
+            remaining  = remaining.subtract(filled)
+        }
+
+        if (remaining > BigDecimal.ZERO) return null  // book insuficiente
+
+        return totalCost.divide(tradeSizeBase, 8, RoundingMode.HALF_UP)
     }
 
     private fun refreshLiquidityIfStale() {

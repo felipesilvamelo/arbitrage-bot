@@ -1,10 +1,13 @@
 package com.uniswap.lab.core.inventory
 
+import com.uniswap.lab.cex.BookLevel
+import com.uniswap.lab.cex.OrderBookDepth
 import com.uniswap.lab.core.blockchain.WalletManager
 import com.uniswap.lab.core.config.ArbitrageDefaults
 import com.uniswap.lab.core.execution.InventorySnapshot
 import com.uniswap.lab.core.monitor.PriceFeed
 import com.uniswap.lab.domain.models.PairConfig
+import com.uniswap.lab.domain.models.TradeDirection
 import org.slf4j.LoggerFactory
 import java.math.BigDecimal
 import java.math.RoundingMode
@@ -144,4 +147,41 @@ class PairInventoryService(
     }
 
     fun getDefaults() = defaults
+
+    /**
+     * Retorna o tamanho máximo de trade que não causa mais que [maxSlippageBps]
+     * de slippage dado o book atual da CEX.
+     */
+    fun computeMaxTradeSizeForSlippage(
+        bookDepth: OrderBookDepth,
+        direction: TradeDirection,
+        maxSlippageBps: Int = 10,
+    ): BigDecimal {
+        val levels = when (direction) {
+            TradeDirection.DEX_SELL -> bookDepth.asks
+            TradeDirection.DEX_BUY  -> bookDepth.bids
+        }
+
+        if (levels.isEmpty()) return BigDecimal.ZERO
+
+        val topPrice = levels.first().price
+        val maxDeviation = BigDecimal(maxSlippageBps)
+            .divide(BigDecimal("10000"), 8, RoundingMode.CEILING)
+
+        val priceLimit = when (direction) {
+            TradeDirection.DEX_SELL ->
+                topPrice.multiply(BigDecimal.ONE.add(maxDeviation))
+            TradeDirection.DEX_BUY  ->
+                topPrice.multiply(BigDecimal.ONE.subtract(maxDeviation))
+        }
+
+        return levels
+            .takeWhile { level ->
+                when (direction) {
+                    TradeDirection.DEX_SELL -> level.price <= priceLimit
+                    TradeDirection.DEX_BUY  -> level.price >= priceLimit
+                }
+            }
+            .fold(BigDecimal.ZERO) { acc, level -> acc.add(level.quantity) }
+    }
 }
