@@ -98,10 +98,20 @@ class ArbEngineInvariantTest {
     }
 
     /**
-     * Invariante 1 — Mid-price lucrativo mas Bid/Ask negativo → trade rejeitado.
+     * Invariante 1 — Mid-price lucrativo mas Bid/Ask real negativo → trade rejeitado.
      *
-     * dexPrice = 4.50, midPrice = 4.80 (lucrativo com mid)
-     * cexAsk   = 4.55 → spread DEX_SELL = (4.50 - 4.55)/4.55 < 0 → rejeitado
+     * Cenário:
+     *   dexPrice  = 4.50
+     *   cexBid    = 4.42  (recebemos ao vender na CEX)
+     *   cexAsk    = 5.18  (pagamos ao comprar na CEX)
+     *   cexMid    = (4.42 + 5.18) / 2 = 4.80
+     *
+     * TradeDirection.from(mid=4.80, dex=4.50) → DEX_BUY (mid > dex)
+     * Para DEX_BUY: spread = cexBid - dexPrice = 4.42 - 4.50 = -0.08 → NEGATIVO
+     *
+     * Mesmo que o mid-price sugerisse lucro de ~6%,
+     * o bid real de 4.42 < dexPrice de 4.50 → sem arbitragem real.
+     * Assert: hedged.executePairHedgedTrade NUNCA é invocado.
      */
     @Test
     fun `trade rejeitado quando spread negativo com bid-ask real mesmo que mid seja lucrativo`() {

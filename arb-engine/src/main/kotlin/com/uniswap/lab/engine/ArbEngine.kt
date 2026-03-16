@@ -545,7 +545,10 @@ class ArbEngine(
                 }
                 val snap = cexInventory.snapshot() ?: return false
                 val required = tradeSizeBase.multiply(cexAsk)
-                    .multiply(BigDecimal("1.01"))
+                    .multiply(BigDecimal("1.01")) // buffer de saldo: garante USDT disponível
+                                                  // considerando variação de preço entre verificação e execução.
+                                                  // NÃO confundir com CEX_BUY_BUFFER (removido):
+                                                  // este não infla a ordem, apenas verifica se a conta tem margem.
                     .add(pair.minCexQuoteReserve)
                     .setScale(2, RoundingMode.HALF_UP)
                 val ok = snap.usdBalance >= required
