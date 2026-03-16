@@ -174,4 +174,237 @@ class HedgedExecutionServiceInvariantTest {
             cex.placeMarketOrder(any(), any(), any(), any(), any())
         }
     }
+
+    /**
+     * Invariante 7 — P&L calculado é matematicamente correto para DEX_SELL.
+     *
+     * Cenário DEX_SELL (vende no DEX, compra na CEX):
+     *   amount    = 5.0 ETH
+     *   dexPrice  = 4.60 USDC/ETH
+     *   cexFill   = 4.40 USDC/ETH (comprou mais barato na CEX)
+     *   poolFee   = 500 (0.05%)
+     *   gasCost   ≈ ~$0 (gas em wei muito baixo no mock)
+     *
+     * P&L esperado:
+     *   DEX recebeu = 5.0 × 4.60 × (1 - 0.0005) = $22.9885
+     *   CEX pagou   = filledValue + fee = 22.00 + 0.011 = $22.011
+     *   gasCost     ≈ $0 (gas em wei muito baixo no mock)
+     *   netProfit   = 22.9885 - 22.011 - ~0 ≈ $0.9775
+     *
+     * Assert: netProfit > 0 e dentro do range esperado
+     */
+    @Test
+    fun `PnL calculado e positivo e matematicamente correto para DEX_SELL`() {
+        every {
+            dex.executePairTrade(any(), any(), any(), any(), any())
+        } returns ExecutionService.PairTradeResult(success = true, txHash = "0xabc")
+
+        val cexSellResult = CexOrderResult(
+            orderId      = "cex-sell-001",
+            filled       = true,
+            filledSize   = BigDecimal("5.0"),
+            filledValue  = BigDecimal("22.00"),  // 5.0 × 4.40
+            avgFillPrice = BigDecimal("4.40"),
+            fee          = BigDecimal("0.011"),
+        )
+
+        every {
+            cex.placeMarketOrder(any(), eq("BUY"), isNull(), any(), any())
+        } returns cexSellResult
+
+        every { cex.getBestBidAsk(any()) } returns (BigDecimal("4.39") to BigDecimal("4.41"))
+
+        val result = hedgedService.executePairHedgedTrade(
+            pair              = mockPair,
+            direction         = TradeDirection.DEX_SELL,
+            amount            = BigDecimal("5.0"),
+            dexPrice          = BigDecimal("4.60"),
+            cexAsk            = BigDecimal("4.41"),
+            cexBid            = BigDecimal("4.39"),
+            expectedFillPrice = BigDecimal("4.40"),
+        )
+
+        assertThat(result.success).isTrue()
+        assertThat(result.netProfitUsd)
+            .`as`("netProfit deve ser positivo")
+            .isGreaterThan(BigDecimal.ZERO)
+        assertThat(result.netProfitUsd)
+            .`as`("netProfit dentro do range esperado (~\$0.97)")
+            .isBetween(BigDecimal("0.90"), BigDecimal("1.10"))
+    }
+
+    /**
+     * Invariante 8 — P&L calculado é matematicamente correto para DEX_BUY.
+     *
+     * Cenário DEX_BUY (compra no DEX, vende na CEX):
+     *   amount    = 5.0 ETH
+     *   dexPrice  = 4.30 USDC/ETH (DEX está barato)
+     *   cexFill   = 4.50 USDC/ETH (vendeu mais caro na CEX)
+     *   poolFee   = 500 (0.05%)
+     *
+     * P&L esperado:
+     *   DEX pagou     = 5.0 × 4.30 × (1 + 0.0005) = $21.5108
+     *   CEX recebeu   = filledValue - fee = 22.50 - 0.011 = $22.489
+     *   netProfit     = 22.489 - 21.5108 - ~0 ≈ $0.978
+     *
+     * Assert: netProfit > 0
+     */
+    @Test
+    fun `PnL calculado e positivo e matematicamente correto para DEX_BUY`() {
+        every {
+            dex.executePairTrade(any(), any(), any(), any(), any())
+        } returns ExecutionService.PairTradeResult(success = true, txHash = "0xdef")
+
+        val cexBuyResult = CexOrderResult(
+            orderId      = "cex-buy-001",
+            filled       = true,
+            filledSize   = BigDecimal("5.0"),
+            filledValue  = BigDecimal("22.50"),  // 5.0 × 4.50
+            avgFillPrice = BigDecimal("4.50"),
+            fee          = BigDecimal("0.011"),
+        )
+
+        every {
+            cex.placeMarketOrder(any(), eq("SELL"), any(), isNull(), any())
+        } returns cexBuyResult
+
+        every { cex.getBestBidAsk(any()) } returns (BigDecimal("4.49") to BigDecimal("4.51"))
+
+        val result = hedgedService.executePairHedgedTrade(
+            pair              = mockPair,
+            direction         = TradeDirection.DEX_BUY,
+            amount            = BigDecimal("5.0"),
+            dexPrice          = BigDecimal("4.30"),
+            cexAsk            = BigDecimal("4.51"),
+            cexBid            = BigDecimal("4.49"),
+            expectedFillPrice = BigDecimal("4.50"),
+        )
+
+        assertThat(result.success).isTrue()
+        assertThat(result.netProfitUsd)
+            .`as`("netProfit DEX_BUY deve ser positivo")
+            .isGreaterThan(BigDecimal.ZERO)
+    }
+
+    /**
+     * Invariante 9 — Self-arbitrage detectado quando fill é muito melhor que o mercado atual.
+     *
+     * Cenário: fill de $3.92 quando mercado atual é $4.50 — divergência de ~14.3%
+     * Isso replica o trade real que causou self-arbitrage em produção.
+     *
+     * Assert: detectSelfArbitrage retorna true e alerta Telegram é enviado
+     */
+    @Test
+    fun `self-arbitrage detectado quando fill diverge mais de 2 porcento do mercado`() {
+        // Mercado atual: ask = 4.50
+        every { cex.getBestBidAsk(any()) } returns (BigDecimal("4.49") to BigDecimal("4.50"))
+
+        val suspiciousFill = CexOrderResult(
+            orderId      = "suspicious-fill",
+            filled       = true,
+            filledSize   = BigDecimal("7.66"),
+            filledValue  = BigDecimal("30.02"),
+            avgFillPrice = BigDecimal("3.919"),  // fill muito melhor que mercado atual de 4.50
+            fee          = BigDecimal("0.015"),
+        )
+
+        val selfArbDetected = hedgedService.detectSelfArbitrage(
+            pair      = mockPair,
+            cexResult = suspiciousFill,
+            direction = TradeDirection.DEX_SELL,  // comprou na CEX
+        )
+
+        assertThat(selfArbDetected)
+            .`as`("self-arbitrage deve ser detectado quando fill diverge 14% do mercado")
+            .isTrue()
+
+        // Alerta Telegram deve ter sido enviado
+        verify {
+            telegram.sendTradeNotification(
+                side     = match { it.startsWith("SELF_ARB_ALERT") },
+                amount   = any(),
+                deltaUsd = any(),
+                totalUsd = any(),
+                txHash   = any(),
+            )
+        }
+    }
+
+    /**
+     * Invariante 10 — Fill legítimo não dispara falso positivo de self-arbitrage.
+     *
+     * Cenário: fill de $4.48 quando mercado atual é $4.50 — divergência de 0.44% (dentro do threshold de 2%)
+     *
+     * Assert: detectSelfArbitrage retorna false
+     */
+    @Test
+    fun `self-arbitrage nao detectado para fill legitimo dentro do threshold`() {
+        every { cex.getBestBidAsk(any()) } returns (BigDecimal("4.49") to BigDecimal("4.50"))
+
+        val legitimateFill = CexOrderResult(
+            orderId      = "legitimate-fill",
+            filled       = true,
+            filledSize   = BigDecimal("5.0"),
+            filledValue  = BigDecimal("22.40"),
+            avgFillPrice = BigDecimal("4.48"),  // apenas 0.44% abaixo do mercado
+            fee          = BigDecimal("0.011"),
+        )
+
+        val selfArbDetected = hedgedService.detectSelfArbitrage(
+            pair      = mockPair,
+            cexResult = legitimateFill,
+            direction = TradeDirection.DEX_SELL,
+        )
+
+        assertThat(selfArbDetected)
+            .`as`("fill legítimo com 0.44% de divergência não deve acionar self-arb alert")
+            .isFalse()
+
+        verify(exactly = 0) {
+            telegram.sendTradeNotification(
+                side = match { it.startsWith("SELF_ARB_ALERT") },
+                any(), any(), any(), any()
+            )
+        }
+    }
+
+    /**
+     * Invariante 11 — Retry CEX usa mesmo expectedFillPrice sem buffer.
+     *
+     * Verifica que a segunda tentativa da CEX também não aplica buffer.
+     * Primeira tentativa falha, segunda tem sucesso.
+     * quoteSize em ambas deve ser amount × expectedFillPrice (sem ×1.01).
+     */
+    @Test
+    fun `retry cex usa mesmo expectedFillPrice sem buffer`() {
+        every {
+            dex.executePairTrade(any(), any(), any(), any(), any())
+        } returns ExecutionService.PairTradeResult(success = true, txHash = "0xabc")
+
+        val quoteSizes = mutableListOf<BigDecimal>()
+
+        // Primeira tentativa falha, segunda tem sucesso
+        every {
+            cex.placeMarketOrder(any(), eq("BUY"), isNull(), capture(quoteSizes), any())
+        } throws RuntimeException("CEX timeout") andThen mockCexOrderResult
+
+        every { cex.getBestBidAsk(any()) } returns (BigDecimal("4.45") to BigDecimal("4.55"))
+
+        hedgedService.executePairHedgedTrade(
+            pair              = mockPair,
+            direction         = TradeDirection.DEX_SELL,
+            amount            = BigDecimal("5.0"),
+            dexPrice          = BigDecimal("4.60"),
+            cexAsk            = BigDecimal("4.55"),
+            cexBid            = BigDecimal("4.45"),
+            expectedFillPrice = BigDecimal("4.48"),
+        )
+
+        // Ambas as tentativas devem usar 5.0 × 4.48 = 22.40 (sem buffer)
+        assertThat(quoteSizes).allSatisfy { quoteSize ->
+            assertThat(quoteSize)
+                .`as`("quoteSize deve ser 22.40 (5.0 × 4.48) em todas as tentativas")
+                .isEqualByComparingTo(BigDecimal("22.40"))
+        }
+    }
 }

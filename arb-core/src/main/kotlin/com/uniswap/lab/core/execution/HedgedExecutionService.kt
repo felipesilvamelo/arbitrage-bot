@@ -324,7 +324,7 @@ class HedgedExecutionService(
                 pair.id,
                 cexResult.avgFillPrice.setScale(4),
                 marketPrice.setScale(4),
-                fillVsMarket.multiply(BigDecimal("100")).setScale(2),
+                fillVsMarket.multiply(BigDecimal("100")).setScale(2, RoundingMode.HALF_UP),
             )
             telegram.sendTradeNotification(
                 side     = "SELF_ARB_ALERT[${pair.id}/${direction.label}]",
