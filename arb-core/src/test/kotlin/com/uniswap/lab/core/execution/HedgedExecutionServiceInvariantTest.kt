@@ -3,9 +3,7 @@ package com.uniswap.lab.core.execution
 import com.uniswap.lab.cex.CexInventoryService
 import com.uniswap.lab.cex.CexOrderResult
 import com.uniswap.lab.cex.CexTradeClient
-import com.uniswap.lab.core.metrics.ArbitrageMetrics
-import com.uniswap.lab.core.rebalance.RebalanceService
-import com.uniswap.lab.core.service.TelegramNotifier
+import com.uniswap.lab.core.monitor.PriceFeed
 import com.uniswap.lab.domain.hedge.HedgeEntry
 import com.uniswap.lab.domain.hedge.HedgeEntryId
 import com.uniswap.lab.domain.hedge.HedgeRepository
@@ -17,6 +15,7 @@ import io.mockk.*
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.springframework.context.ApplicationEventPublisher
 import java.math.BigDecimal
 import java.time.Instant
 
@@ -25,10 +24,9 @@ class HedgedExecutionServiceInvariantTest {
     private val dex          = mockk<ExecutionService>()
     private val cex          = mockk<CexTradeClient>()
     private val cexInventory = mockk<CexInventoryService>(relaxed = true)
-    private val telegram     = mockk<TelegramNotifier>(relaxed = true)
-    private val metrics      = mockk<ArbitrageMetrics>(relaxed = true)
+    private val priceFeed    = mockk<PriceFeed>(relaxed = true)
+    private val publisher    = mockk<ApplicationEventPublisher>(relaxed = true)
     private val hedgeRepo    = mockk<HedgeRepository>(relaxed = true)
-    private val rebalance    = mockk<RebalanceService>(relaxed = true)
 
     private lateinit var hedgedService: HedgedExecutionService
 
@@ -78,10 +76,9 @@ class HedgedExecutionServiceInvariantTest {
             dex          = dex,
             cex          = cex,
             cexInventory = cexInventory,
-            telegram     = telegram,
-            metrics      = metrics,
             hedgeRepo    = hedgeRepo,
-            rebalance    = rebalance,
+            priceFeed    = priceFeed,
+            publisher    = publisher,
         )
         every { hedgeRepo.save(any()) } returns mockHedgeEntry
     }
@@ -292,7 +289,8 @@ class HedgedExecutionServiceInvariantTest {
      * Cenário: fill de $3.92 quando mercado atual é $4.50 — divergência de ~14.3%
      * Isso replica o trade real que causou self-arbitrage em produção.
      *
-     * Assert: detectSelfArbitrage retorna true e alerta Telegram é enviado
+     * Assert: detectSelfArbitrage retorna true
+     * O alerta Telegram é enviado pelo listener assíncrono via TradeResultEvent.selfArbDetected.
      */
     @Test
     fun `self-arbitrage detectado quando fill diverge mais de 2 porcento do mercado`() {
@@ -317,17 +315,6 @@ class HedgedExecutionServiceInvariantTest {
         assertThat(selfArbDetected)
             .`as`("self-arbitrage deve ser detectado quando fill diverge 14% do mercado")
             .isTrue()
-
-        // Alerta Telegram deve ter sido enviado
-        verify {
-            telegram.sendTradeNotification(
-                side     = match { it.startsWith("SELF_ARB_ALERT") },
-                amount   = any(),
-                deltaUsd = any(),
-                totalUsd = any(),
-                txHash   = any(),
-            )
-        }
     }
 
     /**
@@ -359,13 +346,6 @@ class HedgedExecutionServiceInvariantTest {
         assertThat(selfArbDetected)
             .`as`("fill legítimo com 0.44% de divergência não deve acionar self-arb alert")
             .isFalse()
-
-        verify(exactly = 0) {
-            telegram.sendTradeNotification(
-                side = match { it.startsWith("SELF_ARB_ALERT") },
-                any(), any(), any(), any()
-            )
-        }
     }
 
     /**
