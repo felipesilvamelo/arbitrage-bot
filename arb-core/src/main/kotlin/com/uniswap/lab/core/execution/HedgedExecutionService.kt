@@ -142,9 +142,12 @@ class HedgedExecutionService(
 
         val dexTxHash = dexResult.txHash
 
-        // Passo 5: DEX ok — usa amount exato confirmado on-chain
-        // executePairTrade já confirma o recibo; amount é o valor enviado e confirmado
-        val confirmedAmount = amount
+        // Passo 5: DEX ok — usa output real capturado do swap on-chain.
+        // Para DEX_BUY (exactIn de USDC): actualOutputAmount = tokens base realmente recebidos
+        // após taxa da pool e slippage — pode diferir do amount planejado.
+        // Para DEX_SELL (exactIn de base token): actualOutputAmount = amount (exactIn garante).
+        // Fallback em amount para robustez (ex: falha de RPC pós-confirmação).
+        val confirmedAmount = dexResult.actualOutputAmount ?: amount
 
         // Passo 6: Executa CEX com amount exato
         var cexResult: CexOrderResult? = try {
