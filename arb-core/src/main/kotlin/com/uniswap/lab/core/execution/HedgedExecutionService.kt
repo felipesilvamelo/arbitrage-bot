@@ -72,7 +72,6 @@ class HedgedExecutionService(
         private val WEI_PER_ETH       = BigDecimal("1e18")
         private val GAS_ESTIMATE      = ExecutionService.GAS_ESTIMATE
         private val HUNDRED           = BigDecimal("100")
-        private val CEX_BUY_BUFFER    = BigDecimal("1.01")
         private const val DEX_TIMEOUT_S   = 30L
         private const val CEX_RETRY_COUNT = 3
         private val CEX_RETRY_DELAYS_MS   = longArrayOf(100L, 300L, 900L)
@@ -363,7 +362,7 @@ class HedgedExecutionService(
                 val baseSize  = if (cexSide == "SELL")
                     amount.setScale(pair.cexBaseDecimals, RoundingMode.DOWN) else null
                 val quoteSize = if (cexSide == "BUY")
-                    amount.multiply(cexPrice).multiply(CEX_BUY_BUFFER).setScale(2, RoundingMode.HALF_UP) else null
+                    amount.multiply(cexPrice).setScale(2, RoundingMode.HALF_UP) else null
                 return cex.placeMarketOrder(pair.cexTradingProductId, cexSide, baseSize, quoteSize, retryId)
             } catch (e: Exception) {
                 log.warn("[HEDGE][{}] CEX retry {} falhou: {}", pair.id, i + 1, e.message)
@@ -393,7 +392,7 @@ class HedgedExecutionService(
             val baseSize  = if (reverseSide == "SELL")
                 filledSize.setScale(pair.cexBaseDecimals, RoundingMode.DOWN) else null
             val quoteSize = if (reverseSide == "BUY")
-                filledSize.multiply(avgFillPrice).multiply(CEX_BUY_BUFFER).setScale(2, RoundingMode.HALF_UP) else null
+                filledSize.multiply(avgFillPrice).setScale(2, RoundingMode.HALF_UP) else null
             cex.placeMarketOrder(pair.cexTradingProductId, reverseSide, baseSize, quoteSize,
                 UUID.randomUUID().toString().replace("-", ""))
             log.info("[HEDGE][{}] Posição CEX revertida com sucesso.", pair.id)

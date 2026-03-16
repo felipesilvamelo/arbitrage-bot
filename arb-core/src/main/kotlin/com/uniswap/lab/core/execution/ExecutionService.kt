@@ -77,6 +77,9 @@ class ExecutionService(
         val MIN_GAS_RESERVE       = BigDecimal("0.01")   // 0.01 ETH — trava absoluta
         private val MIN_ETH_BUFFER = BigDecimal("0.001") // margem adicional sobre o custo de gás
 
+        // USDC_COST_BUFFER: margem de segurança para verificação de saldo DEX pré-trade.
+        // NÃO confundir com CEX_BUY_BUFFER (removido): este não entra na ordem CEX,
+        // apenas garante que a carteira tem USDC suficiente incluindo variação de preço.
         private val USDC_COST_BUFFER = BigDecimal("1.01") // +1% de margem no custo USDC esperado
 
         private const val MAX_UINT256 =
