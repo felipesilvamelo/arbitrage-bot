@@ -35,6 +35,21 @@ O resultado é **delta-neutro**: a exposição líquida ao ativo após cada trad
 
 ---
 
+## Documentação Visual
+
+Os diagramas abaixo estão disponíveis no board Miro com detalhamento completo do fluxo:
+
+**[Acessar board no Miro →](https://miro.com/app/board/uXjVJjgrBs4=/)**
+
+| Diagrama | Conteúdo |
+|---|---|
+| **1. Arquitetura de Módulos** | Grafo de dependências entre os 7 módulos Gradle e seus componentes internos |
+| **2. Fluxo Principal — ArbEngine.evaluate()** | Loop de avaliação com todos os guards, cálculo de viabilidade e despacho |
+| **3. Sequência — Hedge Delta-Neutro** | Interação entre componentes durante execução: CEX + DEX, reversão automática, split fill |
+| **4. Startup e Inicialização** | Boot do Spring, validação de credenciais, health checks e ativação dos feeds |
+
+---
+
 ## Stack Tecnológico
 
 | Componente        | Tecnologia                        | Versão     | Papel                                              |
@@ -221,26 +236,19 @@ Portanto, neste exemplo o spread observado precisa ser **≥ 0,19%** para que o 
 
 | Módulo            | Responsabilidade                                                                                           |
 |-------------------|------------------------------------------------------------------------------------------------------------|
-| `arb-domain`      | Modelos de domínio puros (DDD): `Trade`, `HedgeEntry`, `PairConfig`, `TradeDirection`, interfaces de repositório |
-| `arb-cex`         | Cliente OKX: `OkxTradeClient`, `CexFeeProvider`, `CexInventoryService`                                    |
-| `arb-core`        | Serviços de infraestrutura: execução DEX/CEX, inventário, rebalanceamento, preflight checks               |
-| `arb-engine`      | Engine de arbitragem multi-par (`ArbEngine`) — instanciado por par via `PairEngineConfig`                 |
-| `arb-persistence` | PostgreSQL + Flyway: adaptadores JPA para `TradeRepository`, `HedgeRepository`, `PairConfigService` e `EquityRecordingService` |
-| `arb-monitor`     | Feeds de preço: WebSocket OKX (`OkxPriceFeed`), eventos DEX (`UniswapDexPriceFeed`)                       |
-| `arb-app`         | Bootstrap Spring Boot, `PairEngineConfig`, `TelegramService`                                              |
+| `arb-domain`      | Modelos de domínio puros: `TradeEvent`, `TradeMetrics`, `TradeContext`, `TradeError`, `TradeDirection`     |
+| `arb-cex`         | Clientes CEX: `OkxTradeClient` (HMAC-SHA256), `CexInventoryService`, interface `CexTradeClient`           |
+| `arb-core`        | Infraestrutura: `WalletManager`, `ExecutionService`, `HedgedExecutionService`, `InventoryService`, `DashboardTUI`, `TelegramService`, preflight checks |
+| `arb-engine`      | Motor genérico multi-par (`ArbEngine`) — instanciado por par via `PairEngineConfig`                       |
+| `arb-persistence` | PostgreSQL + Flyway: `TradeJpaEntity`, `HedgeEntryJpaEntity`, `TradeRecordingService`                     |
+| `arb-monitor`     | Feeds de mercado: `OkxPriceFeed` (WebSocket CEX), `UniswapDexPriceFeed` (eth_subscribe DEX), `DiagnosticHeartbeat` |
+| `arb-app`         | Entrypoint Spring Boot: `ArbitrageApplication`, `PairEngineConfig`                                        |
 
 ### Grafo de Dependências
 
 ```
-arb-app
-  ├── arb-engine
-  │     └── arb-monitor
-  │           └── arb-core
-  │                 ├── arb-cex
-  │                 │     └── arb-domain
-  │                 └── arb-domain
-  └── arb-persistence
-        └── arb-domain
+arb-domain ← arb-cex ← arb-core ← arb-monitor ← arb-engine ← arb-app
+                                                               arb-persistence ← arb-app
 ```
 
 Cada módulo depende apenas dos módulos abaixo dele no grafo. `arb-domain` não possui dependências externas — contém apenas modelos puros Kotlin. `arb-app` é o único ponto de composição final; ele conhece todos os módulos e conecta os beans via Spring.
