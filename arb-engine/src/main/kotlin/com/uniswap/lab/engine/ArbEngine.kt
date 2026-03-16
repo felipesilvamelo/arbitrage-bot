@@ -300,6 +300,14 @@ class ArbEngine(
         }
 
         try {
+            // Captura patrimônio pré-trade para cálculo de equityDelta pós-hedge
+            val cexSnapPre = cexInventory.snapshot()
+            val portfolioValueBefore = pairInventory.cachedBaseBalance
+                .multiply(cexMidPrice)
+                .add(pairInventory.currentUsdcBalance())
+                .add(cexSnapPre?.usdBalance ?: BigDecimal.ZERO)
+                .setScale(4, RoundingMode.HALF_UP)
+
             val freshDexPrice = execution.withRetry("fetchDexPrice.guard[${pair.id}]") {
                 poolReader.fetchDexPrice(pair)
             }
@@ -370,7 +378,6 @@ class ArbEngine(
             when {
                 hedgeResult.success && !hedgeResult.splitFill -> {
                     consecutiveReverts = 0
-                    recordAndCheckPnlDivergence(hedgeResult.netProfitUsd)
                     pairInventory.refreshBalances()
                     log.info("[{}] lockedSpread={}%  net=\${}  cexOrder={}",
                         pair.id, hedgeResult.lockedSpreadPct,
@@ -383,6 +390,10 @@ class ArbEngine(
                     val cexUsdc    = cexSnap?.usdBalance?.setScale(2, RoundingMode.HALF_UP) ?: BigDecimal.ZERO
                     val dexUsd     = dexBaseUsd.add(dexUsdc)
                     val totalUsd   = dexUsd.add(cexUsdc)
+
+                    // equityDelta: variação real de patrimônio pós-trade vs pré-trade
+                    val equityDelta = totalUsd.subtract(portfolioValueBefore)
+                    recordAndCheckPnlDivergence(hedgeResult.netProfitUsd, equityDelta)
 
                     val gainPct = if (totalUsd > BigDecimal.ZERO)
                         hedgeResult.netProfitUsd
@@ -499,12 +510,33 @@ class ArbEngine(
     }
 
     /**
-     * Registra P&L reportado e verifica se o acumulado na janela é negativo.
-     * Ativa cooldown se detectar P&L negativo persistente (lucros fictícios).
+     * Registra P&L reportado, compara com variação real de patrimônio ([equityDelta])
+     * e verifica se o acumulado na janela é negativo.
+     *
+     * Loga PNL_DIVERGENCE quando reportedPnl e equityDelta divergem em mais de 50%
+     * — sinal de self-arbitrage ou erro de precificação não capturado pelo detectSelfArbitrage.
+     * Ativa cooldown se o P&L acumulado for negativo ao final da janela.
      */
-    private fun recordAndCheckPnlDivergence(reportedPnl: BigDecimal) {
-        sessionReportedPnl         = sessionReportedPnl.add(reportedPnl)
+    private fun recordAndCheckPnlDivergence(reportedPnl: BigDecimal, equityDelta: BigDecimal) {
+        sessionReportedPnl       = sessionReportedPnl.add(reportedPnl)
         sessionRealPnlCheckCount++
+
+        // Compara P&L reportado vs variação real de patrimônio
+        val divergence    = reportedPnl.subtract(equityDelta).abs()
+        val divergencePct = if (reportedPnl.abs() > BigDecimal.ZERO)
+            divergence.divide(reportedPnl.abs(), 4, RoundingMode.HALF_UP)
+                .multiply(BigDecimal("100"))
+        else BigDecimal.ZERO
+
+        if (divergencePct > BigDecimal("50")) {
+            log.warn(
+                "[{}] PNL_DIVERGENCE — reportado=\${} real=\${} divergência={}%",
+                pair.id,
+                reportedPnl.setScale(4, RoundingMode.HALF_UP),
+                equityDelta.setScale(4, RoundingMode.HALF_UP),
+                divergencePct.setScale(2, RoundingMode.HALF_UP),
+            )
+        }
 
         if (sessionRealPnlCheckCount % REAL_PNL_CHECK_WINDOW == 0) {
             if (sessionReportedPnl < BigDecimal.ZERO) {
