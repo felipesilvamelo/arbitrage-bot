@@ -2,6 +2,7 @@ package com.uniswap.lab.engine
 
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.uniswap.lab.cex.CexFeeProvider
+import com.uniswap.lab.cex.CexTradeClient
 import com.uniswap.lab.core.config.ArbitrageLoggingConfig
 import com.uniswap.lab.core.execution.ExecutionService
 import com.uniswap.lab.core.execution.PoolStateReader
@@ -50,6 +51,7 @@ class ArbEngine(
     private val maxReverts:              Int        = 5,
     private val cooldownMin:             Long       = 5L,
     private val cexFeeProvider:         CexFeeProvider,
+    private val cex:                     CexTradeClient,
     private val cooldownBetweenTradesMs: Long       = 3_000L,
     private val gasPriceGwei:           Double     = 0.1,
     private val loggingConfig:          ArbitrageLoggingConfig = ArbitrageLoggingConfig(),
@@ -87,17 +89,39 @@ class ArbEngine(
         if (now < cooldownUntil) return
         if (now - lastTradeTime < cooldownBetweenTradesMs) return
 
-        val cexPrice = priceFeed.getLatestPriceFor(pair.cexPriceFeedProductId)
-            ?: run { logSkipIfDue("NO_CEX_PRICE", "preço CEX (${pair.cexPriceFeedProductId}) indisponível — aguardando feed OKX"); return }
+        val bookDepth = cex.getOrderBookDepth(pair.cexTradingProductId, levels = 10)
+        val cexBid = bookDepth.bestBid
+        val cexAsk = bookDepth.bestAsk
+        if (cexBid <= BigDecimal.ZERO || cexAsk <= BigDecimal.ZERO) {
+            logSkipIfDue("NO_CEX_BOOK", "book CEX indisponível ou vazio")
+            return
+        }
+        val cexMidPrice = cexBid.add(cexAsk).divide(BigDecimal.TWO, 8, RoundingMode.HALF_UP)
+
         val start    = System.currentTimeMillis()
         val dexPrice = dexFeed.latestPriceFor(pair)
             ?: execution.withRetry("fetchDexPrice[${pair.id}]") { poolReader.fetchDexPrice(pair) }
             ?: run { logSkipIfDue("NO_DEX_PRICE", "preço DEX indisponível — sem dado WebSocket nem RPC"); return }
 
-        val spread    = cexPrice.subtract(dexPrice).abs().divide(cexPrice, 8, RoundingMode.HALF_UP)
-        val direction = TradeDirection.from(cexPrice, dexPrice)
+        val direction = TradeDirection.from(cexMidPrice, dexPrice)
+        val cexExecutionPrice = when (direction) {
+            TradeDirection.DEX_SELL -> cexAsk  // vamos COMPRAR na CEX, pagamos o Ask
+            TradeDirection.DEX_BUY  -> cexBid  // vamos VENDER na CEX, recebemos o Bid
+        }
         val side      = direction.label
         val defaults  = pairInventory.getDefaults()
+
+        // Spread calculado sobre preço de execução real — detecta self-arb com mid-price
+        val spread = when (direction) {
+            TradeDirection.DEX_SELL ->
+                dexPrice.subtract(cexAsk).divide(cexAsk, 8, RoundingMode.HALF_UP)
+            TradeDirection.DEX_BUY  ->
+                cexBid.subtract(dexPrice).divide(dexPrice, 8, RoundingMode.HALF_UP)
+        }
+        if (spread <= BigDecimal.ZERO) {
+            logSkipIfDue("NEG_SPREAD", "spread negativo com Bid/Ask real — sem arbitragem")
+            return
+        }
 
         refreshLiquidityIfStale()
 
@@ -116,7 +140,7 @@ class ArbEngine(
                     // getBaseBalance() já desconta gasReserveEth para ETH nativo
                     if (baseBalance <= BigDecimal.ZERO) {
                         val minStr = pair.tradeSizeUsd
-                            ?.divide(cexPrice, pair.baseToken.decimals, RoundingMode.UP)
+                            ?.divide(cexExecutionPrice, pair.baseToken.decimals, RoundingMode.UP)
                             ?.let { " (mín: ~${it.stripTrailingZeros().toPlainString()} ${pair.baseToken.symbol} ≈ \$${pair.tradeSizeUsd!!.setScale(2, RoundingMode.HALF_UP)})" }
                             ?: ""
                         logStatusIfDue("DEX sem ${pair.baseToken.symbol} — saldo: ${baseBalance.setScale(6, RoundingMode.DOWN)}$minStr")
@@ -143,18 +167,18 @@ class ArbEngine(
                 if (pair.baseIsNativeEth) {
                     // baseBalance já é líquido (gasReserveEth descontado por getBaseBalance())
                     if (fixedTradeUsd != null)
-                        fixedTradeUsd.divide(cexPrice, pair.baseToken.decimals, RoundingMode.DOWN).min(baseBalance)
+                        fixedTradeUsd.divide(cexExecutionPrice, pair.baseToken.decimals, RoundingMode.DOWN).min(baseBalance)
                     else
                         baseBalance.multiply(defaults.tradeSizeFactor).setScale(pair.baseToken.decimals, RoundingMode.DOWN)
                 } else {
                     // ERC-20: tamanho do trade deriva de tradeSizeUsd ou tradeSizeFactor sobre USDC disponível na CEX
                     if (fixedTradeUsd != null)
-                        fixedTradeUsd.divide(cexPrice, pair.baseToken.decimals, RoundingMode.DOWN)
+                        fixedTradeUsd.divide(cexExecutionPrice, pair.baseToken.decimals, RoundingMode.DOWN)
                     else {
                         val cexSnap = cexInventory.snapshot()
                         val availableUsdc = cexSnap?.usdBalance ?: BigDecimal.ZERO
                         availableUsdc.multiply(defaults.tradeSizeFactor)
-                            .divide(cexPrice, pair.baseToken.decimals, RoundingMode.DOWN)
+                            .divide(cexExecutionPrice, pair.baseToken.decimals, RoundingMode.DOWN)
                     }
                 }
             }
@@ -173,11 +197,11 @@ class ArbEngine(
 
         val tradeSizeUsd = when (direction) {
             TradeDirection.DEX_BUY  -> tradeSizeBase.multiply(dexPrice)
-            TradeDirection.DEX_SELL -> tradeSizeBase.multiply(cexPrice)
+            TradeDirection.DEX_SELL -> tradeSizeBase.multiply(cexExecutionPrice)
         }.setScale(4, RoundingMode.HALF_UP)
         val gasCostUsd = BigDecimal(GAS_ESTIMATE.multiply(gasPrice))
             .divide(WEI_PER_ETH, 18, RoundingMode.HALF_UP)
-            .multiply(cexPrice).setScale(4, RoundingMode.HALF_UP)
+            .multiply(cexMidPrice).setScale(4, RoundingMode.HALF_UP)
 
         val poolFeePct = BigDecimal(pair.poolFee).divide(BigDecimal("1000000"), 8, RoundingMode.HALF_UP)
         val poolFeeUsd = poolFeePct.multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
@@ -188,7 +212,7 @@ class ArbEngine(
             tradeSizeUsd, gasCostUsd, poolFeeUsd, cexFeeUsd, pair.minNetProfitUsd)
         if (spread <= dynamicFloor) { logSkipFloor(side, spread, dynamicFloor); return }
 
-        val profitUsd      = spread.multiply(cexPrice).multiply(tradeSizeBase).setScale(4, RoundingMode.HALF_UP)
+        val profitUsd      = spread.multiply(cexExecutionPrice).multiply(tradeSizeBase).setScale(4, RoundingMode.HALF_UP)
         val priceImpactUsd = computePriceImpact(tradeSizeUsd, dexPrice, direction)
             .multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
         val netProfitUsd   = profitUsd
@@ -197,7 +221,7 @@ class ArbEngine(
 
         if (netProfitUsd < minNetProfit) {
             logSkipMargin(side, spread, profitUsd, poolFeeUsd.add(gasCostUsd).add(cexFeeUsd),
-                netProfitUsd, priceImpactUsd, tradeSizeBase, cexPrice)
+                netProfitUsd, priceImpactUsd, tradeSizeBase, cexMidPrice)
             return
         }
 
@@ -209,7 +233,7 @@ class ArbEngine(
             latencyMs      = latencyMs,
         )
 
-        if (!checkCexBalance(direction, tradeSizeBase, cexPrice)) {
+        if (!checkCexBalance(direction, tradeSizeBase, cexAsk)) {
             log.warn("[{}] CEX sem saldo suficiente — trade pulado.", pair.id)
             return
         }
@@ -243,8 +267,13 @@ class ArbEngine(
                 log.warn("[{}] Guard: DEX price indisponível.", pair.id)
                 return
             }
-            val freshSpread    = cexPrice.subtract(freshDexPrice).abs().divide(cexPrice, 8, RoundingMode.HALF_UP)
-            val freshDirection = TradeDirection.from(cexPrice, freshDexPrice)
+            val freshSpread = when (direction) {
+                TradeDirection.DEX_SELL ->
+                    freshDexPrice.subtract(cexAsk).divide(cexAsk, 8, RoundingMode.HALF_UP)
+                TradeDirection.DEX_BUY  ->
+                    cexBid.subtract(freshDexPrice).divide(freshDexPrice, 8, RoundingMode.HALF_UP)
+            }
+            val freshDirection = TradeDirection.from(cexMidPrice, freshDexPrice)
             if (freshDirection != direction || freshSpread <= dynamicFloor) {
                 log.warn("[{}] Guard: spread expirou {}% → {}% (min={}%)", pair.id,
                     spread.multiply(HUNDRED).setScale(4, RoundingMode.HALF_UP),
@@ -281,7 +310,8 @@ class ArbEngine(
                     direction       = direction,
                     amount          = tradeSizeBase,
                     dexPrice        = freshDexPrice,
-                    cexPrice        = cexPrice,
+                    cexAsk          = cexAsk,
+                    cexBid          = cexBid,
                     expectedMetrics = expectedMetrics,
                 )
             } catch (e: Exception) {
@@ -305,7 +335,7 @@ class ArbEngine(
                         hedgeResult.netProfitUsd, hedgeResult.cexOrderId)
 
                     val cexSnap    = cexInventory.snapshot()
-                    val dexBaseUsd = pairInventory.cachedBaseBalance.multiply(cexPrice)
+                    val dexBaseUsd = pairInventory.cachedBaseBalance.multiply(cexMidPrice)
                         .setScale(2, RoundingMode.HALF_UP)
                     val dexUsdc    = pairInventory.currentUsdcBalance().setScale(2, RoundingMode.HALF_UP)
                     val cexUsdc    = cexSnap?.usdBalance?.setScale(2, RoundingMode.HALF_UP) ?: BigDecimal.ZERO
@@ -411,7 +441,7 @@ class ArbEngine(
     private fun checkCexBalance(
         direction: TradeDirection,
         tradeSizeBase: BigDecimal,
-        cexPrice: BigDecimal,
+        cexAsk: BigDecimal,
     ): Boolean {
         return when (direction) {
             TradeDirection.DEX_SELL -> {
@@ -421,7 +451,7 @@ class ArbEngine(
                     lastCexQuoteRefreshMs = now
                 }
                 val snap = cexInventory.snapshot() ?: return false
-                val required = tradeSizeBase.multiply(cexPrice)
+                val required = tradeSizeBase.multiply(cexAsk)
                     .multiply(BigDecimal("1.01"))
                     .add(pair.minCexQuoteReserve)
                     .setScale(2, RoundingMode.HALF_UP)

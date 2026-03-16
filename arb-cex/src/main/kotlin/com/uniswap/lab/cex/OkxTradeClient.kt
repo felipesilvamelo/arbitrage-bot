@@ -184,6 +184,28 @@ class OkxTradeClient(
         }
     }
 
+    override fun getOrderBookDepth(productId: String, levels: Int): OrderBookDepth {
+        return try {
+            val response = get("/api/v5/market/books?instId=$productId&sz=$levels")
+            val root = objectMapper.readValue(response, OkxBooksResponse::class.java)
+            val data = root.data?.firstOrNull()
+            val bids = data?.bids?.mapNotNull { row ->
+                val price = row.getOrNull(0)?.toBigDecimalOrNull() ?: return@mapNotNull null
+                val qty   = row.getOrNull(1)?.toBigDecimalOrNull() ?: return@mapNotNull null
+                BookLevel(price, qty)
+            }?.sortedByDescending { it.price } ?: emptyList()
+            val asks = data?.asks?.mapNotNull { row ->
+                val price = row.getOrNull(0)?.toBigDecimalOrNull() ?: return@mapNotNull null
+                val qty   = row.getOrNull(1)?.toBigDecimalOrNull() ?: return@mapNotNull null
+                BookLevel(price, qty)
+            }?.sortedBy { it.price } ?: emptyList()
+            OrderBookDepth(bids, asks)
+        } catch (e: Exception) {
+            log.warn("[CEX] Falha ao obter OrderBookDepth para {}: {}", productId, e.message)
+            OrderBookDepth(emptyList(), emptyList())
+        }
+    }
+
     override fun cancelOrder(orderId: String): Boolean {
         // OKX requer instId para cancelamento — não disponível neste contexto
         log.warn("[CEX] cancelOrder sem instId não suportado na OKX — orderId={}", orderId)

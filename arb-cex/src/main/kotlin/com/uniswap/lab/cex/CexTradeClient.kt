@@ -31,4 +31,6 @@ interface CexTradeClient {
     fun getTakerFeeRate(): BigDecimal?
 
     fun cancelOrder(orderId: String): Boolean
+
+    fun getOrderBookDepth(productId: String, levels: Int = 5): OrderBookDepth
 }

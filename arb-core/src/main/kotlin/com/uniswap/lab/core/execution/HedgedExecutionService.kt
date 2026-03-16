@@ -101,12 +101,14 @@ class HedgedExecutionService(
         direction:       TradeDirection,
         amount:          BigDecimal,
         dexPrice:        BigDecimal,
-        cexPrice:        BigDecimal,
+        cexAsk:          BigDecimal,
+        cexBid:          BigDecimal,
         expectedMetrics: TradeMetrics? = null,
     ): HedgeResult {
         val tradeStart    = System.currentTimeMillis()
         val clientOrderId = UUID.randomUUID().toString().replace("-", "")
         val cexSide       = direction.cexSide
+        val cexMidPrice   = cexAsk.add(cexBid).divide(BigDecimal.TWO, 8, RoundingMode.HALF_UP)
 
         // ── Leg DEX: background — thread dedicada por par para não bloquear outros pares ──
         val dexFuture = dexExecutorFor(pair.id).submit<ExecutionService.PairTradeResult> {
@@ -145,7 +147,7 @@ class HedgedExecutionService(
                 amount.setScale(pair.cexBaseDecimals, RoundingMode.DOWN)
             else null
             val quoteSize = if (cexSide == "BUY")
-                amount.multiply(cexPrice).multiply(CEX_BUY_BUFFER).setScale(2, RoundingMode.HALF_UP)
+                amount.multiply(cexAsk).setScale(2, RoundingMode.HALF_UP)
             else null
             cex.placeMarketOrder(
                 productId     = pair.cexTradingProductId,
@@ -174,7 +176,7 @@ class HedgedExecutionService(
 
         // ── Retry CEX ────────────────────────────────────────────────────────
         if (cexResult == null) {
-            cexResult = retryCexOrder(pair, cexSide, amount, cexPrice, clientOrderId)
+            cexResult = retryCexOrder(pair, cexSide, amount, cexAsk, clientOrderId)
         }
 
         // ── Atualiza journal: filled=true após fill confirmado ────────────────
@@ -208,9 +210,9 @@ class HedgedExecutionService(
                 pair         = pair.id,
                 direction    = direction,
                 sizeBase     = amount,
-                sizeUsd      = amount.multiply(cexPrice).setScale(4, RoundingMode.HALF_UP),
+                sizeUsd      = amount.multiply(cexMidPrice).setScale(4, RoundingMode.HALF_UP),
                 dexPrice     = dexPrice,
-                cexPrice     = cexPrice,
+                cexPrice     = cexMidPrice,
                 gasCostUsd   = BigDecimal.ZERO,
                 cexFeeUsd    = BigDecimal.ZERO,
                 poolFeeUsd   = BigDecimal.ZERO,
@@ -239,9 +241,9 @@ class HedgedExecutionService(
                 pair         = pair.id,
                 direction    = direction,
                 sizeBase     = amount,
-                sizeUsd      = amount.multiply(cexPrice).setScale(4, RoundingMode.HALF_UP),
+                sizeUsd      = amount.multiply(cexMidPrice).setScale(4, RoundingMode.HALF_UP),
                 dexPrice     = dexPrice,
-                cexPrice     = cexPrice,
+                cexPrice     = cexMidPrice,
                 gasCostUsd   = BigDecimal.ZERO,
                 cexFeeUsd    = BigDecimal.ZERO,
                 poolFeeUsd   = BigDecimal.ZERO,
@@ -262,9 +264,9 @@ class HedgedExecutionService(
                 pair         = pair.id,
                 direction    = direction,
                 sizeBase     = amount,
-                sizeUsd      = amount.multiply(cexPrice).setScale(4, RoundingMode.HALF_UP),
+                sizeUsd      = amount.multiply(cexMidPrice).setScale(4, RoundingMode.HALF_UP),
                 dexPrice     = dexPrice,
-                cexPrice     = cexPrice,
+                cexPrice     = cexMidPrice,
                 gasCostUsd   = BigDecimal.ZERO,
                 cexFeeUsd    = BigDecimal.ZERO,
                 poolFeeUsd   = BigDecimal.ZERO,
@@ -283,10 +285,10 @@ class HedgedExecutionService(
 
         val gasCostUsd = BigDecimal(GAS_ESTIMATE.multiply(GAS_PRICE))
             .divide(WEI_PER_ETH, 18, RoundingMode.HALF_UP)
-            .multiply(cexPrice).setScale(4, RoundingMode.HALF_UP)
+            .multiply(cexMidPrice).setScale(4, RoundingMode.HALF_UP)
 
         val pairPoolFeePct = BigDecimal(pair.poolFee).divide(BigDecimal("1000000"), 8, RoundingMode.HALF_UP)
-        val poolFeeUsd     = pairPoolFeePct.multiply(amount.multiply(cexPrice)).setScale(4, RoundingMode.HALF_UP)
+        val poolFeeUsd     = pairPoolFeePct.multiply(amount.multiply(cexMidPrice)).setScale(4, RoundingMode.HALF_UP)
 
         val netProfitUsd: BigDecimal = if (direction == TradeDirection.DEX_SELL) {
             val dexReceivedUsd = amount.multiply(dexPrice)
@@ -314,7 +316,7 @@ class HedgedExecutionService(
 
         // Fire-and-forget: grava trade no banco sem impactar latência
         val latencyMs = System.currentTimeMillis() - tradeStart
-        val sizeUsd   = amount.multiply(cexPrice).setScale(4, RoundingMode.HALF_UP)
+        val sizeUsd   = amount.multiply(cexMidPrice).setScale(4, RoundingMode.HALF_UP)
         tradeRecorder?.record(
             success      = true,
             dexTxHash    = dexTxHash,

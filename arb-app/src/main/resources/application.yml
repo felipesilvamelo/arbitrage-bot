@@ -60,7 +60,7 @@ hedge:
 arbitrage:
   max-consecutive-reverts: 5
   cooldown-minutes: 5
-  cooldown-between-trades-ms: 1000  # era 3000 — captura oportunidades em sequência durante volatilidade
+  cooldown-between-trades-ms: 10000   # era 3000 — captura oportunidades em sequência durante volatilidade
 
   rebalance:
     # ATENÇÃO: RebalanceService lê pares de arbitrage.multi-pair.pairs (YAML),
