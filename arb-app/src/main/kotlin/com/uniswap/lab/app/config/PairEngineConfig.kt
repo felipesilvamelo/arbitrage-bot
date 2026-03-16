@@ -3,6 +3,7 @@ package com.uniswap.lab.app.config
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.uniswap.lab.cex.CexFeeProvider
 import com.uniswap.lab.cex.CexInventoryService
+import com.uniswap.lab.cex.CexTradeClient
 import com.uniswap.lab.core.blockchain.WalletManager
 import com.uniswap.lab.core.config.ArbitrageDefaults
 import com.uniswap.lab.core.config.ArbitrageLoggingConfig
@@ -66,6 +67,7 @@ class PairEngineConfig(
     private val defaults: ArbitrageDefaults,
     private val loggingConfig: ArbitrageLoggingConfig,
     private val cexFeeProvider: CexFeeProvider,
+    private val cexTradeClient: CexTradeClient,
     @Value("\${arbitrage.max-consecutive-reverts:5}")
     private val maxReverts: Int,
     @Value("\${arbitrage.cooldown-minutes:5}")
@@ -151,6 +153,7 @@ class PairEngineConfig(
                 maxReverts              = maxReverts,
                 cooldownMin             = cooldownMin,
                 cexFeeProvider          = cexFeeProvider,
+                cex                     = cexTradeClient,
                 cooldownBetweenTradesMs = cooldownBetweenTradesMs,
                 gasPriceGwei            = gasPriceGwei,
                 loggingConfig           = loggingConfig,

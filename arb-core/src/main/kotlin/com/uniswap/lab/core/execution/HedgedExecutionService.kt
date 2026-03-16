@@ -4,6 +4,7 @@ import com.uniswap.lab.cex.CexInventoryService
 import com.uniswap.lab.cex.CexOrderResult
 import com.uniswap.lab.cex.CexTradeClient
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
+import com.uniswap.lab.core.monitor.PriceFeed
 import com.uniswap.lab.core.rebalance.RebalanceService
 import com.uniswap.lab.core.service.TelegramNotifier
 import com.uniswap.lab.domain.hedge.HedgeEntry
@@ -21,22 +22,20 @@ import java.math.BigInteger
 import java.math.RoundingMode
 import java.time.Instant
 import java.util.UUID
-import java.util.concurrent.ExecutionException
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.TimeoutException
 
 /**
- * Coordena o hedge dual-leg: swap DEX + ordem CEX em paralelo.
+ * Coordena o hedge dual-leg: swap DEX (bloqueante) + ordem CEX sequencial.
  *
- * Fluxo:
- *  1. Grava HedgeEntry pendente no banco antes da ordem CEX (recovery em caso de crash)
- *  2. Submete leg DEX em background thread
- *  3. Executa ordem CEX de forma síncrona (~100 ms)
- *  4. Aguarda confirmação DEX (até 30 s)
+ * Fluxo sequencial determinístico:
+ *  1. Persiste HedgeEntry pendente no banco (crash recovery)
+ *  2. Executa leg DEX de forma síncrona e aguarda confirmação on-chain
+ *  3. Se DEX falhou: deleta HedgeEntry, retorna sem chamar CEX
+ *  4. Se DEX ok: executa CEX com amount exato confirmado
  *  5. Retry CEX se não preenchida (3× com backoff 100/300/900 ms)
- *  6. Em falha DEX: reverte posição CEX automaticamente
- *  7. Grava trade completo de forma assíncrona via [TradeRecorder] (fire-and-forget)
+ *  6. Atualiza HedgeEntry como resolved na CEX
+ *
+ * A arquitetura sequencial elimina legging risk: a CEX só é chamada
+ * após confirmação on-chain da DEX, e nunca é revertida em caso de falha DEX.
  *
  * Dependência obrigatória — requer [CexTradeClient] configurado (OKX_API_KEY + OKX_SECRET_KEY no .env).
  */
@@ -49,6 +48,7 @@ class HedgedExecutionService(
     private val metrics:      ArbitrageMetrics,
     private val hedgeRepo:    HedgeRepository,
     private val rebalance:    RebalanceService,
+    private val priceFeed:    PriceFeed,
     @Value("\${blockchain.gas-price-gwei:0.1}")
     private val gasPriceGwei: Double = 0.1,
 ) {
@@ -57,23 +57,10 @@ class HedgedExecutionService(
     @Autowired(required = false)
     private var tradeRecorder: TradeRecorder? = null
 
-    // Pool de threads DEX: uma thread dedicada por par para evitar que múltiplos pares
-    // enfileirem na mesma thread e percam janelas de arbitragem pelo timeout de 30s.
-    // O cache é lazy: a thread só é criada quando o par executa o primeiro hedge.
-    private val dexExecutors = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.ExecutorService>()
-
-    private fun dexExecutorFor(pairId: String) = dexExecutors.computeIfAbsent(pairId) {
-        Executors.newSingleThreadExecutor { r ->
-            Thread(r, "hedge-dex-$pairId").also { it.isDaemon = true }
-        }
-    }
-
     companion object {
         private val WEI_PER_ETH       = BigDecimal("1e18")
         private val GAS_ESTIMATE      = ExecutionService.GAS_ESTIMATE
         private val HUNDRED           = BigDecimal("100")
-        private val CEX_BUY_BUFFER    = BigDecimal("1.01")
-        private const val DEX_TIMEOUT_S   = 30L
         private const val CEX_RETRY_COUNT = 3
         private val CEX_RETRY_DELAYS_MS   = longArrayOf(100L, 300L, 900L)
     }
@@ -83,48 +70,37 @@ class HedgedExecutionService(
     }
 
     // ─────────────────────────────────────────────────────────────────────────
-    // MULTI-PAR: executePairHedgedTrade
+    // MULTI-PAR: executePairHedgedTrade — fluxo sequencial
     // ─────────────────────────────────────────────────────────────────────────
 
     /**
      * Executa hedge dual-leg para qualquer par configurado.
      *
-     * @param pair            Configuração completa do par
-     * @param direction       Direção DEX
-     * @param amount          Volume em unidades humanas do base token
-     * @param dexPrice        Preço DEX fresco validado antes da chamada
-     * @param cexPrice        Preço CEX mid para sizing da ordem
-     * @param expectedMetrics Métricas pré-calculadas para logging DEX
+     * @param pair              Configuração completa do par
+     * @param direction         Direção DEX
+     * @param amount            Volume em unidades humanas do base token
+     * @param dexPrice          Preço DEX fresco validado antes da chamada
+     * @param cexAsk            Melhor ask atual do book da CEX
+     * @param cexBid            Melhor bid atual do book da CEX
+     * @param expectedFillPrice VWAP estimado pré-trade (para sizing da ordem BUY)
+     * @param expectedMetrics   Métricas pré-calculadas para logging DEX
      */
     fun executePairHedgedTrade(
-        pair:            PairConfig,
-        direction:       TradeDirection,
-        amount:          BigDecimal,
-        dexPrice:        BigDecimal,
-        cexPrice:        BigDecimal,
-        expectedMetrics: TradeMetrics? = null,
+        pair:              PairConfig,
+        direction:         TradeDirection,
+        amount:            BigDecimal,
+        dexPrice:          BigDecimal,
+        cexAsk:            BigDecimal,
+        cexBid:            BigDecimal,
+        expectedFillPrice: BigDecimal,
+        expectedMetrics:   TradeMetrics? = null,
     ): HedgeResult {
         val tradeStart    = System.currentTimeMillis()
         val clientOrderId = UUID.randomUUID().toString().replace("-", "")
         val cexSide       = direction.cexSide
+        val cexMidPrice   = cexAsk.add(cexBid).divide(BigDecimal.TWO, 8, RoundingMode.HALF_UP)
 
-        // ── Leg DEX: background — thread dedicada por par para não bloquear outros pares ──
-        val dexFuture = dexExecutorFor(pair.id).submit<ExecutionService.PairTradeResult> {
-            try {
-                dex.executePairTrade(
-                    pair            = pair,
-                    direction       = direction,
-                    amount          = amount,
-                    dexPrice        = dexPrice,
-                    expectedMetrics = expectedMetrics,
-                )
-            } catch (e: Exception) {
-                log.error("[HEDGE][{}] DEX leg exception: {}", pair.id, e.message, e)
-                ExecutionService.PairTradeResult(success = false)
-            }
-        }
-
-        // ── Persiste entrada pendente ANTES da ordem (filled=false) ───────────
+        // Passo 1: Persiste HedgeEntry pendente ANTES da execução (crash recovery)
         val pendingEntry = hedgeRepo.save(HedgeEntry(
             id            = HedgeEntryId.generate(),
             pair          = pair.id,
@@ -139,13 +115,47 @@ class HedgedExecutionService(
             resolvedAt    = null,
         ))
 
-        // ── Leg CEX: síncrono ─────────────────────────────────────────────────
+        // Passo 2+3: Executa DEX de forma síncrona e aguarda confirmação on-chain
+        val dexResult = try {
+            dex.executePairTrade(
+                pair            = pair,
+                direction       = direction,
+                amount          = amount,
+                dexPrice        = dexPrice,
+                expectedMetrics = expectedMetrics,
+            )
+        } catch (e: Exception) {
+            log.error("[HEDGE][{}] DEX leg exception: {}", pair.id, e.message, e)
+            hedgeRepo.deleteById(pendingEntry.id)
+            metrics.recordHedgeTrade(BigDecimal.ZERO, false)
+            return HedgeResult(success = false)
+        }
+
+        // Passo 4: DEX falhou — NÃO entra na CEX
+        if (!dexResult.success) {
+            log.warn("[HEDGE][{}] DEX falhou ({}). CEX não executada.",
+                pair.id, dexResult.revertReason)
+            hedgeRepo.deleteById(pendingEntry.id)
+            metrics.recordHedgeTrade(BigDecimal.ZERO, false)
+            return HedgeResult(success = false, dexTxHash = dexResult.txHash)
+        }
+
+        val dexTxHash = dexResult.txHash
+
+        // Passo 5: DEX ok — usa output real capturado do swap on-chain.
+        // Para DEX_BUY (exactIn de USDC): actualOutputAmount = tokens base realmente recebidos
+        // após taxa da pool e slippage — pode diferir do amount planejado.
+        // Para DEX_SELL (exactIn de base token): actualOutputAmount = amount (exactIn garante).
+        // Fallback em amount para robustez (ex: falha de RPC pós-confirmação).
+        val confirmedAmount = dexResult.actualOutputAmount ?: amount
+
+        // Passo 6: Executa CEX com amount exato
         var cexResult: CexOrderResult? = try {
             val baseSize  = if (cexSide == "SELL")
-                amount.setScale(pair.cexBaseDecimals, RoundingMode.DOWN)
+                confirmedAmount.setScale(pair.cexBaseDecimals, RoundingMode.DOWN)
             else null
             val quoteSize = if (cexSide == "BUY")
-                amount.multiply(cexPrice).multiply(CEX_BUY_BUFFER).setScale(2, RoundingMode.HALF_UP)
+                confirmedAmount.multiply(expectedFillPrice).setScale(2, RoundingMode.HALF_UP)
             else null
             cex.placeMarketOrder(
                 productId     = pair.cexTradingProductId,
@@ -159,25 +169,12 @@ class HedgedExecutionService(
             null
         }
 
-        // ── Aguarda DEX ───────────────────────────────────────────────────────
-        val dexTradeResult: ExecutionService.PairTradeResult = try {
-            dexFuture.get(DEX_TIMEOUT_S, TimeUnit.SECONDS)
-        } catch (e: TimeoutException) {
-            log.error("[HEDGE][{}] DEX leg timeout após {} s", pair.id, DEX_TIMEOUT_S)
-            ExecutionService.PairTradeResult(success = false)
-        } catch (e: ExecutionException) {
-            log.error("[HEDGE][{}] DEX leg exception: {}", pair.id, e.cause?.message ?: e.message)
-            ExecutionService.PairTradeResult(success = false)
-        }
-        val dexSuccess = dexTradeResult.success
-        val dexTxHash  = dexTradeResult.txHash
-
-        // ── Retry CEX ────────────────────────────────────────────────────────
+        // Retry CEX se não preenchida na primeira tentativa
         if (cexResult == null) {
-            cexResult = retryCexOrder(pair, cexSide, amount, cexPrice, clientOrderId)
+            cexResult = executeCexWithRetry(pair, cexSide, confirmedAmount, expectedFillPrice, clientOrderId)
         }
 
-        // ── Atualiza journal: filled=true após fill confirmado ────────────────
+        // Atualiza journal: filled=true após fill confirmado
         if (cexResult != null && cexResult.filled) {
             hedgeRepo.markResolved(
                 id           = pendingEntry.id,
@@ -187,44 +184,13 @@ class HedgedExecutionService(
             )
         }
 
-        // ── Tratamento de falha ───────────────────────────────────────────────
-        if (!dexSuccess && cexResult != null && cexResult.filled) {
-            reverseCexPosition(pair, cexSide, cexResult.filledSize, cexResult.avgFillPrice)
-            hedgeRepo.deleteById(pendingEntry.id)
-            telegram.sendTradeNotification(
-                side     = "HEDGE_FAIL_DEX_REVERSED[${pair.id}/${direction.label}]",
-                amount   = amount.setScale(6, RoundingMode.HALF_UP),
-                deltaUsd = BigDecimal.ZERO,
-                totalUsd = BigDecimal.ZERO,
-                txHash   = "CEX:${cexResult.orderId}",
-            )
-            metrics.recordHedgeTrade(BigDecimal.ZERO, false)
-            cexInventory.refreshBalances()
-            tradeRecorder?.record(
-                success      = false,
-                dexTxHash    = null,
-                cexOrderId   = cexResult.orderId,
-                netProfitUsd = BigDecimal.ZERO,
-                pair         = pair.id,
-                direction    = direction,
-                sizeBase     = amount,
-                sizeUsd      = amount.multiply(cexPrice).setScale(4, RoundingMode.HALF_UP),
-                dexPrice     = dexPrice,
-                cexPrice     = cexPrice,
-                gasCostUsd   = BigDecimal.ZERO,
-                cexFeeUsd    = BigDecimal.ZERO,
-                poolFeeUsd   = BigDecimal.ZERO,
-                latencyMs    = System.currentTimeMillis() - tradeStart,
-            )
-            return HedgeResult(success = false, cexOrderId = cexResult.orderId)
-        }
-
-        if (dexSuccess && (cexResult == null || !cexResult.filled)) {
+        // ── Split fill: DEX confirmado, CEX não preenchida ────────────────────
+        if (cexResult == null || !cexResult.filled) {
             val orderId = cexResult?.orderId ?: "N/A"
             log.error("[HEDGE][{}] SPLIT FILL — DEX confirmado, CEX {} não preenchido.", pair.id, orderId)
             telegram.sendTradeNotification(
                 side     = "HEDGE_SPLIT_FILL[${pair.id}/${direction.label}]",
-                amount   = amount.setScale(6, RoundingMode.HALF_UP),
+                amount   = confirmedAmount.setScale(6, RoundingMode.HALF_UP),
                 deltaUsd = BigDecimal.ZERO,
                 totalUsd = BigDecimal.ZERO,
                 txHash   = "CEX:$orderId",
@@ -233,72 +199,55 @@ class HedgedExecutionService(
             cexInventory.refreshBalances()
             tradeRecorder?.record(
                 success      = false,
-                dexTxHash    = null,
+                dexTxHash    = dexTxHash,
                 cexOrderId   = orderId.takeIf { it != "N/A" },
                 netProfitUsd = BigDecimal.ZERO,
                 pair         = pair.id,
                 direction    = direction,
-                sizeBase     = amount,
-                sizeUsd      = amount.multiply(cexPrice).setScale(4, RoundingMode.HALF_UP),
+                sizeBase     = confirmedAmount,
+                sizeUsd      = confirmedAmount.multiply(cexMidPrice).setScale(4, RoundingMode.HALF_UP),
                 dexPrice     = dexPrice,
-                cexPrice     = cexPrice,
+                cexPrice     = cexMidPrice,
                 gasCostUsd   = BigDecimal.ZERO,
                 cexFeeUsd    = BigDecimal.ZERO,
                 poolFeeUsd   = BigDecimal.ZERO,
                 latencyMs    = System.currentTimeMillis() - tradeStart,
             )
-            return HedgeResult(success = true, cexOrderId = orderId, splitFill = true)
-        }
-
-        if (!dexSuccess && (cexResult == null || !cexResult.filled)) {
-            log.warn("[HEDGE][{}] Ambas as pernas falharam.", pair.id)
-            hedgeRepo.deleteById(pendingEntry.id)
-            metrics.recordHedgeTrade(BigDecimal.ZERO, false)
-            tradeRecorder?.record(
-                success      = false,
-                dexTxHash    = null,
-                cexOrderId   = null,
-                netProfitUsd = BigDecimal.ZERO,
-                pair         = pair.id,
-                direction    = direction,
-                sizeBase     = amount,
-                sizeUsd      = amount.multiply(cexPrice).setScale(4, RoundingMode.HALF_UP),
-                dexPrice     = dexPrice,
-                cexPrice     = cexPrice,
-                gasCostUsd   = BigDecimal.ZERO,
-                cexFeeUsd    = BigDecimal.ZERO,
-                poolFeeUsd   = BigDecimal.ZERO,
-                latencyMs    = System.currentTimeMillis() - tradeStart,
-            )
-            return HedgeResult(success = false)
+            return HedgeResult(success = true, dexTxHash = dexTxHash, cexOrderId = orderId, splitFill = true)
         }
 
         // ── Sucesso: ambas as pernas confirmadas ──────────────────────────────
-        val cexFillPrice = cexResult!!.avgFillPrice
+        val cexFillPrice = cexResult.avgFillPrice
         val cexFee       = cexResult.fee
 
         val lockedSpreadPct = dexPrice.subtract(cexFillPrice).abs()
             .divide(cexFillPrice, 8, RoundingMode.HALF_UP)
             .multiply(HUNDRED).setScale(4, RoundingMode.HALF_UP)
 
+        // Gas é pago em ETH na Base L2 — usar preço ETH, não preço do token base
+        val ethPriceUsd = if (pair.baseIsNativeEth) cexMidPrice
+            else priceFeed.getLatestPriceFor("ETH-USDT") ?: cexMidPrice
         val gasCostUsd = BigDecimal(GAS_ESTIMATE.multiply(GAS_PRICE))
             .divide(WEI_PER_ETH, 18, RoundingMode.HALF_UP)
-            .multiply(cexPrice).setScale(4, RoundingMode.HALF_UP)
+            .multiply(ethPriceUsd).setScale(4, RoundingMode.HALF_UP)
 
         val pairPoolFeePct = BigDecimal(pair.poolFee).divide(BigDecimal("1000000"), 8, RoundingMode.HALF_UP)
-        val poolFeeUsd     = pairPoolFeePct.multiply(amount.multiply(cexPrice)).setScale(4, RoundingMode.HALF_UP)
+        val poolFeeUsd     = pairPoolFeePct.multiply(confirmedAmount.multiply(cexMidPrice)).setScale(4, RoundingMode.HALF_UP)
 
         val netProfitUsd: BigDecimal = if (direction == TradeDirection.DEX_SELL) {
-            val dexReceivedUsd = amount.multiply(dexPrice)
+            val dexReceivedUsd = confirmedAmount.multiply(dexPrice)
                 .multiply(BigDecimal.ONE.subtract(pairPoolFeePct)).setScale(4, RoundingMode.HALF_UP)
             val cexPaidUsd = cexResult.filledValue.add(cexResult.fee).setScale(4, RoundingMode.HALF_UP)
             dexReceivedUsd.subtract(cexPaidUsd).subtract(gasCostUsd).setScale(4, RoundingMode.HALF_UP)
         } else {
-            val dexPaidUsd = amount.multiply(dexPrice)
+            val dexPaidUsd = confirmedAmount.multiply(dexPrice)
                 .multiply(BigDecimal.ONE.add(pairPoolFeePct)).setScale(4, RoundingMode.HALF_UP)
             val cexReceivedUsd = cexResult.filledValue.subtract(cexResult.fee).setScale(4, RoundingMode.HALF_UP)
             cexReceivedUsd.subtract(dexPaidUsd).subtract(gasCostUsd).setScale(4, RoundingMode.HALF_UP)
         }
+
+        // Verifica self-arbitrage após confirmação — alerta se fill divergiu >2% do mercado atual
+        detectSelfArbitrage(pair, cexResult, direction)
 
         metrics.recordHedgeTrade(netProfitUsd, true)
         rebalance.notifyTrade(pair.id)
@@ -307,14 +256,13 @@ class HedgedExecutionService(
 
         log.info(
             "[HEDGE][{}] HEDGE_SUCCESS  side={}  size={}  dex={}  cex={}  spread={}%  net=\${}",
-            pair.id, direction.label, amount.setScale(6, RoundingMode.HALF_UP),
+            pair.id, direction.label, confirmedAmount.setScale(6, RoundingMode.HALF_UP),
             dexPrice.setScale(4, RoundingMode.HALF_UP), cexFillPrice.setScale(4, RoundingMode.HALF_UP),
             lockedSpreadPct, netProfitUsd,
         )
 
-        // Fire-and-forget: grava trade no banco sem impactar latência
         val latencyMs = System.currentTimeMillis() - tradeStart
-        val sizeUsd   = amount.multiply(cexPrice).setScale(4, RoundingMode.HALF_UP)
+        val sizeUsd   = confirmedAmount.multiply(cexMidPrice).setScale(4, RoundingMode.HALF_UP)
         tradeRecorder?.record(
             success      = true,
             dexTxHash    = dexTxHash,
@@ -322,7 +270,7 @@ class HedgedExecutionService(
             netProfitUsd = netProfitUsd,
             pair         = pair.id,
             direction    = direction,
-            sizeBase     = amount,
+            sizeBase     = confirmedAmount,
             sizeUsd      = sizeUsd,
             dexPrice     = dexPrice,
             cexPrice     = cexFillPrice,
@@ -345,12 +293,68 @@ class HedgedExecutionService(
 
     // ─── Helpers privados ─────────────────────────────────────────────────────
 
-    private fun retryCexOrder(
-        pair:          PairConfig,
-        cexSide:       String,
-        amount:        BigDecimal,
-        cexPrice:      BigDecimal,
-        clientOrderId: String,
+    /**
+     * Detecta self-arbitrage comparando o fill real da CEX com o preço de mercado
+     * imediatamente após a execução.
+     *
+     * Se o fill foi mais de [thresholdPct] melhor que o mercado atual,
+     * provavelmente o bot moveu o próprio book com sua ordem.
+     *
+     * @return true se self-arbitrage detectado
+     */
+    internal fun detectSelfArbitrage(
+        pair:         PairConfig,
+        cexResult:    CexOrderResult,
+        direction:    TradeDirection,
+        thresholdPct: BigDecimal = BigDecimal("0.02"),
+    ): Boolean {
+        val (bid, ask) = try {
+            cex.getBestBidAsk(pair.cexTradingProductId)
+        } catch (e: Exception) {
+            return false
+        }
+
+        val marketPrice = when (direction) {
+            TradeDirection.DEX_SELL -> ask
+            TradeDirection.DEX_BUY  -> bid
+        }
+
+        if (marketPrice <= BigDecimal.ZERO) return false
+
+        val fillVsMarket = cexResult.avgFillPrice
+            .subtract(marketPrice).abs()
+            .divide(marketPrice, 8, RoundingMode.HALF_UP)
+
+        return if (fillVsMarket > thresholdPct) {
+            log.error(
+                "[HEDGE][{}] SELF_ARBITRAGE_DETECTED — fill={} market_now={} divergencia={}% " +
+                "Lucro reportado pode ser ficticio.",
+                pair.id,
+                cexResult.avgFillPrice.setScale(4),
+                marketPrice.setScale(4),
+                fillVsMarket.multiply(BigDecimal("100")).setScale(2, RoundingMode.HALF_UP),
+            )
+            telegram.sendTradeNotification(
+                side     = "SELF_ARB_ALERT[${pair.id}/${direction.label}]",
+                amount   = cexResult.filledSize,
+                deltaUsd = BigDecimal.ZERO,
+                totalUsd = BigDecimal.ZERO,
+                txHash   = "CEX:${cexResult.orderId}",
+            )
+            true
+        } else false
+    }
+
+    /**
+     * Executa a ordem CEX com retry automático (até [CEX_RETRY_COUNT] tentativas).
+     * Usa [expectedFillPrice] como referência de preço para sizing da ordem BUY.
+     */
+    private fun executeCexWithRetry(
+        pair:              PairConfig,
+        cexSide:           String,
+        amount:            BigDecimal,
+        expectedFillPrice: BigDecimal,
+        clientOrderId:     String,
     ): CexOrderResult? {
         for (i in 0 until CEX_RETRY_COUNT) {
             Thread.sleep(CEX_RETRY_DELAYS_MS[i])
@@ -360,7 +364,7 @@ class HedgedExecutionService(
                 val baseSize  = if (cexSide == "SELL")
                     amount.setScale(pair.cexBaseDecimals, RoundingMode.DOWN) else null
                 val quoteSize = if (cexSide == "BUY")
-                    amount.multiply(cexPrice).multiply(CEX_BUY_BUFFER).setScale(2, RoundingMode.HALF_UP) else null
+                    amount.multiply(expectedFillPrice).setScale(2, RoundingMode.HALF_UP) else null
                 return cex.placeMarketOrder(pair.cexTradingProductId, cexSide, baseSize, quoteSize, retryId)
             } catch (e: Exception) {
                 log.warn("[HEDGE][{}] CEX retry {} falhou: {}", pair.id, i + 1, e.message)
@@ -375,28 +379,4 @@ class HedgedExecutionService(
         )
         return null
     }
-
-    private fun reverseCexPosition(
-        pair:            PairConfig,
-        originalCexSide: String,
-        filledSize:      BigDecimal,
-        avgFillPrice:    BigDecimal,
-    ) {
-        val reverseSide = if (originalCexSide == "BUY") "SELL" else "BUY"
-        log.warn("[HEDGE][{}] Revertendo posição CEX — {} {} @ aprox {}",
-            pair.id, reverseSide, filledSize.setScale(6, RoundingMode.HALF_UP),
-            avgFillPrice.setScale(4, RoundingMode.HALF_UP))
-        try {
-            val baseSize  = if (reverseSide == "SELL")
-                filledSize.setScale(pair.cexBaseDecimals, RoundingMode.DOWN) else null
-            val quoteSize = if (reverseSide == "BUY")
-                filledSize.multiply(avgFillPrice).multiply(CEX_BUY_BUFFER).setScale(2, RoundingMode.HALF_UP) else null
-            cex.placeMarketOrder(pair.cexTradingProductId, reverseSide, baseSize, quoteSize,
-                UUID.randomUUID().toString().replace("-", ""))
-            log.info("[HEDGE][{}] Posição CEX revertida com sucesso.", pair.id)
-        } catch (e: Exception) {
-            log.error("[HEDGE][{}] CRÍTICO — falha ao reverter posição CEX: {}", pair.id, e.message, e)
-        }
-    }
-
 }

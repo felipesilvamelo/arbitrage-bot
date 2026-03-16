@@ -33,8 +33,7 @@ class HedgeReconciliationService(
     private val log = LoggerFactory.getLogger(HedgeReconciliationService::class.java)
 
     companion object {
-        private const val CEX_RETRY_COUNT     = 3
-        private val CEX_BUY_BUFFER            = BigDecimal("1.01")
+        private const val CEX_RETRY_COUNT = 3
     }
 
     /**
@@ -149,7 +148,7 @@ class HedgeReconciliationService(
             val quoteSize = if (reverseSide == "BUY")
                 sizeForReverse.multiply(
                     filledOrder.avgFillPrice.takeIf { it > BigDecimal.ZERO } ?: entry.sizeBase
-                ).multiply(CEX_BUY_BUFFER).setScale(2, RoundingMode.HALF_UP) else null
+                ).setScale(2, RoundingMode.HALF_UP) else null
             cex.placeMarketOrder(productId, reverseSide, baseSize, quoteSize,
                 UUID.randomUUID().toString().replace("-", ""))
             log.info("[HEDGE] Posição órfã revertida com sucesso.")

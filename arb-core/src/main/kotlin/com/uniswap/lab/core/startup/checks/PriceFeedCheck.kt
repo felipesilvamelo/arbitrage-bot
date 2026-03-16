@@ -19,7 +19,7 @@ class PriceFeedCheck(private val priceFeed: PriceFeed) : PreflightCheck {
             val price = priceFeed.getLatestPrice()
             if (price != null && price > BigDecimal.ZERO)
                 return CheckResult(name, true,
-                    "ETH/USDC = \$${price.setScale(2, RoundingMode.HALF_UP)}")
+                    "ETH-USDT = \$${price.setScale(2, RoundingMode.HALF_UP)} (feed CEX ativo)")
             if (attempt < 15) {
                 log.info("[PREFLIGHT] … Feed CEX: aguardando WebSocket OKX ({}/15)", attempt)
                 Thread.sleep(1_000)

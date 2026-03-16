@@ -8,17 +8,19 @@ import java.math.RoundingMode
  *
  * Passado ao [ExecutionService] para que o Delta Real pós-trade seja calculado
  * sem chamadas RPC adicionais no hot-path.
+ *
+ * [baseBalance] representa o saldo do token base do par — pode ser ETH, LINK, UNI, cbETH, etc.
  */
 data class InventorySnapshot(
-    val ethBalance:  BigDecimal,
+    val baseBalance: BigDecimal,
     val usdcBalance: BigDecimal,
     val cexPrice:    BigDecimal,
 ) {
-    /** Patrimônio total normalizado em ETH = ETH + USDC / cexPrice. */
-    val totalEth: BigDecimal by lazy {
+    /** Patrimônio total normalizado em unidades do token base = base + USDC / cexPrice. */
+    val totalBase: BigDecimal by lazy {
         if (cexPrice > BigDecimal.ZERO)
-            ethBalance.add(usdcBalance.divide(cexPrice, 8, RoundingMode.HALF_UP))
+            baseBalance.add(usdcBalance.divide(cexPrice, 8, RoundingMode.HALF_UP))
                 .setScale(8, RoundingMode.HALF_UP)
-        else ethBalance
+        else baseBalance
     }
 }

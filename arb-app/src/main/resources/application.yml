@@ -48,19 +48,22 @@ okx:
   # Fallback interno em CexFeeProvider = 0.001 (0.1%) — este campo não é lido pelo código.
 
 # ──────────────────────────────────────────────────────────────────────────────
-# HEDGE — Limite mínimo de ETH na carteira DEX (on-chain)
+# HEDGE — Limite mínimo de ETH na carteira DEX (on-chain) para gas
 #
 # Usado por WalletHealthCheck no startup para alertar se o saldo de gas está
 # baixo. NÃO é um guard de execução — não bloqueia trades em runtime.
 # Reserva CEX por par é configurada em pair_configs.min_cex_base_reserve (DB).
 # ──────────────────────────────────────────────────────────────────────────────
 hedge:
-  min-cex-eth-reserve: 0.005   # ETH mínimo esperado na carteira DEX para o health check de startup
+  min-dex-eth-reserve: 0.005   # ETH mínimo esperado na carteira DEX para cobrir gas
 
 arbitrage:
   max-consecutive-reverts: 5
   cooldown-minutes: 5
-  cooldown-between-trades-ms: 1000  # era 3000 — captura oportunidades em sequência durante volatilidade
+  cooldown-between-trades-ms: 10000   # 10s — aumentado de 1s para acomodar chamada
+                                      # REST ao book da OKX (getOrderBookDepth) a cada
+                                      # tick. Reduzir apenas se latência da OKX API
+                                      # for comprovadamente < 100ms em produção.
 
   rebalance:
     # ATENÇÃO: RebalanceService lê pares de arbitrage.multi-pair.pairs (YAML),

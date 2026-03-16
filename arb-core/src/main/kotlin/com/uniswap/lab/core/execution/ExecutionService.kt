@@ -74,9 +74,12 @@ class ExecutionService(
         // ── Gas Safety Net (absoluto, imutável) ────────────────────────────────
         // Piso de segurança gravado em código — independente da config YAML.
         // checkPairTradeBalance() bloqueia qualquer SELL que deixaria o saldo abaixo deste valor.
-        val MIN_GAS_RESERVE       = BigDecimal("0.01")   // 0.01 ETH — trava absoluta
+        val MIN_GAS_RESERVE       = BigDecimal("0.01")   // 0.01 ETH nativo (gas) — trava absoluta; independente do token base do par
         private val MIN_ETH_BUFFER = BigDecimal("0.001") // margem adicional sobre o custo de gás
 
+        // USDC_COST_BUFFER: margem de segurança para verificação de saldo DEX pré-trade.
+        // NÃO confundir com CEX_BUY_BUFFER (removido): este não entra na ordem CEX,
+        // apenas garante que a carteira tem USDC suficiente incluindo variação de preço.
         private val USDC_COST_BUFFER = BigDecimal("1.01") // +1% de margem no custo USDC esperado
 
         private const val MAX_UINT256 =
@@ -124,12 +127,19 @@ class ExecutionService(
 
     /**
      * Resultado de [executePairTrade] — encapsula sucesso/falha sem acoplamento a ETH.
+     *
+     * [actualOutputAmount]: output real do swap em unidades humanas do token base.
+     * Para DEX_BUY (exactIn de USDC): capturado via delta de saldo pós-confirmação — pode
+     * diferir de [amount] devido à taxa da pool e slippage de execução.
+     * Para DEX_SELL (exactIn de base token): igual a [amount] por definição do exactIn.
+     * null = não foi possível capturar (erro de RPC pós-confirmação).
      */
     data class PairTradeResult(
         val success: Boolean,
         val txHash: String? = null,
         val revertReason: String? = null,
         val gasUsed: Long? = null,
+        val actualOutputAmount: BigDecimal? = null,
     )
 
     /**
@@ -172,6 +182,15 @@ class ExecutionService(
         // ETH nativo como msg.value apenas quando vendendo ETH (base nativo) no DEX
         val txValue: BigInteger = if (pair.baseIsNativeEth && direction == TradeDirection.DEX_SELL)
             amountBaseUnits else BigInteger.ZERO
+
+        // Para DEX_BUY (exactIn de USDC → output variável de base token), captura saldo
+        // pré-swap para calcular actualOutputAmount = balanceAfter - balanceBefore
+        val baseBalanceBefore: BigInteger? = if (direction == TradeDirection.DEX_BUY) {
+            runCatching {
+                if (pair.baseIsNativeEth) wallet.getEthBalanceRaw(wallet.walletAddress)
+                else wallet.getErc20BalanceRaw(pair.baseToken.address, wallet.walletAddress)
+            }.getOrNull()
+        } else null
 
         // ── Pin de bloco (sqrtPrice + simulação no mesmo bloco) ───────────────
         val simBlock = DefaultBlockParameter.valueOf(
@@ -277,7 +296,40 @@ class ExecutionService(
             metrics = expectedMetrics?.copy(txHash = txHash)
         )))
 
-        return PairTradeResult(success = true, txHash = txHash)
+        // Para DEX_BUY: calcula output real = diferença de saldo pós-confirmação
+        // Para DEX_SELL (exactIn de base token): output confirmado = amount (semântica exactIn)
+        val actualOutputAmount: BigDecimal? = when (direction) {
+            TradeDirection.DEX_SELL -> amount
+            TradeDirection.DEX_BUY  -> {
+                if (baseBalanceBefore != null) {
+                    runCatching {
+                        val baseBalanceAfter = if (pair.baseIsNativeEth)
+                            wallet.getEthBalanceRaw(wallet.walletAddress)
+                        else
+                            wallet.getErc20BalanceRaw(pair.baseToken.address, wallet.walletAddress)
+                        var deltaRaw = baseBalanceAfter.subtract(baseBalanceBefore)
+                        // Para ETH nativo: o gas da tx é deduzido do saldo ETH.
+                        // Soma de volta para obter apenas o output do swap (não confundir gas com slippage).
+                        if (pair.baseIsNativeEth) {
+                            val gasWei = receipt.gasUsed?.multiply(GAS_PRICE) ?: BigInteger.ZERO
+                            deltaRaw = deltaRaw.add(gasWei)
+                        }
+                        BigDecimal(deltaRaw).divide(baseUnits, pair.baseToken.decimals, RoundingMode.HALF_UP)
+                            .max(BigDecimal.ZERO)
+                    }.getOrElse { ex ->
+                        log.warn("[EXEC][{}] Falha ao calcular actualOutputAmount pós-swap: {}", pair.id, ex.message)
+                        null
+                    }
+                } else null
+            }
+        }
+
+        if (actualOutputAmount != null && direction == TradeDirection.DEX_BUY) {
+            log.info("[EXEC][{}] DEX_BUY output real={} {} (planejado={})",
+                pair.id, actualOutputAmount.toPlainString(), pair.baseToken.symbol, amount.toPlainString())
+        }
+
+        return PairTradeResult(success = true, txHash = txHash, actualOutputAmount = actualOutputAmount)
     }
 
     /**
