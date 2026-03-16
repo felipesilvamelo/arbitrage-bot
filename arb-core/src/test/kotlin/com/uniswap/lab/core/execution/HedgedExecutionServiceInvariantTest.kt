@@ -384,4 +384,46 @@ class HedgedExecutionServiceInvariantTest {
                 .isEqualByComparingTo(BigDecimal("22.40"))
         }
     }
+
+    /**
+     * Invariante 12 — Sizing exato da CEX baseia-se no OUTPUT REAL da DEX (Fee Leakage Prevention).
+     *
+     * Cenário: Enviou 5.0 ETH para a DEX, mas por causa de pool fees/slippage
+     * a carteira só recebeu 4.98 ETH (actualOutputAmount).
+     *
+     * Assert: A ordem enviada para a CEX tem que usar 4.98, e NUNCA 5.0.
+     */
+    @Test
+    fun `cex order uses actualOutputAmount from dex to prevent fee leakage`() {
+        val baseSizeSlot = slot<BigDecimal>()
+
+        every {
+            dex.executePairTrade(any(), any(), any(), any(), any())
+        } returns ExecutionService.PairTradeResult(
+            success = true,
+            txHash = "0xabc",
+            actualOutputAmount = BigDecimal("4.98") // <--- Output real recebido
+        )
+
+        every {
+            // Capturamos o baseSize enviado para a CEX
+            cex.placeMarketOrder(any(), eq("SELL"), capture(baseSizeSlot), isNull(), any())
+        } returns mockCexOrderResult
+
+        every { cex.getBestBidAsk(any()) } returns (BigDecimal("4.45") to BigDecimal("4.55"))
+
+        hedgedService.executePairHedgedTrade(
+            pair              = mockPair,
+            direction         = TradeDirection.DEX_BUY, // Compra DEX, Vende CEX
+            amount            = BigDecimal("5.0"),      // Amount planeado inicial
+            dexPrice          = BigDecimal("4.30"),
+            cexAsk            = BigDecimal("4.50"),
+            cexBid            = BigDecimal("4.45"),
+            expectedFillPrice = BigDecimal("4.48"),
+        )
+
+        // Tem que usar os 4.98 recebidos e não os 5.0 planeados
+        org.assertj.core.api.Assertions.assertThat(baseSizeSlot.captured)
+            .isEqualByComparingTo(BigDecimal("4.98"))
+    }
 }
