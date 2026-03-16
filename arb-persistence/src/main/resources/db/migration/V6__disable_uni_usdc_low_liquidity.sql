@@ -1,0 +1,16 @@
+-- ──────────────────────────────────────────────────────────────────────────────
+-- V6: Desabilitar UNI/USDC — liquidez insuficiente na OKX causa self-arbitrage
+--
+-- Contexto (2026-03):
+--   Trade observado: spread reportado de 11.33%, net=$25.72 fictício.
+--   Causa: CEX_BUY_BUFFER=1.01 + mid-price moveu o próprio order book.
+--   Patrimônio total não subiu após o trade → self-arbitrage confirmado.
+--
+-- Para reabilitar:
+--   1. Verifique liquidez: GET /api/v1/sizing/UNI%2FUSDC?consecutiveTrades=1
+--   2. Confirme que liquidity.adequateForTradeSize = true na resposta
+--   3. Confirme que liquidity.availableWithin10bps >= tradeSizeBase
+--   4. Execute: UPDATE pair_configs SET enabled = true WHERE id = 'UNI/USDC';
+--   5. Reinicie o bot
+-- ──────────────────────────────────────────────────────────────────────────────
+UPDATE pair_configs SET enabled = false WHERE id = 'UNI/USDC';

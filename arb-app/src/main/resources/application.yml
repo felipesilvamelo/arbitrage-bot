@@ -60,7 +60,10 @@ hedge:
 arbitrage:
   max-consecutive-reverts: 5
   cooldown-minutes: 5
-  cooldown-between-trades-ms: 10000   # era 3000 — captura oportunidades em sequência durante volatilidade
+  cooldown-between-trades-ms: 10000   # 10s — aumentado de 1s para acomodar chamada
+                                      # REST ao book da OKX (getOrderBookDepth) a cada
+                                      # tick. Reduzir apenas se latência da OKX API
+                                      # for comprovadamente < 100ms em produção.
 
   rebalance:
     # ATENÇÃO: RebalanceService lê pares de arbitrage.multi-pair.pairs (YAML),
