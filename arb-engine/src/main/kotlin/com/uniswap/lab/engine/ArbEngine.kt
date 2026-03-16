@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.uniswap.lab.cex.CexFeeProvider
 import com.uniswap.lab.cex.CexTradeClient
 import com.uniswap.lab.cex.OrderBookDepth
+import com.uniswap.lab.core.config.ArbitrageDefaults
 import com.uniswap.lab.core.config.ArbitrageLoggingConfig
 import com.uniswap.lab.core.execution.ExecutionService
 import com.uniswap.lab.core.execution.PoolStateReader
@@ -27,24 +28,24 @@ import java.math.RoundingMode
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Engine de arbitragem hedge delta-neutro para qualquer par ERC-20/USDC.
+ * Engine de arbitragem hedge delta-neutro para pares nativos ETH/USDC.
  *
- * Engine genérico de arbitragem para qualquer par configurado via [com.uniswap.lab.domain.models.PairConfig]. Suporta pares como
- * ETH/USDC, LINK/USDC, UNI/USDC etc. Usa [com.uniswap.lab.domain.models.PairConfig] para parametrizar todos os aspectos
- * específicos do par — tokens, pool V4, produto CEX e limites operacionais.
+ * Focado exclusivamente na execução de pares onde o token base é ETH nativo
+ * (baseIsNativeEth = true). Toda a lógica de routing e sizing para pares ERC-20
+ * exóticos foi extraída para [AltArbEngine].
  *
  * NÃO é um @Service Spring — instanciado programaticamente pelo
  * [com.uniswap.lab.app.config.PairEngineConfig] a partir do YAML.
  * O ciclo de scheduling é gerenciado pelo mesmo PairEngineConfig.
  */
-class ArbEngine(
+open class ArbEngine(
     val pair:                    PairConfig,
     private val execution:       ExecutionService,
     private val poolReader:      PoolStateReader,
     private val hedged:          HedgedExecutionService,
-    private val pairInventory:   PairInventoryService,
-    private val cexInventory:    CexInventoryService,
-    private val priceFeed:       OkxPriceFeed,
+    protected val pairInventory: PairInventoryService,
+    protected val cexInventory:  CexInventoryService,
+    protected val priceFeed:     OkxPriceFeed,
     private val dexFeed:         UniswapDexPriceFeed,
     private val metrics:         ArbitrageMetrics,
     private val telegram:        TelegramNotifier,
@@ -57,7 +58,7 @@ class ArbEngine(
     private val gasPriceGwei:           Double     = 0.1,
     private val loggingConfig:          ArbitrageLoggingConfig = ArbitrageLoggingConfig(),
 ) {
-    private val log = LoggerFactory.getLogger(ArbEngine::class.java)
+    private val log = LoggerFactory.getLogger(this::class.java)
 
     @Volatile private var lastTradeTime          = 0L
     @Volatile private var lastSkipLogTime        = 0L
@@ -140,22 +141,7 @@ class ArbEngine(
         when (direction) {
             TradeDirection.DEX_SELL -> {
                 usdcBalance = BigDecimal.ZERO
-                if (pair.baseIsNativeEth) {
-                    baseBalance = try { pairInventory.getBaseBalance() }
-                        catch (e: Exception) { return }
-                    // getBaseBalance() já desconta gasReserveEth para ETH nativo
-                    if (baseBalance <= BigDecimal.ZERO) {
-                        val minStr = pair.tradeSizeUsd
-                            ?.divide(cexExecutionPrice, pair.baseToken.decimals, RoundingMode.UP)
-                            ?.let { " (mín: ~${it.stripTrailingZeros().toPlainString()} ${pair.baseToken.symbol} ≈ \$${pair.tradeSizeUsd!!.setScale(2, RoundingMode.HALF_UP)})" }
-                            ?: ""
-                        logStatusIfDue("DEX sem ${pair.baseToken.symbol} — saldo: ${baseBalance.setScale(6, RoundingMode.DOWN)}$minStr")
-                        return
-                    }
-                } else {
-                    // ERC-20: DEX opera com posição sintética — USDC é a margem, não precisa do token na carteira
-                    baseBalance = BigDecimal.ZERO
-                }
+                baseBalance = resolveBaseForSell(cexExecutionPrice) ?: return
             }
             TradeDirection.DEX_BUY -> {
                 usdcBalance = pairInventory.currentUsdcBalance()
@@ -169,25 +155,7 @@ class ArbEngine(
 
         val fixedTradeUsd = pair.tradeSizeUsd
         val tradeSizeBase: BigDecimal = when (direction) {
-            TradeDirection.DEX_SELL -> {
-                if (pair.baseIsNativeEth) {
-                    // baseBalance já é líquido (gasReserveEth descontado por getBaseBalance())
-                    if (fixedTradeUsd != null)
-                        fixedTradeUsd.divide(cexExecutionPrice, pair.baseToken.decimals, RoundingMode.DOWN).min(baseBalance)
-                    else
-                        baseBalance.multiply(defaults.tradeSizeFactor).setScale(pair.baseToken.decimals, RoundingMode.DOWN)
-                } else {
-                    // ERC-20: tamanho do trade deriva de tradeSizeUsd ou tradeSizeFactor sobre USDC disponível na CEX
-                    if (fixedTradeUsd != null)
-                        fixedTradeUsd.divide(cexExecutionPrice, pair.baseToken.decimals, RoundingMode.DOWN)
-                    else {
-                        val cexSnap = cexInventory.snapshot()
-                        val availableUsdc = cexSnap?.usdBalance ?: BigDecimal.ZERO
-                        availableUsdc.multiply(defaults.tradeSizeFactor)
-                            .divide(cexExecutionPrice, pair.baseToken.decimals, RoundingMode.DOWN)
-                    }
-                }
-            }
+            TradeDirection.DEX_SELL -> computeSellTradeSize(baseBalance, fixedTradeUsd, cexExecutionPrice, defaults)
             TradeDirection.DEX_BUY -> {
                 val usableUsdc = if (fixedTradeUsd != null) fixedTradeUsd.min(usdcBalance)
                 else usdcBalance.multiply(defaults.tradeSizeFactor)
@@ -239,10 +207,9 @@ class ArbEngine(
             TradeDirection.DEX_BUY  -> effectiveTradeSizeBase.multiply(dexPrice)
             TradeDirection.DEX_SELL -> effectiveTradeSizeBase.multiply(cexExecutionPrice)
         }.setScale(4, RoundingMode.HALF_UP)
+
         // Gas é pago em ETH na Base L2 — usar preço ETH, não preço do token base
-        val ethPriceUsd: BigDecimal = if (pair.baseIsNativeEth) cexMidPrice
-            else priceFeed.getLatestPriceFor("ETH-USDT")
-                ?: run { logSkipIfDue("NO_ETH_PRICE", "preço ETH indisponível para cálculo de gas"); return }
+        val ethPriceUsd = resolveEthPriceForGas(cexMidPrice) ?: return
         val gasCostUsd = BigDecimal(GAS_ESTIMATE.multiply(gasPrice))
             .divide(WEI_PER_ETH, 18, RoundingMode.HALF_UP)
             .multiply(ethPriceUsd).setScale(4, RoundingMode.HALF_UP)
@@ -430,6 +397,54 @@ class ArbEngine(
         }
     }
 
+    // ─── Template methods — substituídos por AltArbEngine para pares ERC-20 ───
+
+    /**
+     * Resolve o saldo base disponível para a direção DEX_SELL.
+     * ETH nativo: lê da carteira descontando gas reserve. Retorna null para sinalizar skip.
+     * Substituído em [AltArbEngine] para pares ERC-20 (posição sintética).
+     */
+    protected open fun resolveBaseForSell(cexExecutionPrice: BigDecimal): BigDecimal? {
+        val b = try { pairInventory.getBaseBalance() }
+            catch (e: Exception) {
+                log.warn("[{}] Falha ao ler saldo {}: {}", pair.id, pair.baseToken.symbol, e.message)
+                return null
+            }
+        if (b <= BigDecimal.ZERO) {
+            val minStr = pair.tradeSizeUsd
+                ?.divide(cexExecutionPrice, pair.baseToken.decimals, RoundingMode.UP)
+                ?.let { " (mín: ~${it.stripTrailingZeros().toPlainString()} ${pair.baseToken.symbol} ≈ \$${pair.tradeSizeUsd!!.setScale(2, RoundingMode.HALF_UP)})" }
+                ?: ""
+            logStatusIfDue("DEX sem ${pair.baseToken.symbol} — saldo: ${b.setScale(6, RoundingMode.DOWN)}$minStr")
+            return null
+        }
+        return b
+    }
+
+    /**
+     * Calcula o tamanho do trade para a direção DEX_SELL.
+     * ETH nativo: dimensionado com base no saldo da carteira (baseBalance).
+     * Substituído em [AltArbEngine] para pares ERC-20 (dimensionado via saldo CEX).
+     */
+    protected open fun computeSellTradeSize(
+        baseBalance:       BigDecimal,
+        fixedTradeUsd:     BigDecimal?,
+        cexExecutionPrice: BigDecimal,
+        defaults:          ArbitrageDefaults,
+    ): BigDecimal = if (fixedTradeUsd != null)
+        fixedTradeUsd.divide(cexExecutionPrice, pair.baseToken.decimals, RoundingMode.DOWN).min(baseBalance)
+    else
+        baseBalance.multiply(defaults.tradeSizeFactor).setScale(pair.baseToken.decimals, RoundingMode.DOWN)
+
+    /**
+     * Resolve o preço ETH/USD para o cálculo de custo de gas.
+     * ETH nativo: o preço CEX mid-price já é o preço ETH. Retorna null para sinalizar skip.
+     * Substituído em [AltArbEngine] para pares ERC-20 (busca ETH-USDT separadamente).
+     */
+    protected open fun resolveEthPriceForGas(cexMidPrice: BigDecimal): BigDecimal? = cexMidPrice
+
+    // ─── Helpers privados ─────────────────────────────────────────────────────
+
     /**
      * Calcula o preço médio ponderado (VWAP) esperado dado o book e o tamanho do trade.
      * Retorna null se o book não tem liquidez suficiente para preencher [tradeSizeBase].
@@ -611,7 +626,7 @@ class ArbEngine(
         }
     }
 
-    private fun logStatusIfDue(message: String) {
+    protected fun logStatusIfDue(message: String) {
         val now = System.currentTimeMillis()
         if (now - lastStatusLogTime < loggingConfig.statusLogIntervalMs) return
         lastStatusLogTime = now
@@ -661,7 +676,7 @@ class ArbEngine(
      * Loga um motivo de skip genérico com rate-limit por [reason].
      * Silencioso se [ArbitrageLoggingConfig.skipLogsEnabled] = false.
      */
-    private fun logSkipIfDue(reason: String, detail: String) {
+    protected fun logSkipIfDue(reason: String, detail: String) {
         if (!loggingConfig.skipLogsEnabled) return
         val now = System.currentTimeMillis()
         val last = lastSkipLogTimes[reason] ?: 0L

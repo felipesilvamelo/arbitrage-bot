@@ -16,6 +16,7 @@ import com.uniswap.lab.core.inventory.SharedUsdcReserve
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
 import com.uniswap.lab.core.service.TelegramNotifier
 import com.uniswap.lab.domain.models.PairConfig
+import com.uniswap.lab.engine.AltArbEngine
 import com.uniswap.lab.engine.ArbEngine
 import com.uniswap.lab.monitor.OkxPriceFeed
 import com.uniswap.lab.monitor.UniswapDexPriceFeed
@@ -138,18 +139,40 @@ class PairEngineConfig(
                 sharedUsdc    = sharedUsdc,
             )
 
-            val engine = ArbEngine(
-                pair           = pair,
-                execution      = execution,
-                poolReader     = poolReader,
-                hedged         = hedged,
-                pairInventory  = pairInventory,
-                cexInventory   = cexInventory,
-                priceFeed      = priceFeed,
-                dexFeed        = dexFeed,
-                metrics        = metrics,
-                telegram       = telegram,
-                objectMapper   = objectMapper,
+            // Direciona para o motor correto com base no tipo de token base do par:
+            //  - ArbEngine    → ETH nativo (baseIsNativeEth = true)
+            //  - AltArbEngine → ERC-20 exótico (LINK, UNI, etc.)
+            val engine = if (pair.baseIsNativeEth) ArbEngine(
+                pair                    = pair,
+                execution               = execution,
+                poolReader              = poolReader,
+                hedged                  = hedged,
+                pairInventory           = pairInventory,
+                cexInventory            = cexInventory,
+                priceFeed               = priceFeed,
+                dexFeed                 = dexFeed,
+                metrics                 = metrics,
+                telegram                = telegram,
+                objectMapper            = objectMapper,
+                maxReverts              = maxReverts,
+                cooldownMin             = cooldownMin,
+                cexFeeProvider          = cexFeeProvider,
+                cex                     = cexTradeClient,
+                cooldownBetweenTradesMs = cooldownBetweenTradesMs,
+                gasPriceGwei            = gasPriceGwei,
+                loggingConfig           = loggingConfig,
+            ) else AltArbEngine(
+                pair                    = pair,
+                execution               = execution,
+                poolReader              = poolReader,
+                hedged                  = hedged,
+                pairInventory           = pairInventory,
+                cexInventory            = cexInventory,
+                priceFeed               = priceFeed,
+                dexFeed                 = dexFeed,
+                metrics                 = metrics,
+                telegram                = telegram,
+                objectMapper            = objectMapper,
                 maxReverts              = maxReverts,
                 cooldownMin             = cooldownMin,
                 cexFeeProvider          = cexFeeProvider,
