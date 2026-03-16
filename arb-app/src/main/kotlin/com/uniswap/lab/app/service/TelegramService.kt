@@ -1,8 +1,11 @@
 package com.uniswap.lab.app.service
 
+import com.uniswap.lab.core.event.TradeResultEvent
+import com.uniswap.lab.core.event.TradeStatus
 import com.uniswap.lab.core.service.TelegramNotifier
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
+import org.springframework.context.event.EventListener
 import org.springframework.http.client.SimpleClientHttpRequestFactory
 import org.springframework.scheduling.annotation.Async
 import org.springframework.stereotype.Service
@@ -54,6 +57,38 @@ class TelegramService(
         } catch (ex: Exception) {
             log.error("[TELEGRAM] Erro fatal ao enviar: {}", ex.message)
         }
+    }
+
+    // ──────────────────────────────────────────────────────────────────────────
+    // Listener de eventos de alerta (split fill, self-arb, CEX esgotada)
+    // ──────────────────────────────────────────────────────────────────────────
+
+    /**
+     * Envia alertas de Telegram para eventos de risco publicados pelo [HedgedExecutionService]:
+     *  - SPLIT_FILL  → DEX confirmado mas CEX não preenchida
+     *  - selfArbDetected → fill CEX divergiu >2% do mercado imediato
+     *  - cexExhausted → todos os retries CEX esgotados sem fill
+     */
+    @Async
+    @EventListener
+    fun onTradeResultAlert(event: TradeResultEvent) {
+        val side = when {
+            event.status == TradeStatus.SPLIT_FILL ->
+                "HEDGE_SPLIT_FILL[${event.pairId}/${event.direction.label}]"
+            event.selfArbDetected ->
+                "SELF_ARB_ALERT[${event.pairId}/${event.direction.label}]"
+            event.cexExhausted ->
+                "HEDGE_CEX_EXHAUSTED[${event.pairId}/${event.direction.cexSide}]"
+            else -> return
+        }
+        val txHash = event.dexTxHash ?: "CEX:${event.cexOrderId ?: "N/A"}"
+        sendTradeNotification(
+            side     = side,
+            amount   = event.sizeBase.setScale(6, RoundingMode.HALF_UP),
+            deltaUsd = BigDecimal.ZERO,
+            totalUsd = BigDecimal.ZERO,
+            txHash   = txHash,
+        )
     }
 
     // ──────────────────────────────────────────────────────────────────────────

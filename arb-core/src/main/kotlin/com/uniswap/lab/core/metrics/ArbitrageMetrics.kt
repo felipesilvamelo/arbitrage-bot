@@ -1,5 +1,8 @@
 package com.uniswap.lab.core.metrics
 
+import com.uniswap.lab.core.event.TradeResultEvent
+import com.uniswap.lab.core.event.TradeStatus
+import org.springframework.context.event.EventListener
 import org.springframework.stereotype.Component
 import java.math.BigDecimal
 import java.util.concurrent.atomic.AtomicLong
@@ -102,5 +105,11 @@ class ArbitrageMetrics {
     fun avgLatencyMs(): Long {
         val count = totalTrades.get()
         return if (count == 0L) 0L else _totalLatencyMs.get() / count
+    }
+
+    /** Registra o resultado de cada ciclo de hedge publicado pelo [HedgedExecutionService]. */
+    @EventListener
+    fun onTradeResult(event: TradeResultEvent) {
+        recordHedgeTrade(event.netProfitUsd, event.status == TradeStatus.SUCCESS)
     }
 }

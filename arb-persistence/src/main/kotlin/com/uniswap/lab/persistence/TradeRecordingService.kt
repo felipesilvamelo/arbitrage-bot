@@ -1,11 +1,14 @@
 package com.uniswap.lab.persistence
 
+import com.uniswap.lab.core.event.TradeResultEvent
+import com.uniswap.lab.core.event.TradeStatus
 import com.uniswap.lab.core.execution.TradeRecorder
 import com.uniswap.lab.domain.models.TradeDirection
 import com.uniswap.lab.domain.trade.Trade
 import com.uniswap.lab.domain.trade.TradeId
 import com.uniswap.lab.domain.trade.TradeRepository
 import org.slf4j.LoggerFactory
+import org.springframework.context.event.EventListener
 import org.springframework.scheduling.annotation.Async
 import org.springframework.stereotype.Service
 import java.math.BigDecimal
@@ -55,5 +58,31 @@ class TradeRecordingService(private val tradeRepository: TradeRepository) : Trad
         } catch (e: Exception) {
             log.error("[PERSISTENCE] Falha ao gravar trade: {}", e.message)
         }
+    }
+
+    /**
+     * Persiste o resultado de cada ciclo de hedge publicado pelo [HedgedExecutionService].
+     * Grava SUCCESS e SPLIT_FILL; ignora FAILED puro (DEX não confirmou).
+     */
+    @Async
+    @EventListener
+    fun onTradeResult(event: TradeResultEvent) {
+        if (event.status == TradeStatus.FAILED) return
+        record(
+            success      = event.status == TradeStatus.SUCCESS,
+            dexTxHash    = event.dexTxHash,
+            cexOrderId   = event.cexOrderId,
+            netProfitUsd = event.netProfitUsd,
+            pair         = event.pairId,
+            direction    = event.direction,
+            sizeBase     = event.sizeBase,
+            sizeUsd      = event.sizeUsd,
+            dexPrice     = event.dexPrice,
+            cexPrice     = event.cexPrice,
+            gasCostUsd   = event.gasCostUsd,
+            cexFeeUsd    = event.cexFeeUsd,
+            poolFeeUsd   = event.poolFeeUsd,
+            latencyMs    = event.latencyMs,
+        )
     }
 }

@@ -1,6 +1,5 @@
 package com.uniswap.lab.core.execution
 
-import com.uniswap.lab.cex.CexInventoryService
 import com.uniswap.lab.cex.CexOrderResult
 import com.uniswap.lab.cex.CexTradeClient
 import com.uniswap.lab.core.monitor.PriceFeed
@@ -21,12 +20,11 @@ import java.time.Instant
 
 class HedgedExecutionServiceInvariantTest {
 
-    private val dex          = mockk<ExecutionService>()
-    private val cex          = mockk<CexTradeClient>()
-    private val cexInventory = mockk<CexInventoryService>(relaxed = true)
-    private val priceFeed    = mockk<PriceFeed>(relaxed = true)
-    private val publisher    = mockk<ApplicationEventPublisher>(relaxed = true)
-    private val hedgeRepo    = mockk<HedgeRepository>(relaxed = true)
+    private val dex       = mockk<ExecutionService>()
+    private val cex       = mockk<CexTradeClient>()
+    private val priceFeed = mockk<PriceFeed>(relaxed = true)
+    private val publisher = mockk<ApplicationEventPublisher>(relaxed = true)
+    private val hedgeRepo = mockk<HedgeRepository>(relaxed = true)
 
     private lateinit var hedgedService: HedgedExecutionService
 
@@ -73,12 +71,11 @@ class HedgedExecutionServiceInvariantTest {
     @BeforeEach
     fun setup() {
         hedgedService = HedgedExecutionService(
-            dex          = dex,
-            cex          = cex,
-            cexInventory = cexInventory,
-            hedgeRepo    = hedgeRepo,
-            priceFeed    = priceFeed,
-            publisher    = publisher,
+            dex       = dex,
+            cex       = cex,
+            hedgeRepo = hedgeRepo,
+            priceFeed = priceFeed,
+            publisher = publisher,
         )
         every { hedgeRepo.save(any()) } returns mockHedgeEntry
     }

@@ -1,6 +1,5 @@
 package com.uniswap.lab.core.execution
 
-import com.uniswap.lab.cex.CexInventoryService
 import com.uniswap.lab.cex.CexOrderResult
 import com.uniswap.lab.cex.CexTradeClient
 import com.uniswap.lab.core.event.TradeResultEvent
@@ -44,12 +43,11 @@ import java.util.UUID
  */
 @Service
 class HedgedExecutionService(
-    private val dex:          ExecutionService,
-    private val cex:          CexTradeClient,
-    private val cexInventory: CexInventoryService,
-    private val hedgeRepo:    HedgeRepository,
-    private val priceFeed:    PriceFeed,
-    private val publisher:    ApplicationEventPublisher,
+    private val dex:       ExecutionService,
+    private val cex:       CexTradeClient,
+    private val hedgeRepo: HedgeRepository,
+    private val priceFeed: PriceFeed,
+    private val publisher: ApplicationEventPublisher,
     @Value("\${blockchain.gas-price-gwei:0.1}")
     private val gasPriceGwei: Double = 0.1,
 ) {
@@ -233,7 +231,6 @@ class HedgedExecutionService(
                 latencyMs    = System.currentTimeMillis() - tradeStart,
                 cexExhausted = (cexResult == null),
             ))
-            cexInventory.refreshBalances()
             return HedgeResult(success = true, dexTxHash = dexTxHash, cexOrderId = orderId, splitFill = true)
         }
 
@@ -281,7 +278,6 @@ class HedgedExecutionService(
         )
 
         hedgeRepo.deleteById(pendingEntry.id)
-        cexInventory.refreshBalances()
 
         publisher.publishEvent(TradeResultEvent(
             status          = TradeStatus.SUCCESS,

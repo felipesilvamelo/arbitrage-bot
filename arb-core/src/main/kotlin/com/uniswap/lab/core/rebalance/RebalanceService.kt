@@ -1,12 +1,16 @@
 package com.uniswap.lab.core.rebalance
 
-import com.uniswap.lab.core.config.PairArbitrageProperties
 import com.uniswap.lab.cex.CexInventoryService
 import com.uniswap.lab.cex.CexTradeClient
+import com.uniswap.lab.core.config.PairArbitrageProperties
+import com.uniswap.lab.core.event.TradeResultEvent
+import com.uniswap.lab.core.event.TradeStatus
 import com.uniswap.lab.core.service.TelegramNotifier
 import com.uniswap.lab.domain.models.PairConfig
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
+import org.springframework.context.event.EventListener
+import org.springframework.scheduling.annotation.Async
 import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Service
 import java.math.BigDecimal
@@ -28,9 +32,16 @@ class RebalanceService(
     // Timestamp do último trade hedgeado por par — rebalance bloqueado durante o cooldown
     private val lastTradeMs = ConcurrentHashMap<String, Long>()
 
-    /** Chamado por [com.uniswap.lab.core.execution.HedgedExecutionService] após cada trade confirmado com sucesso. */
+    /** Registra o timestamp do último trade para cooldown pós-trade do rebalanceamento. */
     fun notifyTrade(pairId: String) {
         lastTradeMs[pairId] = System.currentTimeMillis()
+    }
+
+    /** Atualiza o cooldown de rebalanceamento quando um trade de sucesso é confirmado. */
+    @Async
+    @EventListener
+    fun onTradeResult(event: TradeResultEvent) {
+        if (event.status == TradeStatus.SUCCESS) notifyTrade(event.pairId)
     }
 
     @Scheduled(fixedDelayString = "\${arbitrage.rebalance.check-interval-ms:300000}")
