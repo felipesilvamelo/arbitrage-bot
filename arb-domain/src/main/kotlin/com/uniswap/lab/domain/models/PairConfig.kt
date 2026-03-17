@@ -172,20 +172,16 @@ data class PairConfig(
     // ── Smart Order Routing — CEX ─────────────────────────────────────────────
 
     /**
-     * Nome da exchange secundária de CEX para routing (ex: "BINANCE").
-     * null = sem routing multi-CEX; usa apenas [cexTradingProductId] / exchange primária (OKX).
+     * Lista de exchanges CEX candidatas para este par.
      *
-     * Quando definido, o [com.uniswap.lab.engine.ArbEngine] compara o order book da exchange
-     * primária com o desta exchange a cada ciclo, e ataca a que oferece melhor bid/ask real.
-     * Requer que a exchange esteja habilitada via `arbitrage.exchanges.<nome>.enabled=true` no YAML.
+     * Não existe exchange "primária" — todas são candidatas iguais. O [CexRouter] seleciona
+     * a melhor a cada ciclo com base no bid/ask real. O único requisito operacional é que
+     * ao menos uma exchange desta lista esteja globalmente habilitada em
+     * `arbitrage.exchanges.*`. Se nenhuma estiver, o bot falha no startup com erro claro.
+     *
+     * Populado a partir da tabela `pair_cex_configs` (relação N-N par ↔ exchange).
      */
-    val cexSecondaryExchange: String? = null,
-
-    /**
-     * Product ID nesta exchange secundária (ex: "UNIUSDT" para Binance).
-     * null = usa [cexTradingProductId] como fallback.
-     */
-    val cexSecondaryProductId: String? = null,
+    val cexCandidates: List<CexExchangeConfig> = emptyList(),
 ) {
     // ── Propriedades derivadas ────────────────────────────────────────────────
 

@@ -33,4 +33,14 @@ data class ExchangeProperties(
         /** Apenas OKX requer passphrase. */
         val passphrase: String = "",
     )
+
+    /**
+     * Retorna true se a exchange identificada por [exchangeId] está habilitada.
+     * Case-insensitive. Exchanges desconhecidas retornam false.
+     */
+    fun isEnabled(exchangeId: String): Boolean = when (exchangeId.uppercase()) {
+        "OKX"     -> okx.enabled
+        "BINANCE" -> binance.enabled
+        else      -> false
+    }
 }

@@ -1,9 +1,9 @@
 package com.uniswap.lab.engine
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.uniswap.lab.cex.CexClientRegistry
 import com.uniswap.lab.cex.CexFeeProvider
 import com.uniswap.lab.cex.CexInventoryService
-import com.uniswap.lab.cex.CexTradeClient
 import com.uniswap.lab.core.config.ArbitrageDefaults
 import com.uniswap.lab.core.config.ArbitrageLoggingConfig
 import com.uniswap.lab.core.execution.ExecutionService
@@ -13,7 +13,6 @@ import com.uniswap.lab.core.inventory.PairInventoryService
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
 import com.uniswap.lab.core.service.TelegramNotifier
 import com.uniswap.lab.domain.models.PairConfig
-import com.uniswap.lab.monitor.OkxOrderBookFeed
 import com.uniswap.lab.monitor.OkxPriceFeed
 import com.uniswap.lab.monitor.UniswapDexPriceFeed
 import java.math.BigDecimal
@@ -44,20 +43,16 @@ class AltArbEngine(
     cexInventory:            CexInventoryService,
     priceFeed:               OkxPriceFeed,
     dexFeed:                 UniswapDexPriceFeed,
-    orderBookFeed:           OkxOrderBookFeed,
     metrics:                 ArbitrageMetrics,
     telegram:                TelegramNotifier,
     objectMapper:            ObjectMapper,
     maxReverts:              Int        = 5,
     cooldownMin:             Long       = 5L,
     cexFeeProvider:          CexFeeProvider,
-    cex:                     CexTradeClient,
     cooldownBetweenTradesMs: Long       = 3_000L,
     gasPriceGwei:            Double     = 0.1,
     loggingConfig:           ArbitrageLoggingConfig = ArbitrageLoggingConfig(),
-    cexRouter:               com.uniswap.lab.cex.CexRouter?             = null,
-    secondaryCexClient:      CexTradeClient?                             = null,
-    secondaryOrderBookFeed:  com.uniswap.lab.monitor.BinanceOrderBookFeed? = null,
+    cexRegistry:             CexClientRegistry,
 ) : ArbEngine(
     pair                    = pair,
     execution               = execution,
@@ -67,20 +62,16 @@ class AltArbEngine(
     cexInventory            = cexInventory,
     priceFeed               = priceFeed,
     dexFeed                 = dexFeed,
-    orderBookFeed           = orderBookFeed,
     metrics                 = metrics,
     telegram                = telegram,
     objectMapper            = objectMapper,
     maxReverts              = maxReverts,
     cooldownMin             = cooldownMin,
     cexFeeProvider          = cexFeeProvider,
-    cex                     = cex,
     cooldownBetweenTradesMs = cooldownBetweenTradesMs,
     gasPriceGwei            = gasPriceGwei,
     loggingConfig           = loggingConfig,
-    cexRouter               = cexRouter,
-    secondaryCexClient      = secondaryCexClient,
-    secondaryOrderBookFeed  = secondaryOrderBookFeed,
+    cexRegistry             = cexRegistry,
 ) {
 
     /**

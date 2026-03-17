@@ -1,6 +1,8 @@
 package com.uniswap.lab.engine
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.uniswap.lab.cex.BestBookCexRouter
+import com.uniswap.lab.cex.CexClientRegistry
 import com.uniswap.lab.cex.CexFeeProvider
 import com.uniswap.lab.cex.CexTradeClient
 import com.uniswap.lab.cex.OrderBookDepth
@@ -11,6 +13,7 @@ import com.uniswap.lab.core.execution.PoolStateReader
 import com.uniswap.lab.core.execution.HedgedExecutionService
 import com.uniswap.lab.core.inventory.PairInventoryService
 import com.uniswap.lab.cex.CexInventoryService
+import com.uniswap.lab.cex.CexRouter
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
 import com.uniswap.lab.core.service.TelegramNotifier
 import com.uniswap.lab.domain.models.PairConfig
@@ -19,9 +22,6 @@ import com.uniswap.lab.domain.models.TradeDirection
 import com.uniswap.lab.domain.models.TradeError
 import com.uniswap.lab.domain.models.TradeEvent
 import com.uniswap.lab.domain.models.TradeMetrics
-import com.uniswap.lab.cex.CexRouter
-import com.uniswap.lab.monitor.BinanceOrderBookFeed
-import com.uniswap.lab.monitor.OkxOrderBookFeed
 import com.uniswap.lab.monitor.OkxPriceFeed
 import com.uniswap.lab.monitor.UniswapDexPriceFeed
 import org.slf4j.LoggerFactory
@@ -50,24 +50,21 @@ open class ArbEngine(
     protected val cexInventory:  CexInventoryService,
     protected val priceFeed:     OkxPriceFeed,
     private val dexFeed:         UniswapDexPriceFeed,
-    private val orderBookFeed:   OkxOrderBookFeed,
     private val metrics:         ArbitrageMetrics,
     private val telegram:        TelegramNotifier,
     private val objectMapper:    ObjectMapper,
     private val maxReverts:              Int        = 5,
     private val cooldownMin:             Long       = 5L,
     private val cexFeeProvider:         CexFeeProvider,
-    private val cex:                     CexTradeClient,
     private val cooldownBetweenTradesMs: Long       = 3_000L,
     private val gasPriceGwei:           Double     = 0.1,
     private val loggingConfig:          ArbitrageLoggingConfig = ArbitrageLoggingConfig(),
-    // ── Smart Order Routing (opcionais — null = SOR desabilitado) ─────────────
-    /** Router CEX: seleciona melhor exchange por bid/ask real. null = usa apenas OKX. */
-    protected val cexRouter:             CexRouter?          = null,
-    /** Cliente da CEX secundária (ex: Binance). null = sem routing multi-CEX. */
-    protected val secondaryCexClient:    CexTradeClient?     = null,
-    /** Feed de order book da CEX secundária. null = fallback REST. */
-    protected val secondaryOrderBookFeed: BinanceOrderBookFeed? = null,
+    /**
+     * Registro das exchanges CEX ativas para este engine.
+     * Mapeia exchangeId → (CexTradeClient, orderBookProvider).
+     * Não existe exchange "primária" — o [BestBookCexRouter] seleciona a melhor a cada ciclo.
+     */
+    private val cexRegistry: CexClientRegistry,
 ) {
     private val log = LoggerFactory.getLogger(this::class.java)
 
@@ -116,6 +113,12 @@ open class ArbEngine(
          * Pools rasas recebem valor maior via calibração automática no startup.
          */
         val DEFAULT_PRICE_IMPACT_EST_PCT = BigDecimal("0.0005")
+
+        /**
+         * Router CEX compartilhado: stateless, thread-safe, instanciado uma única vez.
+         * Seleciona a exchange com melhor bid (DEX_SELL) ou menor ask (DEX_BUY).
+         */
+        private val CEX_ROUTER = BestBookCexRouter()
     }
 
     fun evaluate() {
@@ -123,15 +126,25 @@ open class ArbEngine(
         if (now < cooldownUntil) return
         if (now - lastTradeTime < cooldownBetweenTradesMs) return
 
-        // Tenta book em cache WebSocket (sub-ms); fallback REST se cache stale/ausente.
-        val bookDepth = orderBookFeed.getOrderBook(pair.cexTradingProductId)
-            ?: cex.getOrderBookDepth(pair.cexTradingProductId, levels = 10)
-        var cexBid = bookDepth.bestBid
-        var cexAsk = bookDepth.bestAsk
-        if (cexBid <= BigDecimal.ZERO || cexAsk <= BigDecimal.ZERO) {
-            logSkipIfDue("NO_CEX_BOOK", "book CEX indisponível ou vazio")
+        // ── Candidatos CEX: todas as exchanges configuradas para este par ────────
+        // Sem exchange "primária": todas são iguais. CexRouter seleciona a melhor por bid/ask.
+        val cexCandidates = pair.cexCandidates.mapNotNull { cexConfig ->
+            val client = cexRegistry.getClient(cexConfig.exchangeId) ?: return@mapNotNull null
+            val book = cexRegistry.getBook(cexConfig.exchangeId, cexConfig.productId)
+                ?: runCatching { client.getOrderBookDepth(cexConfig.productId, levels = 10) }.getOrNull()
+                ?: return@mapNotNull null
+            if (book.bestBid <= BigDecimal.ZERO || book.bestAsk <= BigDecimal.ZERO) return@mapNotNull null
+            CexRouter.CexCandidate(client, cexConfig.productId, book)
+        }
+        if (cexCandidates.isEmpty()) {
+            logSkipIfDue("NO_CEX_BOOK", "nenhuma exchange ativa com book válido para ${pair.id}")
             return
         }
+        // Primeiro candidato válido: usado para determinação inicial de direção e mid-price.
+        // O CexRouter selecionará o vencedor real após o cálculo de direção.
+        var bookDepth = cexCandidates.first().orderBook
+        var cexBid = bookDepth.bestBid
+        var cexAsk = bookDepth.bestAsk
         val cexMidPrice = cexBid.add(cexAsk).divide(BigDecimal.TWO, 8, RoundingMode.HALF_UP)
 
         val start = System.currentTimeMillis()
@@ -188,33 +201,21 @@ open class ArbEngine(
         if (now < directionCooldown) return
 
         // ── Smart Order Routing — CEX: seleciona exchange com melhor bid/ask real ─
-        // effectivePair recebe cexTradingProductId do vencedor para que
-        // HedgedExecutionService use o product ID correto ao submeter a ordem CEX.
-        var effectiveCexClient: CexTradeClient = cex
-        if (cexRouter != null && pair.cexSecondaryExchange != null && secondaryCexClient != null) {
-            val secondaryProductId = pair.cexSecondaryProductId ?: pair.cexTradingProductId
-            val secondaryBook = secondaryOrderBookFeed?.getOrderBook(secondaryProductId)
-                ?: runCatching { secondaryCexClient.getOrderBookDepth(secondaryProductId, levels = 10) }.getOrNull()
-            val candidates = buildList {
-                add(CexRouter.CexCandidate(cex, pair.cexTradingProductId, bookDepth))
-                if (secondaryBook != null &&
-                    secondaryBook.bestBid > BigDecimal.ZERO &&
-                    secondaryBook.bestAsk > BigDecimal.ZERO) {
-                    add(CexRouter.CexCandidate(secondaryCexClient, secondaryProductId, secondaryBook))
-                }
-            }
-            val winner = cexRouter.selectBest(direction, candidates)
-            if (winner != null && winner.productId != pair.cexTradingProductId) {
-                cexBid           = winner.orderBook.bestBid
-                cexAsk           = winner.orderBook.bestAsk
-                effectiveCexClient = winner.client
-                effectivePair    = effectivePair.copy(cexTradingProductId = winner.productId)
-                log.debug("[SOR-CEX][{}] roteado para {} (bid={} ask={})",
-                    pair.id, pair.cexSecondaryExchange,
-                    winner.orderBook.bestBid.setScale(4, RoundingMode.HALF_UP),
-                    winner.orderBook.bestAsk.setScale(4, RoundingMode.HALF_UP))
-            }
+        // Seleciona o vencedor da lista de candidatos para a direção determinada.
+        // effectivePair recebe o productId do vencedor para que HedgedExecutionService
+        // use o product ID correto ao submeter a ordem CEX.
+        val winner = CEX_ROUTER.selectBest(direction, cexCandidates) ?: cexCandidates.first()
+        var effectiveCexClient: CexTradeClient = winner.client
+        if (winner.productId != cexCandidates.first().productId) {
+            cexBid        = winner.orderBook.bestBid
+            cexAsk        = winner.orderBook.bestAsk
+            bookDepth     = winner.orderBook
+            log.debug("[SOR-CEX][{}] vencedor: {} (bid={} ask={})",
+                pair.id, winner.productId,
+                winner.orderBook.bestBid.setScale(4, RoundingMode.HALF_UP),
+                winner.orderBook.bestAsk.setScale(4, RoundingMode.HALF_UP))
         }
+        effectivePair = effectivePair.copy(cexTradingProductId = winner.productId)
 
         val cexExecutionPrice = when (direction) {
             TradeDirection.DEX_SELL -> cexAsk  // vamos COMPRAR na CEX, pagamos o Ask
@@ -438,7 +439,7 @@ open class ArbEngine(
                     cexBid            = cexBid,
                     expectedFillPrice = expectedFillPrice,
                     expectedMetrics   = expectedMetrics,
-                    cexOverride       = effectiveCexClient.takeIf { it !== cex },
+                    cexOverride       = effectiveCexClient,
                 )
             } catch (e: Exception) {
                 log.error(objectMapper.writeValueAsString(TradeEvent(

@@ -15,6 +15,8 @@ import java.math.BigDecimal
  *  3. Router usa book real — nunca mid-price
  *  4. Lista vazia retorna null (sem crash)
  *  5. Candidato com bestAsk = 0 é excluído do ranking DEX_BUY
+ *  6. Lista com único candidato retorna esse candidato (sem fallback para outra exchange)
+ *  7. Lista com único candidato inválido (ask=0) retorna null para DEX_BUY
  */
 class CexRouterInvariantTest {
 
@@ -133,5 +135,64 @@ class CexRouterInvariantTest {
         val winner = router.selectBest(TradeDirection.DEX_BUY, listOf(invalidBook))
 
         assertThat(winner).isNull()
+    }
+
+    // ── Invariante 6 ─────────────────────────────────────────────────────────
+
+    /**
+     * Invariante 6 — lista com único candidato retorna esse candidato sem fallback.
+     *
+     * Garante que o modelo genérico (sem exchange "primária") funciona com apenas
+     * uma exchange ativa: o bot opera normalmente sem precisar de uma segunda exchange.
+     */
+    @Test
+    fun `lista com unico candidato retorna esse candidato para DEX_SELL`() {
+        val only = candidate(bid = "7.00", ask = "7.10")
+
+        val winner = router.selectBest(TradeDirection.DEX_SELL, listOf(only))
+
+        assertThat(winner).isNotNull
+        assertThat(winner!!.orderBook.bestBid)
+            .usingComparator(Comparator { a, b -> a.compareTo(b) })
+            .isEqualTo(BigDecimal("7.00"))
+    }
+
+    @Test
+    fun `lista com unico candidato retorna esse candidato para DEX_BUY`() {
+        val only = candidate(bid = "7.00", ask = "7.10")
+
+        val winner = router.selectBest(TradeDirection.DEX_BUY, listOf(only))
+
+        assertThat(winner).isNotNull
+        assertThat(winner!!.orderBook.bestAsk)
+            .usingComparator(Comparator { a, b -> a.compareTo(b) })
+            .isEqualTo(BigDecimal("7.10"))
+    }
+
+    // ── Invariante 7 ─────────────────────────────────────────────────────────
+
+    /**
+     * Invariante 7 — único candidato com book inválido retorna null, não lança exceção.
+     *
+     * Garante que o engine não crasheia quando o único book disponível está stale/vazio.
+     * O [PairEngineConfig] deve garantir ao menos uma exchange ativa no startup,
+     * mas o router deve ser defensivo em runtime.
+     */
+    @Test
+    fun `unico candidato invalido retorna null sem lancar excecao`() {
+        val invalidBook = CexRouter.CexCandidate(
+            client    = mockk<CexTradeClient>(relaxed = true),
+            productId = "FAKE",
+            orderBook = OrderBookDepth(emptyList(), emptyList()),  // bestBid = 0, bestAsk = 0
+        )
+
+        // DEX_SELL: bestBid = 0, mas maxByOrNull ainda retorna esse único candidato
+        // (router não filtra DEX_SELL com bid=0 — engine já faz essa verificação antes de chamar router)
+        val sellWinner = router.selectBest(TradeDirection.DEX_SELL, listOf(invalidBook))
+        assertThat(sellWinner).isNotNull  // router não filtra DEX_SELL por bid
+
+        // DEX_BUY: bestAsk = 0 → explicitamente excluído (Invariante 5)
+        val buyWinner = router.selectBest(TradeDirection.DEX_BUY, listOf(invalidBook))
+        assertThat(buyWinner).isNull()
     }
 }
