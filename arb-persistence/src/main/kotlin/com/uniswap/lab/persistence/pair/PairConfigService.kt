@@ -43,4 +43,24 @@ class PairConfigService(
         repository.updateSelfArbThreshold(pairId, threshold)
         log.debug("[PAIR-CONFIG] {} selfArbThresholdPct atualizado para {}", pairId, threshold)
     }
+
+    /**
+     * Atualiza pontualmente o [PairConfig.priceImpactEstPct] de um par na base de dados.
+     * Utilizado pelo [com.uniswap.lab.app.startup.ThresholdCalibrationRunner] para gravar
+     * o floor de impacto calculado com base na liquidez real da pool Uniswap V4.
+     */
+    fun updatePriceImpactEstPct(pairId: String, value: BigDecimal) {
+        repository.updatePriceImpactEstPct(pairId, value)
+        log.debug("[PAIR-CONFIG] {} priceImpactEstPct atualizado para {}", pairId, value)
+    }
+
+    /**
+     * Atualiza pontualmente o [PairConfig.cexBalanceBufferPct] de um par na base de dados.
+     * Utilizado pelo [com.uniswap.lab.app.startup.ThresholdCalibrationRunner] para gravar
+     * o buffer calibrado com base no spread natural do livro de ordens da CEX.
+     */
+    fun updateCexBalanceBuffer(pairId: String, value: BigDecimal) {
+        repository.updateCexBalanceBuffer(pairId, value)
+        log.debug("[PAIR-CONFIG] {} cexBalanceBufferPct atualizado para {}", pairId, value)
+    }
 }

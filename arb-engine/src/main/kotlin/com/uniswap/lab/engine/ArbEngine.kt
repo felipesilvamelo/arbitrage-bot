@@ -100,6 +100,13 @@ open class ArbEngine(
 
         /** Buffer padrão de saldo CEX quando o par não define cexBalanceBufferPct. */
         val DEFAULT_CEX_BALANCE_BUFFER = BigDecimal("1.005")
+
+        /**
+         * Floor/fallback de impacto de preço DEX usado quando [PairConfig.priceImpactEstPct] é null.
+         * 0.0005 = 5 bps — adequado para pools profundas (ETH, cbBTC).
+         * Pools rasas recebem valor maior via calibração automática no startup.
+         */
+        val DEFAULT_PRICE_IMPACT_EST_PCT = BigDecimal("0.0005")
     }
 
     fun evaluate() {
@@ -508,8 +515,9 @@ open class ArbEngine(
         dexPrice:     BigDecimal,
         direction:    TradeDirection,
     ): BigDecimal {
+        val priceImpactFloor = pair.priceImpactEstPct ?: DEFAULT_PRICE_IMPACT_EST_PCT
         val liquidity = cachedLiquidity
-        if (liquidity == null || liquidity == BigInteger.ZERO) return pair.priceImpactEstPct
+        if (liquidity == null || liquidity == BigInteger.ZERO) return priceImpactFloor
 
         return try {
             val priceRaw = if (pair.baseIsToken0)
@@ -535,14 +543,14 @@ open class ArbEngine(
             else
                 L.multiply(sqrtPriceRaw).setScale(30, RoundingMode.HALF_UP)
 
-            if (vReserve <= BigDecimal.ZERO) return pair.priceImpactEstPct
+            if (vReserve <= BigDecimal.ZERO) return priceImpactFloor
 
             amountInRaw.divide(vReserve, 8, RoundingMode.HALF_UP)
-                .max(pair.priceImpactEstPct)
+                .max(priceImpactFloor)
                 .min(BigDecimal.ONE)
         } catch (e: Exception) {
             log.debug("[{}] computePriceImpact falhou: {}", pair.id, e.message)
-            pair.priceImpactEstPct
+            priceImpactFloor
         }
     }
 
