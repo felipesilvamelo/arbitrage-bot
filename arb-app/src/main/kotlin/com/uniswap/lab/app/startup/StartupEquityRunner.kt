@@ -17,12 +17,12 @@ import java.math.RoundingMode
 /**
  * Grava um snapshot de equity (DEX + CEX) a cada inicialização do bot.
  *
- * Executa após [com.uniswap.lab.core.startup.StartupHealthCheck] (@Order 1) —
+ * Executa após [ThresholdCalibrationRunner] (@Order 2) —
  * garantindo que os preflight checks críticos passaram e os caches de saldo
  * (SharedUsdcReserve, CexInventoryService) já foram aquecidos sem RPC adicional.
  */
 @Component
-@Order(2)
+@Order(3)
 class StartupEquityRunner(
     private val equityRecorder:     EquityRecorder,
     private val cexInventory:       CexInventoryService,

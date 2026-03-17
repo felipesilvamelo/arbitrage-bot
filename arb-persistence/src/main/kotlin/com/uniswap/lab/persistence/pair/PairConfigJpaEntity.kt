@@ -56,6 +56,10 @@ class PairConfigJpaEntity(
     @Column(precision = 5, scale = 4) val rebalanceTargetBasePct: BigDecimal?,
     @Column(precision = 5, scale = 4) val rebalanceThresholdPct:  BigDecimal?,
 
+    // Self-arb / CEX buffer (null = usa defaults do engine)
+    @Column(precision = 10, scale = 6) val selfArbThresholdPct: BigDecimal? = null,
+    @Column(precision = 10, scale = 6) val cexBalanceBufferPct: BigDecimal? = null,
+
     val updatedAt: Instant,
 ) {
     fun toDomain(): PairConfig = PairConfig(
@@ -83,5 +87,7 @@ class PairConfigJpaEntity(
                 targetBasePct  = rebalanceTargetBasePct.toDouble(),
                 thresholdPct   = rebalanceThresholdPct.toDouble(),
             ) else null,
+        selfArbThresholdPct    = selfArbThresholdPct,
+        cexBalanceBufferPct    = cexBalanceBufferPct,
     )
 }

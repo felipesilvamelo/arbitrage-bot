@@ -92,6 +92,7 @@ Os diagramas abaixo estão disponíveis no board Miro com detalhamento completo 
 - **Checks críticos vs warnings**: checks críticos bloqueiam o boot; warnings alertam sem interromper
 - **Verificação de taker fee real**: consulta OKX API no startup e exibe a taxa atual
 - **Reconciliação de hedge órfão**: ao reiniciar, detecta ordens CEX abertas do ciclo anterior e as resolve antes de operar
+- **Auto-Tuning de threshold de self-arbitrage**: `ThresholdCalibrationRunner` calibra automaticamente o `selfArbThresholdPct` de cada par ativo consultando o livro de ordens real da CEX (20 níveis) — calcula slippage esperado + spread natural + ruído fixo de 0,5% e grava na tabela `pair_configs`; se `selfArbThresholdPct` já estiver preenchido na BD, o override manual é respeitado e a calibração é ignorada; fallback conservador de 2% quando o par não tem `trade_size_usd` fixo ou o livro está seco
 
 ### Persistência e Rastreabilidade
 - **Histórico de trades em PostgreSQL**: cada execução é gravada assincronamente (fire-and-forget) sem impactar latência do loop
