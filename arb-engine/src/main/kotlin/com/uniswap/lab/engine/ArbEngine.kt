@@ -19,6 +19,7 @@ import com.uniswap.lab.domain.models.TradeDirection
 import com.uniswap.lab.domain.models.TradeError
 import com.uniswap.lab.domain.models.TradeEvent
 import com.uniswap.lab.domain.models.TradeMetrics
+import com.uniswap.lab.monitor.OkxOrderBookFeed
 import com.uniswap.lab.monitor.OkxPriceFeed
 import com.uniswap.lab.monitor.UniswapDexPriceFeed
 import org.slf4j.LoggerFactory
@@ -47,6 +48,7 @@ open class ArbEngine(
     protected val cexInventory:  CexInventoryService,
     protected val priceFeed:     OkxPriceFeed,
     private val dexFeed:         UniswapDexPriceFeed,
+    private val orderBookFeed:   OkxOrderBookFeed,
     private val metrics:         ArbitrageMetrics,
     private val telegram:        TelegramNotifier,
     private val objectMapper:    ObjectMapper,
@@ -64,7 +66,13 @@ open class ArbEngine(
     @Volatile private var lastSkipLogTime        = 0L
     @Volatile private var lastFloorLogTime       = 0L
     @Volatile private var lastStatusLogTime      = 0L
-    @Volatile private var consecutiveReverts     = 0
+    // Circuit breaker por direção: falhas de DEX_SELL e DEX_BUY são contadas separadamente
+    // para evitar que reverts de uma direção entrem em cooldown na outra.
+    @Volatile private var sellReverts            = 0
+    @Volatile private var buyReverts             = 0
+    @Volatile private var sellCooldownUntil      = 0L
+    @Volatile private var buyCooldownUntil       = 0L
+    // Cooldown global P&L (detecta prejuízo acumulado — afeta ambas direções)
     @Volatile private var cooldownUntil          = 0L
     @Volatile private var lastCexBaseRefreshMs   = 0L
     @Volatile private var lastCexQuoteRefreshMs  = 0L
@@ -89,6 +97,9 @@ open class ArbEngine(
         private val HUNDRED     = BigDecimal("100")
 
         private const val LIQUIDITY_TTL_MS = 30_000L
+
+        /** Buffer padrão de saldo CEX quando o par não define cexBalanceBufferPct. */
+        val DEFAULT_CEX_BALANCE_BUFFER = BigDecimal("1.005")
     }
 
     fun evaluate() {
@@ -96,7 +107,9 @@ open class ArbEngine(
         if (now < cooldownUntil) return
         if (now - lastTradeTime < cooldownBetweenTradesMs) return
 
-        val bookDepth = cex.getOrderBookDepth(pair.cexTradingProductId, levels = 10)
+        // Tenta book em cache WebSocket (sub-ms); fallback REST se cache stale/ausente.
+        val bookDepth = orderBookFeed.getOrderBook(pair.cexTradingProductId)
+            ?: cex.getOrderBookDepth(pair.cexTradingProductId, levels = 10)
         val cexBid = bookDepth.bestBid
         val cexAsk = bookDepth.bestAsk
         if (cexBid <= BigDecimal.ZERO || cexAsk <= BigDecimal.ZERO) {
@@ -111,6 +124,11 @@ open class ArbEngine(
             ?: run { logSkipIfDue("NO_DEX_PRICE", "preço DEX indisponível — sem dado WebSocket nem RPC"); return }
 
         val direction = TradeDirection.from(cexMidPrice, dexPrice)
+
+        // Cooldown direcional: DEX_SELL e DEX_BUY têm contadores independentes de reverts
+        val directionCooldown = if (direction == TradeDirection.DEX_SELL) sellCooldownUntil else buyCooldownUntil
+        if (now < directionCooldown) return
+
         val cexExecutionPrice = when (direction) {
             TradeDirection.DEX_SELL -> cexAsk  // vamos COMPRAR na CEX, pagamos o Ask
             TradeDirection.DEX_BUY  -> cexBid  // vamos VENDER na CEX, recebemos o Bid
@@ -341,14 +359,14 @@ open class ArbEngine(
                     sizeBase = effectiveTradeSizeBase.toPlainString(),
                     error = TradeError(reason = e.message ?: "Unknown Error"),
                 )))
-                consecutiveReverts++
-                checkKillSwitch()
+                if (direction == TradeDirection.DEX_SELL) sellReverts++ else buyReverts++
+                checkKillSwitch(direction)
                 return
             }
 
             when {
                 hedgeResult.success && !hedgeResult.splitFill -> {
-                    consecutiveReverts = 0
+                    if (direction == TradeDirection.DEX_SELL) sellReverts = 0 else buyReverts = 0
                     pairInventory.refreshBalances()
                     log.info("[{}] lockedSpread={}%  net=\${}  cexOrder={}",
                         pair.id, hedgeResult.lockedSpreadPct,
@@ -388,8 +406,8 @@ open class ArbEngine(
                     log.warn("[{}] Split fill — DEX confirmado, CEX não preenchido.", pair.id)
                 }
                 else -> {
-                    consecutiveReverts++
-                    checkKillSwitch()
+                    if (direction == TradeDirection.DEX_SELL) sellReverts++ else buyReverts++
+                    checkKillSwitch(direction)
                 }
             }
         } finally {
@@ -571,14 +589,22 @@ open class ArbEngine(
         }
     }
 
-    private fun checkKillSwitch() {
-        if (consecutiveReverts >= maxReverts) {
-            cooldownUntil = System.currentTimeMillis() + cooldownMin * 60_000L
-            log.warn("[{}] COOLDOWN: {} falhas consecutivas. Pausando {} min.",
-                pair.id, consecutiveReverts, cooldownMin)
-            consecutiveReverts = 0
-        } else if (consecutiveReverts >= 3) {
-            log.warn("[{}] {} falhas consecutivas — verifique slippage.", pair.id, consecutiveReverts)
+    private fun checkKillSwitch(direction: TradeDirection) {
+        val reverts = if (direction == TradeDirection.DEX_SELL) sellReverts else buyReverts
+        if (reverts >= maxReverts) {
+            val until = System.currentTimeMillis() + cooldownMin * 60_000L
+            if (direction == TradeDirection.DEX_SELL) {
+                sellCooldownUntil = until
+                sellReverts = 0
+            } else {
+                buyCooldownUntil = until
+                buyReverts = 0
+            }
+            log.warn("[{}] COOLDOWN[{}]: {} falhas consecutivas. Pausando {} min.",
+                pair.id, direction.label, reverts, cooldownMin)
+        } else if (reverts >= 3) {
+            log.warn("[{}] {} falhas consecutivas [{}] — verifique slippage.",
+                pair.id, reverts, direction.label)
         }
     }
 
@@ -596,10 +622,10 @@ open class ArbEngine(
                 }
                 val snap = cexInventory.snapshot() ?: return false
                 val required = tradeSizeBase.multiply(cexAsk)
-                    .multiply(BigDecimal("1.01")) // buffer de saldo: garante USDT disponível
-                                                  // considerando variação de preço entre verificação e execução.
-                                                  // NÃO confundir com CEX_BUY_BUFFER (removido):
-                                                  // este não infla a ordem, apenas verifica se a conta tem margem.
+                    // Buffer configurável por par: garante USDT disponível considerando variação
+                    // de preço entre verificação e execução. NÃO infla a ordem CEX.
+                    // null → DEFAULT_CEX_BALANCE_BUFFER (0.5%). Veja PairConfig.cexBalanceBufferPct.
+                    .multiply(pair.cexBalanceBufferPct ?: DEFAULT_CEX_BALANCE_BUFFER)
                     .add(pair.minCexQuoteReserve)
                     .setScale(2, RoundingMode.HALF_UP)
                 val ok = snap.usdBalance >= required

@@ -13,6 +13,7 @@ import com.uniswap.lab.core.inventory.PairInventoryService
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
 import com.uniswap.lab.core.service.TelegramNotifier
 import com.uniswap.lab.domain.models.PairConfig
+import com.uniswap.lab.monitor.OkxOrderBookFeed
 import com.uniswap.lab.monitor.OkxPriceFeed
 import com.uniswap.lab.monitor.UniswapDexPriceFeed
 import java.math.BigDecimal
@@ -43,6 +44,7 @@ class AltArbEngine(
     cexInventory:            CexInventoryService,
     priceFeed:               OkxPriceFeed,
     dexFeed:                 UniswapDexPriceFeed,
+    orderBookFeed:           OkxOrderBookFeed,
     metrics:                 ArbitrageMetrics,
     telegram:                TelegramNotifier,
     objectMapper:            ObjectMapper,
@@ -62,6 +64,7 @@ class AltArbEngine(
     cexInventory            = cexInventory,
     priceFeed               = priceFeed,
     dexFeed                 = dexFeed,
+    orderBookFeed           = orderBookFeed,
     metrics                 = metrics,
     telegram                = telegram,
     objectMapper            = objectMapper,

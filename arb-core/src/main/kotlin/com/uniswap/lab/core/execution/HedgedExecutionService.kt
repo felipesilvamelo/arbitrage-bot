@@ -54,11 +54,13 @@ class HedgedExecutionService(
     private val log = LoggerFactory.getLogger(HedgedExecutionService::class.java)
 
     companion object {
-        private val WEI_PER_ETH       = BigDecimal("1e18")
-        private val GAS_ESTIMATE      = ExecutionService.GAS_ESTIMATE
-        private val HUNDRED           = BigDecimal("100")
+        private val WEI_PER_ETH           = BigDecimal("1e18")
+        private val GAS_ESTIMATE          = ExecutionService.GAS_ESTIMATE
+        private val HUNDRED               = BigDecimal("100")
         private const val CEX_RETRY_COUNT = 3
         private val CEX_RETRY_DELAYS_MS   = longArrayOf(100L, 300L, 900L)
+        /** Threshold padrão de self-arb quando o par não define selfArbThresholdPct. */
+        val DEFAULT_SELF_ARB_THRESHOLD    = BigDecimal("0.02")
     }
 
     private val GAS_PRICE: BigInteger by lazy {
@@ -112,6 +114,7 @@ class HedgedExecutionService(
         ))
 
         // Passo 2+3: Executa DEX de forma síncrona e aguarda confirmação on-chain
+        val dexStart  = System.currentTimeMillis()
         val dexResult = try {
             dex.executePairTrade(
                 pair            = pair,
@@ -138,9 +141,11 @@ class HedgedExecutionService(
                 poolFeeUsd   = BigDecimal.ZERO,
                 netProfitUsd = BigDecimal.ZERO,
                 latencyMs    = System.currentTimeMillis() - tradeStart,
+                dexLatencyMs = System.currentTimeMillis() - dexStart,
             ))
             return HedgeResult(success = false)
         }
+        val dexLatencyMs = System.currentTimeMillis() - dexStart
 
         // Passo 4: DEX falhou — NÃO entra na CEX
         if (!dexResult.success) {
@@ -162,6 +167,7 @@ class HedgedExecutionService(
                 poolFeeUsd   = BigDecimal.ZERO,
                 netProfitUsd = BigDecimal.ZERO,
                 latencyMs    = System.currentTimeMillis() - tradeStart,
+                dexLatencyMs = dexLatencyMs,
             ))
             return HedgeResult(success = false, dexTxHash = dexResult.txHash)
         }
@@ -176,6 +182,7 @@ class HedgedExecutionService(
         val confirmedAmount = dexResult.actualOutputAmount ?: amount
 
         // Passo 6: Executa CEX com amount exato
+        val cexStart: Long = System.currentTimeMillis()
         var cexResult: CexOrderResult? = try {
             val baseSize  = if (cexSide == "SELL")
                 confirmedAmount.setScale(pair.cexBaseDecimals, RoundingMode.DOWN)
@@ -199,6 +206,7 @@ class HedgedExecutionService(
         if (cexResult == null) {
             cexResult = executeCexWithRetry(pair, cexSide, confirmedAmount, expectedFillPrice, clientOrderId)
         }
+        val cexLatencyMs = System.currentTimeMillis() - cexStart
 
         // Atualiza journal: filled=true após fill confirmado
         if (cexResult != null && cexResult.filled) {
@@ -230,6 +238,8 @@ class HedgedExecutionService(
                 netProfitUsd = BigDecimal.ZERO,
                 latencyMs    = System.currentTimeMillis() - tradeStart,
                 cexExhausted = (cexResult == null),
+                dexLatencyMs = dexLatencyMs,
+                cexLatencyMs = cexLatencyMs,
             ))
             return HedgeResult(success = true, dexTxHash = dexTxHash, cexOrderId = orderId, splitFill = true)
         }
@@ -264,7 +274,7 @@ class HedgedExecutionService(
             cexReceivedUsd.subtract(dexPaidUsd).subtract(gasCostUsd).setScale(4, RoundingMode.HALF_UP)
         }
 
-        // Verifica self-arbitrage após confirmação — alerta se fill divergiu >2% do mercado atual
+        // Verifica self-arbitrage após confirmação — threshold configurável por par (default 2%)
         val selfArbDetected = detectSelfArbitrage(pair, cexResult, direction)
 
         val latencyMs = System.currentTimeMillis() - tradeStart
@@ -295,6 +305,8 @@ class HedgedExecutionService(
             netProfitUsd    = netProfitUsd,
             latencyMs       = latencyMs,
             selfArbDetected = selfArbDetected,
+            dexLatencyMs    = dexLatencyMs,
+            cexLatencyMs    = cexLatencyMs,
         ))
 
         return HedgeResult(
@@ -320,11 +332,11 @@ class HedgedExecutionService(
      * @return true se self-arbitrage detectado
      */
     internal fun detectSelfArbitrage(
-        pair:         PairConfig,
-        cexResult:    CexOrderResult,
-        direction:    TradeDirection,
-        thresholdPct: BigDecimal = BigDecimal("0.02"),
+        pair:      PairConfig,
+        cexResult: CexOrderResult,
+        direction: TradeDirection,
     ): Boolean {
+        val effectiveThreshold = pair.selfArbThresholdPct ?: DEFAULT_SELF_ARB_THRESHOLD
         val (bid, ask) = try {
             cex.getBestBidAsk(pair.cexTradingProductId)
         } catch (e: Exception) {
@@ -342,7 +354,7 @@ class HedgedExecutionService(
             .subtract(marketPrice).abs()
             .divide(marketPrice, 8, RoundingMode.HALF_UP)
 
-        return if (fillVsMarket > thresholdPct) {
+        return if (fillVsMarket > effectiveThreshold) {
             log.error(
                 "[HEDGE][{}] SELF_ARBITRAGE_DETECTED — fill={} market_now={} divergencia={}% " +
                 "Lucro reportado pode ser ficticio.",

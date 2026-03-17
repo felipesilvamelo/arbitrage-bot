@@ -44,4 +44,8 @@ data class TradeResultEvent(
     val selfArbDetected: Boolean = false,
     /** true se todos os [CEX_RETRY_COUNT] retries foram esgotados sem fill (split fill). */
     val cexExhausted:    Boolean = false,
+    /** Latência da leg DEX: tempo entre início do broadcast e confirmação on-chain (null em FAILED). */
+    val dexLatencyMs:    Long?   = null,
+    /** Latência da leg CEX: tempo entre envio da primeira ordem e confirmação do fill (null em FAILED). */
+    val cexLatencyMs:    Long?   = null,
 )

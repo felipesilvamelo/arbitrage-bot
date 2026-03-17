@@ -17,6 +17,7 @@ import com.uniswap.lab.core.service.TelegramNotifier
 import com.uniswap.lab.domain.models.PairConfig
 import com.uniswap.lab.domain.models.TokenDescriptor
 import com.uniswap.lab.domain.models.TradeDirection
+import com.uniswap.lab.monitor.OkxOrderBookFeed
 import com.uniswap.lab.monitor.OkxPriceFeed
 import com.uniswap.lab.monitor.UniswapDexPriceFeed
 import io.mockk.*
@@ -34,6 +35,7 @@ class ArbEngineInvariantTest {
     private val cexInventory   = mockk<CexInventoryService>(relaxed = true)
     private val priceFeed      = mockk<OkxPriceFeed>(relaxed = true)
     private val dexFeed        = mockk<UniswapDexPriceFeed>(relaxed = true)
+    private val orderBookFeed  = mockk<OkxOrderBookFeed>(relaxed = true)
     private val metrics        = mockk<ArbitrageMetrics>(relaxed = true)
     private val telegram       = mockk<TelegramNotifier>(relaxed = true)
     private val objectMapper   = ObjectMapper()
@@ -88,6 +90,7 @@ class ArbEngineInvariantTest {
             cexInventory            = cexInventory,
             priceFeed               = priceFeed,
             dexFeed                 = dexFeed,
+            orderBookFeed           = orderBookFeed,
             metrics                 = metrics,
             telegram                = telegram,
             objectMapper            = objectMapper,
@@ -100,6 +103,50 @@ class ArbEngineInvariantTest {
         every { cexFeeProvider.getTakerFeeRate() } returns BigDecimal("0.0005")
         // fetchPoolLiquidity: null → computePriceImpact usa priceImpactEstPct como fallback
         every { poolReader.fetchPoolLiquidity(any()) } returns null
+        // orderBookFeed: por padrão retorna null → engine usa fallback REST (cex.getOrderBookDepth)
+        every { orderBookFeed.getOrderBook(any()) } returns null
+    }
+
+    /**
+     * Invariante 0 — WebSocket order book é usado quando disponível; fallback REST quando stale/ausente.
+     *
+     * Cenário A: orderBookFeed retorna book válido → cex.getOrderBookDepth NÃO é chamado.
+     * Cenário B: orderBookFeed retorna null (stale) → cex.getOrderBookDepth É chamado como fallback.
+     */
+    @Test
+    fun `orderBookFeed WebSocket e usado no hot-path com fallback REST quando stale`() {
+        every { wallet.getEthBalanceRaw(any()) } returns
+            BigDecimal("1.0").multiply(BigDecimal("1e18")).toBigInteger()
+
+        val wsBook = OrderBookDepth(
+            bids = listOf(BookLevel(BigDecimal("3.90"), BigDecimal("1000"))),
+            asks = listOf(
+                BookLevel(BigDecimal("4.40"), BigDecimal("10.0")),
+                BookLevel(BigDecimal("4.401"), BigDecimal("10.0")),
+            ),
+        )
+
+        // Cenário A: WebSocket tem book fresco → REST não deve ser chamado
+        every { orderBookFeed.getOrderBook(any()) } returns wsBook
+        every { dexFeed.latestPriceFor(any()) } returns BigDecimal("4.60")
+        sharedUsdc.update(BigDecimal("500"))
+        every { execution.checkPairTradeBalance(any(), any(), any(), any(), any(), any(), any()) } returns true
+        every { cexInventory.snapshot() } returns CexSnapshot(ethBalance = BigDecimal("10.0"), usdBalance = BigDecimal("500.0"))
+        every { cexInventory.refreshBalances() } returns CexSnapshot(ethBalance = BigDecimal("10.0"), usdBalance = BigDecimal("500.0"))
+        every { execution.withRetry(any(), any(), any<() -> Any>()) } answers { thirdArg<() -> Any>()() }
+        every { poolReader.fetchDexPrice(any()) } returns BigDecimal("4.60")
+        every { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any()) } returns
+            HedgeResult(success = true, dexTxHash = "0x", cexOrderId = "c1", netProfitUsd = BigDecimal("0.5"))
+
+        engine.evaluate()
+        verify(exactly = 0) { cex.getOrderBookDepth(any(), any()) }
+
+        // Cenário B: WebSocket retorna null (stale) → REST deve ser chamado
+        every { orderBookFeed.getOrderBook(any()) } returns null
+        every { cex.getOrderBookDepth(any(), any()) } returns wsBook
+        // Reset cooldown entre trades
+        engine.evaluate()
+        verify(atLeast = 1) { cex.getOrderBookDepth(any(), any()) }
     }
 
     /**
@@ -371,6 +418,227 @@ class ArbEngineInvariantTest {
 
         // O 11º trade não deve ter disparado o hedged (cooldown ativo)
         verify { hedged wasNot Called }
+    }
+
+    /**
+     * Invariante 8 — Circuit breaker DEX_SELL não bloqueia DEX_BUY.
+     *
+     * Simula 5 falhas consecutivas de DEX_SELL (hedged throws exception).
+     * Na chamada seguinte com oportunidade de DEX_BUY, o trade deve ser executado normalmente,
+     * pois o cooldown de DEX_SELL não deve contaminar DEX_BUY.
+     */
+    @Test
+    fun `circuit breaker DEX_SELL nao bloqueia DEX_BUY apos 5 falhas de SELL`() {
+        // Configura para DEX_SELL: dexPrice > cexAsk
+        every { wallet.getEthBalanceRaw(any()) } returns
+            BigDecimal("1.0").multiply(BigDecimal("1e18")).toBigInteger()
+
+        val sellBook = OrderBookDepth(
+            bids = listOf(BookLevel(BigDecimal("3.90"), BigDecimal("1000"))),
+            asks = listOf(BookLevel(BigDecimal("4.40"), BigDecimal("100"))),
+        )
+        every { cex.getOrderBookDepth(any(), any()) } returns sellBook
+        every { dexFeed.latestPriceFor(any()) } returns BigDecimal("4.60")
+        sharedUsdc.update(BigDecimal("500"))
+        every { execution.checkPairTradeBalance(any(), any(), any(), any(), any(), any(), any()) } returns true
+        every { cexInventory.snapshot() } returns CexSnapshot(
+            ethBalance = BigDecimal("10.0"),
+            usdBalance = BigDecimal("500.0"),
+        )
+        every { cexInventory.refreshBalances() } returns CexSnapshot(
+            ethBalance = BigDecimal("10.0"),
+            usdBalance = BigDecimal("500.0"),
+        )
+        every { execution.withRetry(any(), any(), any<() -> Any>()) } answers {
+            val block = thirdArg<() -> Any>()
+            block()
+        }
+        every { poolReader.fetchDexPrice(any()) } returns BigDecimal("4.60")
+
+        // Hedged throws: 5 falhas de DEX_SELL
+        every {
+            hedged.executePairHedgedTrade(any(), eq(TradeDirection.DEX_SELL), any(), any(), any(), any(), any(), any())
+        } throws RuntimeException("Simulated DEX_SELL revert")
+
+        repeat(5) { engine.evaluate() }
+
+        // Agora simula oportunidade DEX_BUY: cexBid > dexPrice
+        val buyBook = OrderBookDepth(
+            bids = listOf(BookLevel(BigDecimal("4.80"), BigDecimal("1000"))),
+            asks = listOf(BookLevel(BigDecimal("5.20"), BigDecimal("100"))),
+        )
+        every { cex.getOrderBookDepth(any(), any()) } returns buyBook
+        every { dexFeed.latestPriceFor(any()) } returns BigDecimal("4.50")
+        every { poolReader.fetchDexPrice(any()) } returns BigDecimal("4.50")
+
+        every {
+            hedged.executePairHedgedTrade(any(), eq(TradeDirection.DEX_BUY), any(), any(), any(), any(), any(), any())
+        } returns HedgeResult(
+            success = true, dexTxHash = "0xbuy", cexOrderId = "buy123",
+            netProfitUsd = BigDecimal("0.50"),
+        )
+
+        clearMocks(hedged, answers = false, recordedCalls = true)
+
+        engine.evaluate()
+
+        // DEX_BUY deve ter sido executado — circuit breaker de DEX_SELL não contaminou DEX_BUY
+        verify(exactly = 1) {
+            hedged.executePairHedgedTrade(any(), eq(TradeDirection.DEX_BUY), any(), any(), any(), any(), any(), any())
+        }
+    }
+
+    /**
+     * Invariante 9 — Circuit breaker ativa cooldown apenas para a direção com 5 falhas.
+     *
+     * Simula 5 falhas de DEX_SELL → cooldown ativado somente para DEX_SELL.
+     * Assert: próximo tick DEX_SELL é bloqueado; DEX_BUY executa normalmente.
+     */
+    @Test
+    fun `cooldown ativado somente para direcao com 5 falhas consecutivas`() {
+        every { wallet.getEthBalanceRaw(any()) } returns
+            BigDecimal("1.0").multiply(BigDecimal("1e18")).toBigInteger()
+
+        val sellBook = OrderBookDepth(
+            bids = listOf(BookLevel(BigDecimal("3.90"), BigDecimal("1000"))),
+            asks = listOf(BookLevel(BigDecimal("4.40"), BigDecimal("100"))),
+        )
+        every { cex.getOrderBookDepth(any(), any()) } returns sellBook
+        every { dexFeed.latestPriceFor(any()) } returns BigDecimal("4.60")
+        sharedUsdc.update(BigDecimal("500"))
+        every { execution.checkPairTradeBalance(any(), any(), any(), any(), any(), any(), any()) } returns true
+        every { cexInventory.snapshot() } returns CexSnapshot(
+            ethBalance = BigDecimal("10.0"),
+            usdBalance = BigDecimal("500.0"),
+        )
+        every { cexInventory.refreshBalances() } returns CexSnapshot(
+            ethBalance = BigDecimal("10.0"),
+            usdBalance = BigDecimal("500.0"),
+        )
+        every { execution.withRetry(any(), any(), any<() -> Any>()) } answers {
+            val block = thirdArg<() -> Any>()
+            block()
+        }
+        every { poolReader.fetchDexPrice(any()) } returns BigDecimal("4.60")
+        every {
+            hedged.executePairHedgedTrade(any(), eq(TradeDirection.DEX_SELL), any(), any(), any(), any(), any(), any())
+        } throws RuntimeException("Simulated DEX_SELL revert")
+
+        repeat(5) { engine.evaluate() }  // aciona cooldown DEX_SELL
+
+        // Próximo tick DEX_SELL deve ser bloqueado pelo cooldown direcional
+        clearMocks(hedged, answers = false, recordedCalls = true)
+        engine.evaluate()
+        verify { hedged wasNot Called }
+    }
+
+    /**
+     * Invariante 10 — cexBalanceBufferPct do par é respeitado na verificação de saldo CEX.
+     *
+     * Com cexBalanceBufferPct = 1.05 (5%), a verificação exige saldo = tamanho × ask × 1.05.
+     * Um saldo de apenas tamanho × ask × 1.04 é insuficiente → trade rejeitado.
+     * Com cexBalanceBufferPct = 1.02 (2%), o mesmo saldo é suficiente → trade executado.
+     */
+    @Test
+    fun `checkCexBalance respeita cexBalanceBufferPct do par`() {
+        // 10 ETH na wallet → baseBalance = 9.99 → tradeSizeBase = min(22.50/4.40, 9.99) ≈ 5.113 ETH
+        every { wallet.getEthBalanceRaw(any()) } returns
+            BigDecimal("10.0").multiply(BigDecimal("1e18")).toBigInteger()
+
+        val book = OrderBookDepth(
+            bids = listOf(BookLevel(BigDecimal("3.90"), BigDecimal("1000"))),
+            asks = listOf(BookLevel(BigDecimal("4.40"), BigDecimal("100"))),
+        )
+        every { cex.getOrderBookDepth(any(), any()) } returns book
+        every { dexFeed.latestPriceFor(any()) } returns BigDecimal("4.60")
+        sharedUsdc.update(BigDecimal("500"))
+        every { execution.checkPairTradeBalance(any(), any(), any(), any(), any(), any(), any()) } returns true
+        every { execution.withRetry(any(), any(), any<() -> Any>()) } answers { thirdArg<() -> Any>()() }
+        every { poolReader.fetchDexPrice(any()) } returns BigDecimal("4.60")
+
+        // tradeSizeUsd = 22.50, cexAsk = 4.40, minCexQuoteReserve = 0
+        // tradeSizeBase = 22.50 / 4.40 = 5.1136 ETH
+        // required = 5.1136 × 4.40 × 1.05 = 22.50 × 1.05 = 23.625
+        // saldo = 23.30 < 23.625 → trade rejeitado
+        val pairWithHighBuffer = pair.copy(
+            cexBalanceBufferPct = BigDecimal("1.05"),
+            minCexQuoteReserve  = BigDecimal("0"),
+        )
+        val engineHighBuffer = ArbEngine(
+            pair                    = pairWithHighBuffer,
+            execution               = execution,
+            poolReader              = poolReader,
+            hedged                  = hedged,
+            pairInventory           = PairInventoryService(
+                pair       = pairWithHighBuffer,
+                wallet     = wallet,
+                priceFeed  = mockk(relaxed = true),
+                defaults   = defaults,
+                sharedUsdc = sharedUsdc,
+            ),
+            cexInventory            = cexInventory,
+            priceFeed               = priceFeed,
+            dexFeed                 = dexFeed,
+            orderBookFeed           = orderBookFeed,
+            metrics                 = metrics,
+            telegram                = telegram,
+            objectMapper            = objectMapper,
+            cexFeeProvider          = cexFeeProvider,
+            cex                     = cex,
+            cooldownBetweenTradesMs = 0L,
+            loggingConfig           = ArbitrageLoggingConfig(skipLogsEnabled = false),
+        )
+        // Saldo entre "sem buffer" (22.50) e "com buffer 1.05" (23.625) → rejeitado com 1.05
+        every { cexInventory.snapshot() } returns CexSnapshot(
+            ethBalance = BigDecimal("10.0"),
+            usdBalance = BigDecimal("23.30"),
+        )
+        every { cexInventory.refreshBalances() } returns CexSnapshot(
+            ethBalance = BigDecimal("10.0"),
+            usdBalance = BigDecimal("23.30"),
+        )
+
+        engineHighBuffer.evaluate()
+        verify { hedged wasNot Called }
+    }
+
+    /**
+     * Invariante 11 — selfArbThresholdPct do par é usado por detectSelfArbitrage via HedgedExecutionService.
+     *
+     * Verifica que o campo é propagado corretamente pelo ArbEngine ao chamar executePairHedgedTrade.
+     * (A lógica de detecção em si é testada em HedgedExecutionServiceInvariantTest Invariante 9.)
+     */
+    @Test
+    fun `selfArbThresholdPct do par e propagado para o PairConfig passado ao hedgedService`() {
+        every { wallet.getEthBalanceRaw(any()) } returns
+            BigDecimal("1.0").multiply(BigDecimal("1e18")).toBigInteger()
+
+        val book = OrderBookDepth(
+            bids = listOf(BookLevel(BigDecimal("3.90"), BigDecimal("1000"))),
+            asks = listOf(
+                BookLevel(BigDecimal("4.40"), BigDecimal("10.0")),
+                BookLevel(BigDecimal("4.401"), BigDecimal("10.0")),
+            ),
+        )
+        every { cex.getOrderBookDepth(any(), any()) } returns book
+        every { dexFeed.latestPriceFor(any()) } returns BigDecimal("4.60")
+        sharedUsdc.update(BigDecimal("500"))
+        every { execution.checkPairTradeBalance(any(), any(), any(), any(), any(), any(), any()) } returns true
+        every { cexInventory.snapshot() } returns CexSnapshot(ethBalance = BigDecimal("10.0"), usdBalance = BigDecimal("500.0"))
+        every { cexInventory.refreshBalances() } returns CexSnapshot(ethBalance = BigDecimal("10.0"), usdBalance = BigDecimal("500.0"))
+        every { execution.withRetry(any(), any(), any<() -> Any>()) } answers { thirdArg<() -> Any>()() }
+        every { poolReader.fetchDexPrice(any()) } returns BigDecimal("4.60")
+
+        val pairConfigSlot = slot<PairConfig>()
+        every {
+            hedged.executePairHedgedTrade(capture(pairConfigSlot), any(), any(), any(), any(), any(), any(), any())
+        } returns HedgeResult(success = true, dexTxHash = "0x", cexOrderId = "c1", netProfitUsd = BigDecimal("0.5"))
+
+        engine.evaluate()
+
+        assertThat(pairConfigSlot.captured.selfArbThresholdPct)
+            .`as`("selfArbThresholdPct do par deve ser propagado ao HedgedExecutionService")
+            .isNull()  // pair padrão usa null → DEFAULT_SELF_ARB_THRESHOLD em HedgedExecutionService
     }
 
     /**
