@@ -19,6 +19,8 @@ import com.uniswap.lab.domain.models.TradeDirection
 import com.uniswap.lab.domain.models.TradeError
 import com.uniswap.lab.domain.models.TradeEvent
 import com.uniswap.lab.domain.models.TradeMetrics
+import com.uniswap.lab.cex.CexRouter
+import com.uniswap.lab.monitor.BinanceOrderBookFeed
 import com.uniswap.lab.monitor.OkxOrderBookFeed
 import com.uniswap.lab.monitor.OkxPriceFeed
 import com.uniswap.lab.monitor.UniswapDexPriceFeed
@@ -59,6 +61,13 @@ open class ArbEngine(
     private val cooldownBetweenTradesMs: Long       = 3_000L,
     private val gasPriceGwei:           Double     = 0.1,
     private val loggingConfig:          ArbitrageLoggingConfig = ArbitrageLoggingConfig(),
+    // ── Smart Order Routing (opcionais — null = SOR desabilitado) ─────────────
+    /** Router CEX: seleciona melhor exchange por bid/ask real. null = usa apenas OKX. */
+    protected val cexRouter:             CexRouter?          = null,
+    /** Cliente da CEX secundária (ex: Binance). null = sem routing multi-CEX. */
+    protected val secondaryCexClient:    CexTradeClient?     = null,
+    /** Feed de order book da CEX secundária. null = fallback REST. */
+    protected val secondaryOrderBookFeed: BinanceOrderBookFeed? = null,
 ) {
     private val log = LoggerFactory.getLogger(this::class.java)
 
@@ -117,24 +126,95 @@ open class ArbEngine(
         // Tenta book em cache WebSocket (sub-ms); fallback REST se cache stale/ausente.
         val bookDepth = orderBookFeed.getOrderBook(pair.cexTradingProductId)
             ?: cex.getOrderBookDepth(pair.cexTradingProductId, levels = 10)
-        val cexBid = bookDepth.bestBid
-        val cexAsk = bookDepth.bestAsk
+        var cexBid = bookDepth.bestBid
+        var cexAsk = bookDepth.bestAsk
         if (cexBid <= BigDecimal.ZERO || cexAsk <= BigDecimal.ZERO) {
             logSkipIfDue("NO_CEX_BOOK", "book CEX indisponível ou vazio")
             return
         }
         val cexMidPrice = cexBid.add(cexAsk).divide(BigDecimal.TWO, 8, RoundingMode.HALF_UP)
 
-        val start    = System.currentTimeMillis()
-        val dexPrice = dexFeed.latestPriceFor(pair)
-            ?: execution.withRetry("fetchDexPrice[${pair.id}]") { poolReader.fetchDexPrice(pair) }
-            ?: run { logSkipIfDue("NO_DEX_PRICE", "preço DEX indisponível — sem dado WebSocket nem RPC"); return }
+        val start = System.currentTimeMillis()
 
-        val direction = TradeDirection.from(cexMidPrice, dexPrice)
+        // ── Smart Order Routing — DEX: seleciona fee tier com melhor spread líquido ──
+        // effectivePair pode ter poolFee/poolTickSpacing diferente do par configurado.
+        var effectivePair: PairConfig = pair
+        val dexPrice: BigDecimal
+        val direction: TradeDirection
+
+        if (pair.multiFeeEnabled) {
+            val poolOffers = poolReader.fetchAllActivePrices(pair)
+            if (poolOffers.isEmpty()) {
+                logSkipIfDue("NO_DEX_PRICE", "nenhuma pool V4 ativa — multi-fee SOR vazio para ${pair.id}")
+                return
+            }
+            // Para cada pool, calcula spread líquido em ambas as direções (considerando pool fee)
+            // DEX_SELL: recebemos price*(1-feePct) na DEX, pagamos cexAsk na CEX → lucro se diff > 0
+            // DEX_BUY:  pagamos price*(1+feePct) na DEX, recebemos cexBid na CEX → lucro se diff > 0
+            val FEE_SCALE = BigDecimal("1000000")
+            data class PoolNetOffer(val feeTier: Int, val tickSpacing: Int, val price: BigDecimal,
+                                    val direction: TradeDirection, val netSpread: BigDecimal)
+            val best = poolOffers.flatMap { offer ->
+                val feePct = BigDecimal(offer.feeTier).divide(FEE_SCALE, 8, RoundingMode.HALF_UP)
+                val sellSpread = offer.price.multiply(BigDecimal.ONE.subtract(feePct)).subtract(cexAsk)
+                val buySpread  = cexBid.subtract(offer.price.multiply(BigDecimal.ONE.add(feePct)))
+                listOf(
+                    PoolNetOffer(offer.feeTier, offer.tickSpacing, offer.price, TradeDirection.DEX_SELL, sellSpread),
+                    PoolNetOffer(offer.feeTier, offer.tickSpacing, offer.price, TradeDirection.DEX_BUY,  buySpread),
+                )
+            }.filter { it.netSpread > BigDecimal.ZERO }
+             .maxByOrNull { it.netSpread }
+
+            if (best == null) {
+                logSkipIfDue("NO_SPREAD_MULTI", "nenhuma pool V4 com spread positivo após taxa de pool [${pair.id}]")
+                return
+            }
+            dexPrice      = best.price
+            direction     = best.direction
+            effectivePair = pair.copy(poolFee = best.feeTier, poolTickSpacing = best.tickSpacing)
+            log.debug("[SOR-DEX][{}] fee={}bps  spread={}%  dir={}",
+                pair.id, best.feeTier / 100,
+                best.netSpread.multiply(BigDecimal("100")).setScale(4, RoundingMode.HALF_UP),
+                best.direction.label)
+        } else {
+            dexPrice  = dexFeed.latestPriceFor(pair)
+                ?: execution.withRetry("fetchDexPrice[${pair.id}]") { poolReader.fetchDexPrice(pair) }
+                ?: run { logSkipIfDue("NO_DEX_PRICE", "preço DEX indisponível — sem dado WebSocket nem RPC"); return }
+            direction = TradeDirection.from(cexMidPrice, dexPrice)
+        }
 
         // Cooldown direcional: DEX_SELL e DEX_BUY têm contadores independentes de reverts
         val directionCooldown = if (direction == TradeDirection.DEX_SELL) sellCooldownUntil else buyCooldownUntil
         if (now < directionCooldown) return
+
+        // ── Smart Order Routing — CEX: seleciona exchange com melhor bid/ask real ─
+        // effectivePair recebe cexTradingProductId do vencedor para que
+        // HedgedExecutionService use o product ID correto ao submeter a ordem CEX.
+        var effectiveCexClient: CexTradeClient = cex
+        if (cexRouter != null && pair.cexSecondaryExchange != null && secondaryCexClient != null) {
+            val secondaryProductId = pair.cexSecondaryProductId ?: pair.cexTradingProductId
+            val secondaryBook = secondaryOrderBookFeed?.getOrderBook(secondaryProductId)
+                ?: runCatching { secondaryCexClient.getOrderBookDepth(secondaryProductId, levels = 10) }.getOrNull()
+            val candidates = buildList {
+                add(CexRouter.CexCandidate(cex, pair.cexTradingProductId, bookDepth))
+                if (secondaryBook != null &&
+                    secondaryBook.bestBid > BigDecimal.ZERO &&
+                    secondaryBook.bestAsk > BigDecimal.ZERO) {
+                    add(CexRouter.CexCandidate(secondaryCexClient, secondaryProductId, secondaryBook))
+                }
+            }
+            val winner = cexRouter.selectBest(direction, candidates)
+            if (winner != null && winner.productId != pair.cexTradingProductId) {
+                cexBid           = winner.orderBook.bestBid
+                cexAsk           = winner.orderBook.bestAsk
+                effectiveCexClient = winner.client
+                effectivePair    = effectivePair.copy(cexTradingProductId = winner.productId)
+                log.debug("[SOR-CEX][{}] roteado para {} (bid={} ask={})",
+                    pair.id, pair.cexSecondaryExchange,
+                    winner.orderBook.bestBid.setScale(4, RoundingMode.HALF_UP),
+                    winner.orderBook.bestAsk.setScale(4, RoundingMode.HALF_UP))
+            }
+        }
 
         val cexExecutionPrice = when (direction) {
             TradeDirection.DEX_SELL -> cexAsk  // vamos COMPRAR na CEX, pagamos o Ask
@@ -239,7 +319,7 @@ open class ArbEngine(
             .divide(WEI_PER_ETH, 18, RoundingMode.HALF_UP)
             .multiply(ethPriceUsd).setScale(4, RoundingMode.HALF_UP)
 
-        val poolFeePct = BigDecimal(pair.poolFee).divide(BigDecimal("1000000"), 8, RoundingMode.HALF_UP)
+        val poolFeePct = BigDecimal(effectivePair.poolFee).divide(BigDecimal("1000000"), 8, RoundingMode.HALF_UP)
         val poolFeeUsd = poolFeePct.multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
         val cexFeeUsd  = cexFeeProvider.getTakerFeeRate().multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
 
@@ -305,7 +385,7 @@ open class ArbEngine(
                 .setScale(4, RoundingMode.HALF_UP)
 
             val freshDexPrice = execution.withRetry("fetchDexPrice.guard[${pair.id}]") {
-                poolReader.fetchDexPrice(pair)
+                poolReader.fetchDexPrice(effectivePair)
             }
             if (freshDexPrice == null) {
                 log.warn("[{}] Guard: DEX price indisponível.", pair.id)
@@ -343,14 +423,14 @@ open class ArbEngine(
                                         else pairInventory.currentUsdcBalance().setScale(2, RoundingMode.HALF_UP).toPlainString(),
                     usdcAllowance     = "N/A",
                     dexPrice          = freshDexPrice.toPlainString(),
-                    poolFee           = pair.poolFee,
-                    poolTickSpacing   = pair.poolTickSpacing,
+                    poolFee           = effectivePair.poolFee,
+                    poolTickSpacing   = effectivePair.poolTickSpacing,
                 ),
             )))
 
             val hedgeResult = try {
                 hedged.executePairHedgedTrade(
-                    pair              = pair,
+                    pair              = effectivePair,
                     direction         = direction,
                     amount            = effectiveTradeSizeBase,
                     dexPrice          = freshDexPrice,
@@ -358,6 +438,7 @@ open class ArbEngine(
                     cexBid            = cexBid,
                     expectedFillPrice = expectedFillPrice,
                     expectedMetrics   = expectedMetrics,
+                    cexOverride       = effectiveCexClient.takeIf { it !== cex },
                 )
             } catch (e: Exception) {
                 log.error(objectMapper.writeValueAsString(TradeEvent(

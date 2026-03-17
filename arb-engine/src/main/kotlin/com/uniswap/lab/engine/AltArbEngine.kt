@@ -55,6 +55,9 @@ class AltArbEngine(
     cooldownBetweenTradesMs: Long       = 3_000L,
     gasPriceGwei:            Double     = 0.1,
     loggingConfig:           ArbitrageLoggingConfig = ArbitrageLoggingConfig(),
+    cexRouter:               com.uniswap.lab.cex.CexRouter?             = null,
+    secondaryCexClient:      CexTradeClient?                             = null,
+    secondaryOrderBookFeed:  com.uniswap.lab.monitor.BinanceOrderBookFeed? = null,
 ) : ArbEngine(
     pair                    = pair,
     execution               = execution,
@@ -75,6 +78,9 @@ class AltArbEngine(
     cooldownBetweenTradesMs = cooldownBetweenTradesMs,
     gasPriceGwei            = gasPriceGwei,
     loggingConfig           = loggingConfig,
+    cexRouter               = cexRouter,
+    secondaryCexClient      = secondaryCexClient,
+    secondaryOrderBookFeed  = secondaryOrderBookFeed,
 ) {
 
     /**

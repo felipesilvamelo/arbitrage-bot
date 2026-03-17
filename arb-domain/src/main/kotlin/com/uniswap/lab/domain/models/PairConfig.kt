@@ -156,6 +156,36 @@ data class PairConfig(
      * O valor mínimo razoável é 1.001 (0.1%); nunca use < 1.0 (underestima saldo necessário).
      */
     val cexBalanceBufferPct: BigDecimal? = null,
+
+    // ── Smart Order Routing — DEX ─────────────────────────────────────────────
+
+    /**
+     * Quando true, o [com.uniswap.lab.engine.ArbEngine] ignora [poolFee] fixo e escaneia
+     * todos os fee tiers V4 conhecidos (0.01%, 0.05%, 0.3%, 1%) a cada ciclo.
+     * Seleciona o fee tier com maior spread líquido (spread bruto − poolFee).
+     * Triplica ou mais as chances de capturar spreads em altcoins com liquidez fragmentada.
+     *
+     * false (padrão) = usa [poolFee] configurado no banco — comportamento original.
+     */
+    val multiFeeEnabled: Boolean = false,
+
+    // ── Smart Order Routing — CEX ─────────────────────────────────────────────
+
+    /**
+     * Nome da exchange secundária de CEX para routing (ex: "BINANCE").
+     * null = sem routing multi-CEX; usa apenas [cexTradingProductId] / exchange primária (OKX).
+     *
+     * Quando definido, o [com.uniswap.lab.engine.ArbEngine] compara o order book da exchange
+     * primária com o desta exchange a cada ciclo, e ataca a que oferece melhor bid/ask real.
+     * Requer que a exchange esteja habilitada via `arbitrage.exchanges.<nome>.enabled=true` no YAML.
+     */
+    val cexSecondaryExchange: String? = null,
+
+    /**
+     * Product ID nesta exchange secundária (ex: "UNIUSDT" para Binance).
+     * null = usa [cexTradingProductId] como fallback.
+     */
+    val cexSecondaryProductId: String? = null,
 ) {
     // ── Propriedades derivadas ────────────────────────────────────────────────
 

@@ -60,6 +60,11 @@ class PairConfigJpaEntity(
     @Column(precision = 10, scale = 6) val selfArbThresholdPct: BigDecimal? = null,
     @Column(precision = 10, scale = 6) val cexBalanceBufferPct: BigDecimal? = null,
 
+    // Smart Order Routing
+    val multiFeeEnabled: Boolean = false,
+    val cexSecondaryExchange: String? = null,
+    val cexSecondaryProductId: String? = null,
+
     val updatedAt: Instant,
 ) {
     fun toDomain(): PairConfig = PairConfig(
@@ -89,5 +94,8 @@ class PairConfigJpaEntity(
             ) else null,
         selfArbThresholdPct    = selfArbThresholdPct,
         cexBalanceBufferPct    = cexBalanceBufferPct,
+        multiFeeEnabled        = multiFeeEnabled,
+        cexSecondaryExchange   = cexSecondaryExchange,
+        cexSecondaryProductId  = cexSecondaryProductId,
     )
 }

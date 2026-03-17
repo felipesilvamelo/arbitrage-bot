@@ -1,8 +1,10 @@
 package com.uniswap.lab.app.config
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.uniswap.lab.cex.BinanceTradeClient
 import com.uniswap.lab.cex.CexFeeProvider
 import com.uniswap.lab.cex.CexInventoryService
+import com.uniswap.lab.cex.CexRouter
 import com.uniswap.lab.cex.CexTradeClient
 import com.uniswap.lab.core.blockchain.WalletManager
 import com.uniswap.lab.core.config.ArbitrageDefaults
@@ -18,6 +20,7 @@ import com.uniswap.lab.core.service.TelegramNotifier
 import com.uniswap.lab.domain.models.PairConfig
 import com.uniswap.lab.engine.AltArbEngine
 import com.uniswap.lab.engine.ArbEngine
+import com.uniswap.lab.monitor.BinanceOrderBookFeed
 import com.uniswap.lab.monitor.OkxOrderBookFeed
 import com.uniswap.lab.monitor.OkxPriceFeed
 import com.uniswap.lab.monitor.UniswapDexPriceFeed
@@ -30,6 +33,8 @@ import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
+import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 
@@ -54,6 +59,7 @@ import org.springframework.context.annotation.Configuration
  *  - `enabled: true`  → engine criado e agendado imediatamente
  */
 @Configuration
+@EnableConfigurationProperties(ExchangeProperties::class)
 class PairEngineConfig(
     private val pairProps:      PairConfigProvider,
     private val execution:      ExecutionService,
@@ -71,6 +77,7 @@ class PairEngineConfig(
     private val loggingConfig:  ArbitrageLoggingConfig,
     private val cexFeeProvider: CexFeeProvider,
     private val cexTradeClient: CexTradeClient,
+    private val exchangeProperties: ExchangeProperties,
     @Value("\${arbitrage.max-consecutive-reverts:5}")
     private val maxReverts: Int,
     @Value("\${arbitrage.cooldown-minutes:5}")
@@ -93,13 +100,31 @@ class PairEngineConfig(
     fun sharedUsdcReserve(): SharedUsdcReserve = SharedUsdcReserve()
 
     /**
+     * Binance trade client — criado apenas quando [ExchangeProperties.binance.enabled] = true.
+     * Instância única compartilhada por todos os pares que usam Binance como CEX secundária.
+     */
+    @Bean
+    @ConditionalOnProperty("arbitrage.exchanges.binance.enabled", havingValue = "true")
+    fun binanceTradeClient(): BinanceTradeClient {
+        val cfg = exchangeProperties.binance
+        require(cfg.apiKey.isNotBlank() && cfg.secretKey.isNotBlank()) {
+            "BINANCE_API_KEY e BINANCE_SECRET_KEY são obrigatórios quando binance.enabled=true"
+        }
+        log.info("[MULTI-PAR] Binance habilitada — instanciando BinanceTradeClient")
+        return BinanceTradeClient(cfg.apiKey, cfg.secretKey, objectMapper)
+    }
+
+    /**
      * Cria e agenda todos os engines ativos.
      *
      * Chamado após o contexto Spring estar completamente inicializado.
      * Se não houver pares ativos no YAML, retorna lista vazia (sem overhead).
      */
     @Bean
-    fun altArbEngines(sharedUsdc: SharedUsdcReserve): List<ArbEngine> {
+    fun altArbEngines(
+        sharedUsdc: SharedUsdcReserve,
+        binanceClient: BinanceTradeClient? = null,
+    ): List<ArbEngine> {
         val activePairs = pairProps.activePairs()
 
         // Registra todos os pares (ou lista vazia) e dispara a conexão WebSocket inicial.
@@ -132,6 +157,19 @@ class PairEngineConfig(
         // Valida que cada par ativo tem pool V4 real on-chain com fee tier correto
         validateActivePairPools(activePairs)
 
+        // Binance order book feed: criado uma única vez para todos os pares que usam Binance
+        val binancePairs = activePairs.filter {
+            it.cexSecondaryExchange == "BINANCE" && binanceClient != null
+        }
+        val binanceBookFeed: BinanceOrderBookFeed? = if (binancePairs.isNotEmpty() && binanceClient != null) {
+            val symbols = binancePairs.mapNotNull { it.cexSecondaryProductId }.distinct()
+            log.info("[MULTI-PAR] Iniciando BinanceOrderBookFeed para {}", symbols)
+            BinanceOrderBookFeed(symbols).also { it.connect() }
+        } else null
+
+        // CexRouter: BestBookCexRouter compartilhado por todos os pares com SOR multi-CEX
+        val cexRouter = if (binanceClient != null) com.uniswap.lab.cex.BestBookCexRouter() else null
+
         return activePairs.map { pair ->
             val pairInventory = PairInventoryService(
                 pair          = pair,
@@ -140,6 +178,9 @@ class PairEngineConfig(
                 defaults      = defaults,
                 sharedUsdc    = sharedUsdc,
             )
+
+            // SOR multi-CEX: ativa para pares com cexSecondaryExchange=BINANCE (quando habilitado)
+            val useBinanceSor = pair.cexSecondaryExchange == "BINANCE" && binanceClient != null
 
             // Direciona para o motor correto com base no tipo de token base do par:
             //  - ArbEngine    → ETH nativo (baseIsNativeEth = true)
@@ -164,6 +205,9 @@ class PairEngineConfig(
                 cooldownBetweenTradesMs = cooldownBetweenTradesMs,
                 gasPriceGwei            = gasPriceGwei,
                 loggingConfig           = loggingConfig,
+                cexRouter               = cexRouter,
+                secondaryCexClient      = if (useBinanceSor) binanceClient else null,
+                secondaryOrderBookFeed  = if (useBinanceSor) binanceBookFeed else null,
             ) else AltArbEngine(
                 pair                    = pair,
                 execution               = execution,
@@ -184,6 +228,9 @@ class PairEngineConfig(
                 cooldownBetweenTradesMs = cooldownBetweenTradesMs,
                 gasPriceGwei            = gasPriceGwei,
                 loggingConfig           = loggingConfig,
+                cexRouter               = cexRouter,
+                secondaryCexClient      = if (useBinanceSor) binanceClient else null,
+                secondaryOrderBookFeed  = if (useBinanceSor) binanceBookFeed else null,
             )
 
             // Thread dedicada por par: garante que o nome do thread nos logs
@@ -265,6 +312,20 @@ class PairEngineConfig(
                             .map { (f, t) -> "fee=$f/tick=$t" },
                     )
                     failures.add("${pair.id}: pool ausente em todos os fee tiers")
+                }
+
+                // multiFeeEnabled=true: o engine seleciona dinamicamente o melhor fee tier a cada ciclo.
+                // O fee tier no YAML serve apenas como fallback — divergência é um aviso, não erro fatal.
+                pair.multiFeeEnabled && (discovery.feeTier != pair.poolFee || discovery.tickSpacing != pair.poolTickSpacing) -> {
+                    log.info(
+                        "[MULTI-PAR][{}] Pool V4 OK (multi-fee SOR) — fee mais líquido on-chain: {}  " +
+                        "tickSpacing={}  preço={} USDC. (YAML pool-fee={} é fallback.)",
+                        pair.id,
+                        discovery.feeTier,
+                        discovery.tickSpacing,
+                        discovery.price.setScale(4, RoundingMode.HALF_UP),
+                        pair.poolFee,
+                    )
                 }
 
                 discovery.feeTier != pair.poolFee || discovery.tickSpacing != pair.poolTickSpacing -> {
