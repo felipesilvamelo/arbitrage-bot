@@ -4,6 +4,7 @@ plugins {
 }
 dependencies {
     implementation(project(":arb-domain"))
+    implementation(project(":arb-cex"))
     implementation(project(":arb-core"))
     implementation("org.springframework.boot:spring-boot-starter")
     implementation("com.fasterxml.jackson.module:jackson-module-kotlin")

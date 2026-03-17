@@ -129,6 +129,26 @@ data class PairConfig(
      * null (padrão) = filtro desabilitado; usa apenas minNetProfitUsd absoluto.
      */
     val minProfitCostRatio: BigDecimal? = null,
+
+    /**
+     * Divergência máxima tolerada entre o fill real da CEX e o preço de mercado
+     * após o trade antes de acionar alerta de self-arbitrage em [HedgedExecutionService].
+     *
+     * null = usa [HedgedExecutionService.DEFAULT_SELF_ARB_THRESHOLD] (0.02 = 2%).
+     * Pares com menor liquidez (altcoins) podem precisar de threshold maior (ex: 0.05 = 5%)
+     * para evitar falsos positivos em condições de book raso.
+     */
+    val selfArbThresholdPct: BigDecimal? = null,
+
+    /**
+     * Multiplicador de margem aplicado na VERIFICAÇÃO de saldo USDT da CEX antes de uma DEX_SELL.
+     * Protege contra variação de preço entre a verificação e a execução da ordem.
+     *
+     * IMPORTANTE: NÃO infla o tamanho da ordem — afeta somente [ArbEngine.checkCexBalance].
+     * null = usa 1.005 (0.5% de margem). Pares muito voláteis podem exigir 1.01 (1%).
+     * O valor mínimo razoável é 1.001 (0.1%); nunca use < 1.0 (underestima saldo necessário).
+     */
+    val cexBalanceBufferPct: BigDecimal? = null,
 ) {
     // ── Propriedades derivadas ────────────────────────────────────────────────
 

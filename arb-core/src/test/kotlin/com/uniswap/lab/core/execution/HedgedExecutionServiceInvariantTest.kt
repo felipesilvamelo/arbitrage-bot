@@ -346,6 +346,45 @@ class HedgedExecutionServiceInvariantTest {
     }
 
     /**
+     * Invariante 14 — selfArbThresholdPct por par é respeitado por detectSelfArbitrage.
+     *
+     * Cenário A: par com threshold = 0.05 (5%), fill diverge 3% → selfArbDetected = false
+     * Cenário B: par com threshold = 0.01 (1%), fill diverge 3% → selfArbDetected = true
+     * Cenário C: par sem threshold (null), fill diverge 3% → usa DEFAULT 2% → selfArbDetected = true
+     */
+    @Test
+    fun `selfArbThresholdPct por par e respeitado - threshold alto nao aciona alerta`() {
+        every { cex.getBestBidAsk(any()) } returns (BigDecimal("4.49") to BigDecimal("4.50"))
+
+        val fill3pct = CexOrderResult(
+            orderId      = "fill-3pct",
+            filled       = true,
+            filledSize   = BigDecimal("5.0"),
+            filledValue  = BigDecimal("21.80"),
+            avgFillPrice = BigDecimal("4.36"),  // 3.1% abaixo do mercado (4.50)
+            fee          = BigDecimal("0.011"),
+        )
+
+        // Cenário A: threshold = 5% → 3% divergência não aciona
+        val pairHighThreshold = mockPair.copy(selfArbThresholdPct = BigDecimal("0.05"))
+        assertThat(hedgedService.detectSelfArbitrage(pairHighThreshold, fill3pct, TradeDirection.DEX_SELL))
+            .`as`("threshold de 5%: fill 3% abaixo do mercado NÃO deve acionar self-arb")
+            .isFalse()
+
+        // Cenário B: threshold = 1% → 3% divergência aciona
+        val pairLowThreshold = mockPair.copy(selfArbThresholdPct = BigDecimal("0.01"))
+        assertThat(hedgedService.detectSelfArbitrage(pairLowThreshold, fill3pct, TradeDirection.DEX_SELL))
+            .`as`("threshold de 1%: fill 3% abaixo do mercado DEVE acionar self-arb")
+            .isTrue()
+
+        // Cenário C: threshold = null → DEFAULT (2%) → 3% divergência aciona
+        val pairDefaultThreshold = mockPair.copy(selfArbThresholdPct = null)
+        assertThat(hedgedService.detectSelfArbitrage(pairDefaultThreshold, fill3pct, TradeDirection.DEX_SELL))
+            .`as`("threshold null (default 2%): fill 3% abaixo do mercado DEVE acionar self-arb")
+            .isTrue()
+    }
+
+    /**
      * Invariante 11 — Retry CEX usa mesmo expectedFillPrice sem buffer.
      *
      * Verifica que a segunda tentativa da CEX também não aplica buffer.
@@ -383,6 +422,48 @@ class HedgedExecutionServiceInvariantTest {
                 .`as`("quoteSize deve ser 22.40 (5.0 × 4.48) em todas as tentativas")
                 .isEqualByComparingTo(BigDecimal("22.40"))
         }
+    }
+
+    /**
+     * Invariante 13 — dexLatencyMs e cexLatencyMs presentes e consistentes no TradeResultEvent.
+     *
+     * Verifica que as latências individuais são capturadas e que a soma não excede latencyMs total.
+     */
+    @Test
+    fun `dexLatencyMs e cexLatencyMs presentes e consistentes no TradeResultEvent de sucesso`() {
+        every {
+            dex.executePairTrade(any(), any(), any(), any(), any())
+        } returns ExecutionService.PairTradeResult(success = true, txHash = "0xabc")
+
+        every {
+            cex.placeMarketOrder(any(), any(), any(), any(), any())
+        } returns mockCexOrderResult
+
+        every { cex.getBestBidAsk(any()) } returns (BigDecimal("4.45") to BigDecimal("4.55"))
+
+        val eventSlot = slot<com.uniswap.lab.core.event.TradeResultEvent>()
+        every { publisher.publishEvent(capture(eventSlot)) } returns Unit
+
+        hedgedService.executePairHedgedTrade(
+            pair              = mockPair,
+            direction         = TradeDirection.DEX_SELL,
+            amount            = BigDecimal("5.0"),
+            dexPrice          = BigDecimal("4.60"),
+            cexAsk            = BigDecimal("4.55"),
+            cexBid            = BigDecimal("4.45"),
+            expectedFillPrice = BigDecimal("4.48"),
+        )
+
+        val event = eventSlot.captured
+        assertThat(event.dexLatencyMs)
+            .`as`("dexLatencyMs deve estar presente no evento de sucesso")
+            .isNotNull()
+        assertThat(event.cexLatencyMs)
+            .`as`("cexLatencyMs deve estar presente no evento de sucesso")
+            .isNotNull()
+        assertThat(event.dexLatencyMs!! + event.cexLatencyMs!!)
+            .`as`("soma das latências individuais não deve exceder latencyMs total")
+            .isLessThanOrEqualTo(event.latencyMs)
     }
 
     /**

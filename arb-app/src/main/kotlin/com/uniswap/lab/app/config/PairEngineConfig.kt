@@ -18,6 +18,7 @@ import com.uniswap.lab.core.service.TelegramNotifier
 import com.uniswap.lab.domain.models.PairConfig
 import com.uniswap.lab.engine.AltArbEngine
 import com.uniswap.lab.engine.ArbEngine
+import com.uniswap.lab.monitor.OkxOrderBookFeed
 import com.uniswap.lab.monitor.OkxPriceFeed
 import com.uniswap.lab.monitor.UniswapDexPriceFeed
 import jakarta.annotation.PreDestroy
@@ -54,19 +55,20 @@ import org.springframework.context.annotation.Configuration
  */
 @Configuration
 class PairEngineConfig(
-    private val pairProps:    PairConfigProvider,
-    private val execution:    ExecutionService,
-    private val poolReader:   PoolStateReader,
-    private val hedged:       HedgedExecutionService,
-    private val cexInventory: CexInventoryService,
-    private val priceFeed:    OkxPriceFeed,
-    private val dexFeed:      UniswapDexPriceFeed,
-    private val metrics:      ArbitrageMetrics,
-    private val telegram:     TelegramNotifier,
-    private val objectMapper: ObjectMapper,
-    private val wallet:       WalletManager,
-    private val defaults: ArbitrageDefaults,
-    private val loggingConfig: ArbitrageLoggingConfig,
+    private val pairProps:      PairConfigProvider,
+    private val execution:      ExecutionService,
+    private val poolReader:     PoolStateReader,
+    private val hedged:         HedgedExecutionService,
+    private val cexInventory:   CexInventoryService,
+    private val priceFeed:      OkxPriceFeed,
+    private val dexFeed:        UniswapDexPriceFeed,
+    private val orderBookFeed:  OkxOrderBookFeed,
+    private val metrics:        ArbitrageMetrics,
+    private val telegram:       TelegramNotifier,
+    private val objectMapper:   ObjectMapper,
+    private val wallet:         WalletManager,
+    private val defaults:       ArbitrageDefaults,
+    private val loggingConfig:  ArbitrageLoggingConfig,
     private val cexFeeProvider: CexFeeProvider,
     private val cexTradeClient: CexTradeClient,
     @Value("\${arbitrage.max-consecutive-reverts:5}")
@@ -151,6 +153,7 @@ class PairEngineConfig(
                 cexInventory            = cexInventory,
                 priceFeed               = priceFeed,
                 dexFeed                 = dexFeed,
+                orderBookFeed           = orderBookFeed,
                 metrics                 = metrics,
                 telegram                = telegram,
                 objectMapper            = objectMapper,
@@ -170,6 +173,7 @@ class PairEngineConfig(
                 cexInventory            = cexInventory,
                 priceFeed               = priceFeed,
                 dexFeed                 = dexFeed,
+                orderBookFeed           = orderBookFeed,
                 metrics                 = metrics,
                 telegram                = telegram,
                 objectMapper            = objectMapper,
