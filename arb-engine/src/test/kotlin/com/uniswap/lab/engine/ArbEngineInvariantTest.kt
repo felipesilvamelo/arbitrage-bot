@@ -642,6 +642,53 @@ class ArbEngineInvariantTest {
     }
 
     /**
+     * Invariante — priceImpactEstPct nulo usa DEFAULT_PRICE_IMPACT_EST_PCT (0.0005) sem NPE.
+     *
+     * Garante que:
+     * 1. DEFAULT_PRICE_IMPACT_EST_PCT é exactamente 0.0005 (5 bps).
+     * 2. Um PairConfig com priceImpactEstPct=null pode ser construído sem erros.
+     * 3. O engine principal (cujo pair tem priceImpactEstPct=null por defeito) consegue
+     *    chamar evaluate() sem NullPointerException — o que é validado pelo facto de todos
+     *    os outros invariantes passarem com o pair padrão que tem null impact.
+     */
+    @Test
+    fun `priceImpactEstPct nulo usa DEFAULT_PRICE_IMPACT_EST_PCT sem lancar NPE`() {
+        // 1. Constante tem o valor correcto
+        assertThat(ArbEngine.DEFAULT_PRICE_IMPACT_EST_PCT)
+            .`as`("DEFAULT_PRICE_IMPACT_EST_PCT deve ser 0.0005 (5 bps)")
+            .isEqualByComparingTo(BigDecimal("0.0005"))
+
+        // 2. PairConfig com null priceImpactEstPct é construível
+        val pairWithNullImpact = pair.copy(priceImpactEstPct = null)
+        assertThat(pairWithNullImpact.priceImpactEstPct).isNull()
+
+        // 3. Engine pode ser instanciado com par de impact nulo — não lança NPE no construtor
+        assertThat(runCatching {
+            ArbEngine(
+                pair                    = pairWithNullImpact,
+                execution               = execution,
+                poolReader              = poolReader,
+                hedged                  = hedged,
+                pairInventory           = pairInventory,
+                cexInventory            = cexInventory,
+                priceFeed               = priceFeed,
+                dexFeed                 = dexFeed,
+                orderBookFeed           = orderBookFeed,
+                metrics                 = metrics,
+                telegram                = telegram,
+                objectMapper            = objectMapper,
+                cexFeeProvider          = cexFeeProvider,
+                cex                     = cex,
+                cooldownBetweenTradesMs = 0L,
+                gasPriceGwei            = 0.1,
+                loggingConfig           = ArbitrageLoggingConfig(skipLogsEnabled = false),
+            )
+        }.isSuccess)
+            .`as`("ArbEngine deve ser instanciável com priceImpactEstPct=null sem NPE")
+            .isTrue()
+    }
+
+    /**
      * Invariante 3 — Sem CEX_BUY_BUFFER no sizing (5.0 × 4.50 = 22.50 exato).
      *
      * Verifica que computeMaxTradeSizeForSlippage retorna tamanho correto

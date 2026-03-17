@@ -49,7 +49,7 @@ class PairConfigJpaEntity(
     val tickIntervalMs: Long,
     @Column(precision = 18, scale = 4) val tradeSizeUsd:        BigDecimal?,
     @Column(precision = 18, scale = 4) val minNetProfitUsd:     BigDecimal?,
-    @Column(precision = 10, scale = 6) val priceImpactEstPct:   BigDecimal,
+    @Column(precision = 10, scale = 6) val priceImpactEstPct:   BigDecimal?,
     @Column(precision = 10, scale = 4) val minProfitCostRatio:  BigDecimal?,
 
     // Rebalance (null = desabilitado)

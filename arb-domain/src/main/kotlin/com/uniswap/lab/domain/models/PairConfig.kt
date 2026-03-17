@@ -117,11 +117,18 @@ data class PairConfig(
     val minNetProfitUsd: BigDecimal? = null,
 
     /**
-     * Estimativa de impacto de preço para o filtro de P&L (ex: 0.0005 = 0.05%).
-     * Pools com baixa liquidez exigem um valor maior (ex: 0.0035 = 0.35%).
-     * Padrão: 0.0005 (5 bps) — adequado para pools profundas (ETH, cbBTC).
+     * Floor e fallback de impacto de preço para o filtro de P&L.
+     *
+     * null (padrão) = valor ainda não calibrado; [ArbEngine] usa o default interno
+     *   [ArbEngine.DEFAULT_PRICE_IMPACT_EST_PCT] (0.0005 = 5 bps).
+     * Valor não-nulo = calibrado pelo [ThresholdCalibrationRunner] com base na
+     *   liquidez real da pool no startup, ou configurado manualmente.
+     *
+     * Pools com baixa liquidez recebem valores maiores automaticamente (ex: 0.005 = 50 bps).
+     * Sobrescreva manualmente no banco para desabilitar a re-calibração quando
+     *   `arbitrage.auto-tune.overwrite=false`.
      */
-    val priceImpactEstPct: BigDecimal = BigDecimal("0.0005"),
+    val priceImpactEstPct: BigDecimal? = null,
 
     /**
      * Multiplicador mínimo de lucro sobre custo total (gas + fees).

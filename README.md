@@ -92,7 +92,25 @@ Os diagramas abaixo estão disponíveis no board Miro com detalhamento completo 
 - **Checks críticos vs warnings**: checks críticos bloqueiam o boot; warnings alertam sem interromper
 - **Verificação de taker fee real**: consulta OKX API no startup e exibe a taxa atual
 - **Reconciliação de hedge órfão**: ao reiniciar, detecta ordens CEX abertas do ciclo anterior e as resolve antes de operar
-- **Auto-Tuning de threshold de self-arbitrage**: `ThresholdCalibrationRunner` calibra automaticamente o `selfArbThresholdPct` de cada par ativo consultando o livro de ordens real da CEX (20 níveis) — calcula slippage esperado + spread natural + ruído fixo de 0,5% e grava na tabela `pair_configs`; se `selfArbThresholdPct` já estiver preenchido na BD, o override manual é respeitado e a calibração é ignorada; fallback conservador de 2% quando o par não tem `trade_size_usd` fixo ou o livro está seco
+- **Auto-Tuning de parâmetros no startup**: `ThresholdCalibrationRunner` (@Order 2) calibra automaticamente 3 parâmetros de cada par ativo a cada reinicialização e grava os resultados na tabela `pair_configs`:
+
+  | Parâmetro | Algoritmo | Fonte | Fallback |
+  |---|---|---|---|
+  | `selfArbThresholdPct` | VWAP agredindo Ask para o trade size + spread natural + ruído 0,5% | Livro de ordens CEX (20 níveis) | 2% |
+  | `cexBalanceBufferPct` | Tiers por spread: <0,1%→1,001 / <0,3%→1,005 / <0,7%→1,010 / ≥0,7%→1,015 | Spread natural do livro CEX | 1,010 |
+  | `priceImpactEstPct` | `amountRaw / vReserve` onde `vReserve = liquidity / sqrtPrice` (replica a fórmula do `ArbEngine`) | Liquidez da pool Uniswap V4 via RPC | 0,5% |
+
+  **Toggle `arbitrage.auto-tune.overwrite`** (padrão: `false`):
+  - `false` → calibra apenas parâmetros que estão `NULL` no banco — preserva overrides manuais e valores de runs anteriores
+  - `true` → força recalibração de todos os parâmetros a cada startup, sobrescrevendo qualquer valor existente
+
+  ```yaml
+  arbitrage:
+    auto-tune:
+      overwrite: false
+  ```
+
+  Para definir um override manual: atualize o valor via SQL — com `overwrite: false`, o runner respeitará e ignorará a calibração para aquele parâmetro, emitindo `[AUTO-TUNING] override manual respeitado` no log.
 
 ### Persistência e Rastreabilidade
 - **Histórico de trades em PostgreSQL**: cada execução é gravada assincronamente (fire-and-forget) sem impactar latência do loop
@@ -369,7 +387,7 @@ INSERT INTO pair_configs (
     pool_fee, pool_tick_spacing, hooks_address,
     cex_trading_product_id, cex_price_feed_product_id, cex_base_decimals,
     gas_reserve_eth, min_quote_to_buy, min_cex_quote_reserve, min_cex_base_reserve,
-    tick_interval_ms, trade_size_usd, min_net_profit_usd, price_impact_est_pct
+    tick_interval_ms, trade_size_usd, min_net_profit_usd
 ) VALUES (
     'MEUTOKEN/USDC', true,
     'MEUTOKEN', '0x...endereço_na_base...', 18,
@@ -377,8 +395,11 @@ INSERT INTO pair_configs (
     500, 10, '0x0000000000000000000000000000000000000000',
     'MEUTOKEN-USDT', 'MEUTOKEN-USDT', 2,
     0.010, 20.00, 20.00, 0,
-    2000, 100.00, 0.10, 0.0005
+    2000, 100.00, 0.10
 );
+-- price_impact_est_pct, cex_balance_buffer_pct e self_arb_threshold_pct são omitidos
+-- intencionalmente: ficam NULL e são auto-calibrados pelo ThresholdCalibrationRunner
+-- no próximo startup. Para forçar um valor manual, defina via UPDATE após o INSERT.
 ```
 
 #### Editar parâmetro

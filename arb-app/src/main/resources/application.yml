@@ -107,6 +107,22 @@ arbitrage:
   # Por par, esses valores podem ser sobrescritos via `pair.minNetProfitUsd` e
   # `pair.tradeSizeUsd` na tabela `pair_configs` do banco.
   # ──────────────────────────────────────────────────────────────────────────
+  # ──────────────────────────────────────────────────────────────────────────
+  # AUTO-TUNE — Calibração automática de parâmetros por par no startup
+  #
+  # O ThresholdCalibrationRunner (@Order 2) calibra três parâmetros:
+  #   - selfArbThresholdPct : via VWAP do livro CEX
+  #   - cexBalanceBufferPct : via spread natural do livro CEX
+  #   - priceImpactEstPct   : via liquidez real da pool Uniswap V4 (RPC)
+  #
+  # overwrite: false (padrão) = calibra apenas parâmetros NULL no banco
+  #                             (preserva valores manuais e de runs anteriores)
+  # overwrite: true           = força recalibração em todo startup
+  #                             (útil após mudanças de liquidez relevantes)
+  # ──────────────────────────────────────────────────────────────────────────
+  auto-tune:
+    overwrite: false
+
   defaults:
     trade-size-factor: 0.30   # fração do saldo disponível por trade (fallback quando tradeSizeUsd não definido)
     min-net-profit-usd: 0.25  # lucro líquido mínimo por trade em USD
