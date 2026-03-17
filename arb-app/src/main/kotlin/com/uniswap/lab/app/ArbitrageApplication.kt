@@ -7,7 +7,7 @@ import org.springframework.scheduling.annotation.EnableScheduling
 
 @SpringBootApplication(scanBasePackages = ["com.uniswap.lab"])
 @EnableScheduling
-@EnableAsync
+@EnableAsync(proxyTargetClass = true)
 class ArbitrageApplication
 
 fun main(args: Array<String>) {
