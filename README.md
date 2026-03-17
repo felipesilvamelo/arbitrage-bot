@@ -1,6 +1,6 @@
 # Uniswap Arbitrage Bot
 
-Bot de arbitragem delta-neutro entre Uniswap V4 (Base L2) e OKX.
+Bot de arbitragem delta-neutro entre Uniswap V4 (Base L2) e múltiplas CEXs (OKX, Binance).
 Opera 24/7 identificando e capturando discrepâncias de preço entre DEX e CEX
 com execução simultânea das duas pernas (hedge).
 
@@ -27,11 +27,17 @@ O resultado é **delta-neutro**: a exposição líquida ao ativo após cada trad
 - **Uniswap V4** introduz pools com hooks personalizáveis e arquitetura singleton, reduzindo overhead de execução
 - A combinação permite capturar spreads a partir de ~0,15% com lucro líquido positivo
 
-### Por que OKX?
+### Arquitetura Multi-CEX
 
-- Taker fee padrão de 0,05% (nível 1 Spot) — uma das menores entre as principais CEXs
-- WebSocket estável para feed de preço em tempo real
-- API REST v5 com autenticação HMAC-SHA256 e suporte a `clOrdId` para idempotência
+O bot suporta múltiplas exchanges simultaneamente com seleção automática da melhor a cada ciclo:
+
+- **Sem exchange "primária"**: OKX e Binance são candidatas iguais para cada par
+- **Smart Order Routing (SOR) CEX**: o `BestBookCexRouter` seleciona a exchange com melhor bid (DEX_SELL) ou menor ask (DEX_BUY) com base no book real — nunca mid-price
+- **Configuração por par**: tabela `pair_cex_configs` define quais exchanges são candidatas para cada par
+- **Toggle por YAML**: `arbitrage.exchanges.okx.enabled` / `arbitrage.exchanges.binance.enabled` — desabilitar uma exchange remove-a de todos os pares globalmente
+- **Validação no startup**: o bot falha com erro claro se nenhuma exchange estiver ativa para um par habilitado
+- **OKX**: taker fee padrão de 0,05%, WebSocket estável, API REST v5 com HMAC-SHA256
+- **Binance**: order book profundo para altcoins (UNI, LINK), par USDC disponível (elimina risco de base USDC/USDT)
 
 ---
 
@@ -60,7 +66,7 @@ Os diagramas abaixo estão disponíveis no board Miro com detalhamento completo 
 | Build             | Gradle (Kotlin DSL)               | 9.3.1      | Build multi-módulo                                 |
 | Blockchain        | Web3j                             | 4.10.3     | Assinatura de tx, eth_subscribe, eth_call          |
 | DEX               | Uniswap V4 / Base mainnet         | —          | Pool de liquidez on-chain (chain ID 8453)          |
-| CEX               | OKX Spot API v5                   | —          | Execução da perna CEX e feed de preço WebSocket    |
+| CEX               | OKX Spot API v5 / Binance Spot    | —          | Execução da perna CEX via SOR multi-CEX e feeds de preço WebSocket |
 | Banco de dados    | PostgreSQL                        | 16         | Persistência de trades, hedges e boots             |
 | Migrações         | Flyway                            | (via Boot) | Versionamento automático de schema                 |
 | HTTP client       | OkHttp                            | 4.12.0     | Chamadas REST para OKX e RPC HTTP                  |
@@ -76,14 +82,14 @@ Os diagramas abaixo estão disponíveis no board Miro com detalhamento completo 
 ### Execução de Arbitragem
 - **Hedge delta-neutro**: executa compra/venda simultânea DEX+CEX, mantendo exposição direcional zero ao ativo
 - **Dual-leg paralela**: perna DEX em background thread, perna CEX síncrona — ambas confirmadas antes de contabilizar lucro
-- **Multi-par**: suporta ETH/USDC, LINK/USDC, UNI/USDC e qualquer par ERC-20/USDC configurável via banco de dados (tabela `pair_configs`) — perna DEX em USDC on-chain; perna CEX em USDT na OKX
+- **Multi-par**: suporta ETH/USDC, LINK/USDC, UNI/USDC e qualquer par ERC-20/USDC configurável via banco de dados (tabelas `pair_configs` + `pair_cex_configs`) — perna DEX em USDC on-chain; perna CEX via SOR multi-CEX
 - **Guard de spread fresco**: re-verifica o spread imediatamente antes de assinar a transação — protege contra stale prices
 
 ### Segurança e Proteção de Capital
 - **Kill-switch automático**: desativa o engine após N reverts consecutivos (configurável: `arbitrage.max-consecutive-reverts`)
 - **Simulação pre-execução**: toda transação DEX passa por `eth_call` antes do envio — reverts detectados sem custo de gás
 - **Reserva de gás**: mantém ETH mínimo intocável para garantir capacidade de execução (`gasReserveEth` por par)
-- **Reserva CEX mínima**: protege saldo mínimo OKX (USDT) para cobrir variações pós-ordem (`min-cex-usd-reserve`, `min-cex-eth-reserve`)
+- **Reserva CEX mínima**: protege saldo mínimo da exchange vencedora (USDT/USDC) para cobrir variações pós-ordem (`min-cex-usd-reserve`, `min-cex-eth-reserve`)
 - **Idempotência CEX via clientOrderId**: UUID gerado antes da ordem — em crash/retry nunca duplica a order na corretora
 - **Cooldown entre trades**: intervalo mínimo configurável entre execuções (`cooldown-between-trades-ms`)
 
@@ -360,9 +366,16 @@ SPRING_PROFILES_ACTIVE=supabase ./gradlew :arb-app:bootRun
 ```env
 BASE_RPC_URL=https://mainnet.base.org
 WALLET_PK=0x...sua_chave_privada...
+
+# OKX (obrigatório se arbitrage.exchanges.okx.enabled=true)
 OKX_API_KEY=...
 OKX_SECRET_KEY=...
 OKX_PASSPHRASE=...
+
+# Binance (obrigatório se arbitrage.exchanges.binance.enabled=true)
+BINANCE_API_KEY=...       # opcional — apenas se Binance habilitada
+BINANCE_SECRET_KEY=...    # opcional — apenas se Binance habilitada
+
 TELEGRAM_BOT_TOKEN=...   # opcional
 TELEGRAM_CHAT_ID=...     # opcional
 DB_URL=jdbc:postgresql://localhost:5432/arbbot
@@ -370,12 +383,18 @@ DB_USER=arbbot
 DB_PASSWORD=...
 ```
 
+> **Ao menos uma exchange deve estar habilitada** (`arbitrage.exchanges.okx.enabled=true` ou `arbitrage.exchanges.binance.enabled=true`). O bot falhará no startup com mensagem clara se nenhuma exchange ativa for encontrada para um par habilitado.
+
 ### Gerenciar Pares (banco de dados)
 
-Os pares de arbitragem são configurados na tabela `pair_configs`. Não é necessário alterar o `application.yml` para adicionar, editar ou desativar pares.
+Os pares de arbitragem são configurados em duas tabelas:
+- `pair_configs`: parâmetros do par (tokens, pool V4, tamanhos, thresholds)
+- `pair_cex_configs`: exchanges candidatas para cada par — sem hierarquia primária/secundária
 
-> **Atenção:** a perna DEX usa USDC on-chain (Base); a perna CEX usa USDT na OKX.
-> `cex_trading_product_id` e `cex_price_feed_product_id` devem usar o sufixo `-USDT`.
+Não é necessário alterar o `application.yml` para adicionar, editar ou desativar pares.
+
+> **Atenção:** a perna DEX usa USDC on-chain (Base); a perna CEX usa USDT (OKX) ou USDC (Binance).
+> O `product_id` em `pair_cex_configs` deve usar o formato da exchange: `ETH-USDT` (OKX) ou `ETHUSDT` (Binance).
 
 #### Adicionar novo par
 
@@ -400,6 +419,19 @@ INSERT INTO pair_configs (
 -- price_impact_est_pct, cex_balance_buffer_pct e self_arb_threshold_pct são omitidos
 -- intencionalmente: ficam NULL e são auto-calibrados pelo ThresholdCalibrationRunner
 -- no próximo startup. Para forçar um valor manual, defina via UPDATE após o INSERT.
+```
+
+Após inserir o par, configure as exchanges candidatas em `pair_cex_configs`:
+
+```sql
+-- Exchange OKX (sempre disponível quando okx.enabled=true)
+INSERT INTO pair_cex_configs (pair_id, exchange_id, product_id)
+VALUES ('MEUTOKEN/USDC', 'OKX', 'MEUTOKEN-USDT');
+
+-- Adicionar Binance como candidata adicional (quando binance.enabled=true)
+INSERT INTO pair_cex_configs (pair_id, exchange_id, product_id)
+VALUES ('MEUTOKEN/USDC', 'BINANCE', 'MEUTOKENUSDT');
+-- O CexRouter selecionará automaticamente a melhor exchange a cada ciclo.
 ```
 
 #### Editar parâmetro

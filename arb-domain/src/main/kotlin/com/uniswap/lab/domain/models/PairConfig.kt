@@ -156,6 +156,32 @@ data class PairConfig(
      * O valor mínimo razoável é 1.001 (0.1%); nunca use < 1.0 (underestima saldo necessário).
      */
     val cexBalanceBufferPct: BigDecimal? = null,
+
+    // ── Smart Order Routing — DEX ─────────────────────────────────────────────
+
+    /**
+     * Quando true, o [com.uniswap.lab.engine.ArbEngine] ignora [poolFee] fixo e escaneia
+     * todos os fee tiers V4 conhecidos (0.01%, 0.05%, 0.3%, 1%) a cada ciclo.
+     * Seleciona o fee tier com maior spread líquido (spread bruto − poolFee).
+     * Triplica ou mais as chances de capturar spreads em altcoins com liquidez fragmentada.
+     *
+     * false (padrão) = usa [poolFee] configurado no banco — comportamento original.
+     */
+    val multiFeeEnabled: Boolean = false,
+
+    // ── Smart Order Routing — CEX ─────────────────────────────────────────────
+
+    /**
+     * Lista de exchanges CEX candidatas para este par.
+     *
+     * Não existe exchange "primária" — todas são candidatas iguais. O [CexRouter] seleciona
+     * a melhor a cada ciclo com base no bid/ask real. O único requisito operacional é que
+     * ao menos uma exchange desta lista esteja globalmente habilitada em
+     * `arbitrage.exchanges.*`. Se nenhuma estiver, o bot falha no startup com erro claro.
+     *
+     * Populado a partir da tabela `pair_cex_configs` (relação N-N par ↔ exchange).
+     */
+    val cexCandidates: List<CexExchangeConfig> = emptyList(),
 ) {
     // ── Propriedades derivadas ────────────────────────────────────────────────
 

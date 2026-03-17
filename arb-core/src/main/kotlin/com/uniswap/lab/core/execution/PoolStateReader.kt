@@ -112,6 +112,34 @@ class PoolStateReader(
     // ─── Pool discovery ───────────────────────────────────────────────────────
 
     /**
+     * Retorna preço e fee tier de todas as pools V4 ativas para [pair].
+     *
+     * Itera [KNOWN_FEE_TIERS] em paralelo sequencial e coleta todas as pools com
+     * sqrtPriceX96 > 0 (inicializadas). Usado pelo Smart Order Routing (SOR) do
+     * [com.uniswap.lab.engine.ArbEngine] quando [com.uniswap.lab.domain.models.PairConfig.multiFeeEnabled]
+     * é true — permite selecionar o fee tier com melhor spread líquido a cada ciclo.
+     *
+     * @return lista de [PoolPriceOffer] para cada pool ativa; vazia se nenhuma pool existir
+     */
+    fun fetchAllActivePrices(pair: PairConfig): List<PoolPriceOffer> {
+        val (c0, c1) = sortedTokens(pair)
+        return KNOWN_FEE_TIERS.mapNotNull { (fee, tickSpacing) ->
+            val sqrt = probePoolSqrtPrice(c0, c1, fee, tickSpacing, pair.hooksAddress)
+                ?: return@mapNotNull null
+            if (sqrt == BigInteger.ZERO) return@mapNotNull null
+
+            val sqrtRatio = BigDecimal(sqrt).divide(TWO_POW_96, 30, RoundingMode.HALF_UP)
+            val priceRaw  = sqrtRatio.multiply(sqrtRatio).setScale(30, RoundingMode.HALF_UP)
+            val price = if (pair.baseIsToken0)
+                priceRaw.multiply(pair.decimalAdjustment).setScale(4, RoundingMode.HALF_UP)
+            else
+                pair.decimalAdjustment.divide(priceRaw, 4, RoundingMode.HALF_UP)
+
+            PoolPriceOffer(feeTier = fee, tickSpacing = tickSpacing, price = price)
+        }
+    }
+
+    /**
      * Descobre o fee tier ativo da pool V4 para [pair] tentando todos os tiers conhecidos.
      *
      * Percorre [KNOWN_FEE_TIERS] em ordem crescente (mais barato primeiro) e retorna
@@ -178,6 +206,16 @@ class PoolStateReader(
      * Resultado da descoberta automática de pool via [discoverActivePool].
      */
     data class PoolDiscovery(
+        val feeTier: Int,
+        val tickSpacing: Int,
+        val price: BigDecimal,
+    )
+
+    /**
+     * Oferta de preço de uma pool V4 ativa — retornada por [fetchAllActivePrices].
+     * Usada pelo Smart Order Routing para selecionar o fee tier com melhor spread líquido.
+     */
+    data class PoolPriceOffer(
         val feeTier: Int,
         val tickSpacing: Int,
         val price: BigDecimal,

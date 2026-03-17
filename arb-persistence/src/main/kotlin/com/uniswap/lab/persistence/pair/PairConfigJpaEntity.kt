@@ -1,11 +1,15 @@
 package com.uniswap.lab.persistence.pair
 
+import com.uniswap.lab.domain.models.CexExchangeConfig
 import com.uniswap.lab.domain.models.PairConfig
 import com.uniswap.lab.domain.models.PairRebalanceConfig
 import com.uniswap.lab.domain.models.TokenDescriptor
+import jakarta.persistence.CascadeType
 import jakarta.persistence.Column
 import jakarta.persistence.Entity
+import jakarta.persistence.FetchType
 import jakarta.persistence.Id
+import jakarta.persistence.OneToMany
 import jakarta.persistence.Table
 import java.math.BigDecimal
 import java.time.Instant
@@ -60,34 +64,69 @@ class PairConfigJpaEntity(
     @Column(precision = 10, scale = 6) val selfArbThresholdPct: BigDecimal? = null,
     @Column(precision = 10, scale = 6) val cexBalanceBufferPct: BigDecimal? = null,
 
+    // Smart Order Routing — DEX
+    val multiFeeEnabled: Boolean = false,
+
+    // Legado: mantido para rollback (substituído por pair_cex_configs como fonte de verdade).
+    // Será removido em migration futura após estabilização.
+    val cexSecondaryExchange: String? = null,
+    val cexSecondaryProductId: String? = null,
+
     val updatedAt: Instant,
-) {
-    fun toDomain(): PairConfig = PairConfig(
-        id         = id,
-        baseToken  = TokenDescriptor(baseSymbol,  baseAddress,  baseDecimals),
-        quoteToken = TokenDescriptor(quoteSymbol, quoteAddress, quoteDecimals),
-        poolFee         = poolFee,
-        poolTickSpacing = poolTickSpacing,
-        hooksAddress    = hooksAddress,
-        cexTradingProductId    = cexTradingProductId,
-        cexPriceFeedProductId  = cexPriceFeedProductId,
-        cexBaseDecimals        = cexBaseDecimals,
-        gasReserveEth          = gasReserveEth,
-        minQuoteToBuy          = minQuoteToBuy,
-        minCexQuoteReserve     = minCexQuoteReserve,
-        minCexBaseReserve      = minCexBaseReserve,
-        tickIntervalMs         = tickIntervalMs,
-        tradeSizeUsd           = tradeSizeUsd,
-        minNetProfitUsd        = minNetProfitUsd,
-        priceImpactEstPct      = priceImpactEstPct,
-        minProfitCostRatio     = minProfitCostRatio,
-        enabled                = enabled,
-        rebalance              = if (rebalanceTargetBasePct != null && rebalanceThresholdPct != null)
-            PairRebalanceConfig(
-                targetBasePct  = rebalanceTargetBasePct.toDouble(),
-                thresholdPct   = rebalanceThresholdPct.toDouble(),
-            ) else null,
-        selfArbThresholdPct    = selfArbThresholdPct,
-        cexBalanceBufferPct    = cexBalanceBufferPct,
+
+    /**
+     * Exchanges CEX candidatas para este par (tabela pair_cex_configs).
+     * Substitui os campos legados cexTradingProductId (OKX implícito) e
+     * cexSecondaryExchange/cexSecondaryProductId. Todas as exchanges são iguais.
+     */
+    @OneToMany(
+        fetch   = FetchType.EAGER,
+        cascade = [CascadeType.ALL],
+        orphanRemoval = true,
     )
+    @jakarta.persistence.JoinColumn(name = "pair_id")
+    val cexConfigs: MutableList<PairCexConfigEntity> = mutableListOf(),
+) {
+    fun toDomain(): PairConfig {
+        // Constrói a lista de candidatos CEX a partir de pair_cex_configs.
+        // Quando a tabela está vazia (pares criados antes da V11), mantém o comportamento
+        // legado usando cexTradingProductId como único candidato OKX.
+        val candidates = if (cexConfigs.isNotEmpty()) {
+            cexConfigs.map { CexExchangeConfig(it.exchangeId, it.productId) }
+        } else {
+            listOf(CexExchangeConfig("OKX", cexTradingProductId))
+        }
+
+        return PairConfig(
+            id         = id,
+            baseToken  = TokenDescriptor(baseSymbol,  baseAddress,  baseDecimals),
+            quoteToken = TokenDescriptor(quoteSymbol, quoteAddress, quoteDecimals),
+            poolFee         = poolFee,
+            poolTickSpacing = poolTickSpacing,
+            hooksAddress    = hooksAddress,
+            // cexTradingProductId: derivado do primeiro candidato (atualizado pelo SOR em runtime).
+            cexTradingProductId    = candidates.first().productId,
+            cexPriceFeedProductId  = cexPriceFeedProductId,
+            cexBaseDecimals        = cexBaseDecimals,
+            gasReserveEth          = gasReserveEth,
+            minQuoteToBuy          = minQuoteToBuy,
+            minCexQuoteReserve     = minCexQuoteReserve,
+            minCexBaseReserve      = minCexBaseReserve,
+            tickIntervalMs         = tickIntervalMs,
+            tradeSizeUsd           = tradeSizeUsd,
+            minNetProfitUsd        = minNetProfitUsd,
+            priceImpactEstPct      = priceImpactEstPct,
+            minProfitCostRatio     = minProfitCostRatio,
+            enabled                = enabled,
+            rebalance              = if (rebalanceTargetBasePct != null && rebalanceThresholdPct != null)
+                PairRebalanceConfig(
+                    targetBasePct  = rebalanceTargetBasePct.toDouble(),
+                    thresholdPct   = rebalanceThresholdPct.toDouble(),
+                ) else null,
+            selfArbThresholdPct    = selfArbThresholdPct,
+            cexBalanceBufferPct    = cexBalanceBufferPct,
+            multiFeeEnabled        = multiFeeEnabled,
+            cexCandidates          = candidates,
+        )
+    }
 }

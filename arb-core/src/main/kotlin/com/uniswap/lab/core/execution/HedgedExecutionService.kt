@@ -92,7 +92,14 @@ class HedgedExecutionService(
         cexBid:            BigDecimal,
         expectedFillPrice: BigDecimal,
         expectedMetrics:   TradeMetrics? = null,
+        /**
+         * CEX client a usar neste trade, sobrepondo o cliente padrão injetado.
+         * null = usa [cex] (OKX). Passado pelo [com.uniswap.lab.engine.ArbEngine]
+         * quando o Smart Order Router seleciona uma exchange secundária (ex: Binance).
+         */
+        cexOverride:       CexTradeClient? = null,
     ): HedgeResult {
+        val activeCex = cexOverride ?: cex
         val tradeStart    = System.currentTimeMillis()
         val clientOrderId = UUID.randomUUID().toString().replace("-", "")
         val cexSide       = direction.cexSide
@@ -190,7 +197,7 @@ class HedgedExecutionService(
             val quoteSize = if (cexSide == "BUY")
                 confirmedAmount.multiply(expectedFillPrice).setScale(2, RoundingMode.HALF_UP)
             else null
-            cex.placeMarketOrder(
+            activeCex.placeMarketOrder(
                 productId     = pair.cexTradingProductId,
                 side          = cexSide,
                 baseSize      = baseSize,
@@ -204,7 +211,7 @@ class HedgedExecutionService(
 
         // Retry CEX se não preenchida na primeira tentativa
         if (cexResult == null) {
-            cexResult = executeCexWithRetry(pair, cexSide, confirmedAmount, expectedFillPrice, clientOrderId)
+            cexResult = executeCexWithRetry(pair, cexSide, confirmedAmount, expectedFillPrice, clientOrderId, activeCex)
         }
         val cexLatencyMs = System.currentTimeMillis() - cexStart
 
@@ -377,6 +384,7 @@ class HedgedExecutionService(
         amount:            BigDecimal,
         expectedFillPrice: BigDecimal,
         clientOrderId:     String,
+        activeCex:         CexTradeClient = cex,
     ): CexOrderResult? {
         for (i in 0 until CEX_RETRY_COUNT) {
             Thread.sleep(CEX_RETRY_DELAYS_MS[i])
@@ -387,7 +395,7 @@ class HedgedExecutionService(
                     amount.setScale(pair.cexBaseDecimals, RoundingMode.DOWN) else null
                 val quoteSize = if (cexSide == "BUY")
                     amount.multiply(expectedFillPrice).setScale(2, RoundingMode.HALF_UP) else null
-                return cex.placeMarketOrder(pair.cexTradingProductId, cexSide, baseSize, quoteSize, retryId)
+                return activeCex.placeMarketOrder(pair.cexTradingProductId, cexSide, baseSize, quoteSize, retryId)
             } catch (e: Exception) {
                 log.warn("[HEDGE][{}] CEX retry {} falhou: {}", pair.id, i + 1, e.message)
             }

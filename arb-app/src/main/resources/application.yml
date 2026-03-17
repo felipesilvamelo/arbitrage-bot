@@ -48,6 +48,27 @@ okx:
   # Fallback interno em CexFeeProvider = 0.001 (0.1%) — este campo não é lido pelo código.
 
 # ──────────────────────────────────────────────────────────────────────────────
+# EXCHANGES — Toggle por exchange e credenciais (Smart Order Routing multi-CEX)
+#
+# Cada exchange pode ser habilitada/desabilitada de forma independente sem
+# alterar código ou banco de dados. BinanceTradeClient e BinanceOrderBookFeed
+# NÃO são instanciados se binance.enabled=false (zero overhead).
+#
+# Para habilitar Binance como CEX alternativa (ex.: UNI/USDC com liquidez rasa na OKX):
+#   1. Defina binance.enabled=true e as credenciais abaixo.
+#   2. Configure cex_secondary_exchange='BINANCE' e cex_secondary_product_id='UNIUSDT'
+#      na tabela pair_configs para os pares desejados.
+# ──────────────────────────────────────────────────────────────────────────────
+arbitrage:
+  exchanges:
+    okx:
+      enabled: true   # OKX é sempre a exchange primária; desabilitar remove todos os pares
+    binance:
+      enabled: ${BINANCE_ENABLED:false}    # habilitar para usar Binance como CEX secundária
+      api-key:    ${BINANCE_API_KEY:}
+      secret-key: ${BINANCE_SECRET_KEY:}
+
+# ──────────────────────────────────────────────────────────────────────────────
 # HEDGE — Limite mínimo de ETH na carteira DEX (on-chain) para gas
 #
 # Usado por WalletHealthCheck no startup para alertar se o saldo de gas está

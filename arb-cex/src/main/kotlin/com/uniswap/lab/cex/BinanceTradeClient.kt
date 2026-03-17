@@ -1,0 +1,327 @@
+package com.uniswap.lab.cex
+
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties
+import com.fasterxml.jackson.databind.ObjectMapper
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.MediaType.Companion.toMediaType
+import org.slf4j.LoggerFactory
+import java.math.BigDecimal
+import java.math.RoundingMode
+import java.util.concurrent.TimeUnit
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
+
+/**
+ * REST client para a Binance API v3 (SPOT).
+ *
+ * Autenticação: HMAC-SHA256 com header X-MBX-APIKEY + query param "signature".
+ * Pré-imagem: query string completa (inclusive timestamp).
+ *
+ * Usado como CEX alternativa para pares com [PairConfig.cexSecondaryExchange] = "BINANCE".
+ * Exemplo: UNI/USDC → UNIUSDT na Binance (book mais profundo que OKX).
+ */
+class BinanceTradeClient(
+    private val apiKey:    String,
+    private val secretKey: String,
+    private val objectMapper: ObjectMapper,
+) : CexTradeClient {
+
+    private val log = LoggerFactory.getLogger(BinanceTradeClient::class.java)
+
+    companion object {
+        private const val BASE_URL = "https://api.binance.com"
+        private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+        private val TERMINAL_STATUSES = setOf("FILLED", "CANCELED", "REJECTED", "EXPIRED")
+    }
+
+    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .writeTimeout(10, TimeUnit.SECONDS)
+        .build()
+
+    // ─── Public API ───────────────────────────────────────────────────────────
+
+    override fun placeMarketOrder(
+        productId:     String,
+        side:          String,
+        baseSize:      BigDecimal?,
+        quoteSize:     BigDecimal?,
+        clientOrderId: String,
+    ): CexOrderResult {
+        val sideUpper = side.uppercase()
+        val params = mutableMapOf<String, String>(
+            "symbol"           to productId,
+            "side"             to sideUpper,
+            "type"             to "MARKET",
+            "newClientOrderId" to clientOrderId.take(36),
+        )
+        when (sideUpper) {
+            "SELL" -> params["quantity"] = (baseSize
+                ?: throw IllegalArgumentException("baseSize required for SELL"))
+                .stripTrailingZeros().toPlainString()
+            "BUY"  -> params["quoteOrderQty"] = (quoteSize
+                ?: throw IllegalArgumentException("quoteSize required for BUY"))
+                .setScale(2, RoundingMode.DOWN).toPlainString()
+            else   -> throw IllegalArgumentException("side must be BUY or SELL, got: $side")
+        }
+
+        val response = signedPost("/api/v3/order", params)
+        val root = objectMapper.readValue(response, BinanceOrderResponse::class.java)
+        val orderId = root.orderId?.toString()
+            ?: throw RuntimeException("Binance order response missing orderId")
+
+        return if (root.status in TERMINAL_STATUSES) {
+            parseOrderResponse(root)
+        } else {
+            pollOrderFill(orderId, productId, maxAttempts = 5, delayMs = 200)
+        }
+    }
+
+    override fun getAccountBalance(currency: String): BigDecimal {
+        val response = signedGet("/api/v3/account", emptyMap())
+        val root = objectMapper.readValue(response, BinanceAccountResponse::class.java)
+        return root.balances
+            ?.firstOrNull { it.asset.equals(currency, ignoreCase = true) }
+            ?.free?.toBigDecimalOrNull() ?: BigDecimal.ZERO
+    }
+
+    override fun getOrder(orderId: String, instId: String): CexOrderStatus {
+        val params = mapOf("symbol" to instId, "orderId" to orderId)
+        val response = signedGet("/api/v3/order", params)
+        val root = objectMapper.readValue(response, BinanceOrderStatusResponse::class.java)
+        return CexOrderStatus(
+            orderId    = orderId,
+            status     = root.status ?: "UNKNOWN",
+            filledSize = root.executedQty?.toBigDecimalOrNull() ?: BigDecimal.ZERO,
+        )
+    }
+
+    override fun getOrderByClientId(clientOrderId: String, instId: String): CexOrderResult? {
+        if (instId.isBlank()) return null
+        val params = mapOf("symbol" to instId, "origClientOrderId" to clientOrderId)
+        return try {
+            val response = signedGet("/api/v3/order", params)
+            val root = objectMapper.readValue(response, BinanceOrderStatusResponse::class.java)
+            if (root.status != "FILLED") return null
+            val fillSz = root.executedQty?.toBigDecimalOrNull() ?: BigDecimal.ZERO
+            val avgPx  = if (fillSz > BigDecimal.ZERO)
+                (root.cummulativeQuoteQty?.toBigDecimalOrNull() ?: BigDecimal.ZERO)
+                    .divide(fillSz, 8, RoundingMode.HALF_UP)
+            else BigDecimal.ZERO
+            CexOrderResult(
+                orderId      = root.orderId?.toString() ?: "",
+                filled       = true,
+                filledSize   = fillSz,
+                filledValue  = root.cummulativeQuoteQty?.toBigDecimalOrNull() ?: BigDecimal.ZERO,
+                avgFillPrice = avgPx,
+                fee          = BigDecimal.ZERO, // Binance embute fee no fill — sem campo separado
+            )
+        } catch (e: Exception) {
+            log.warn("[CEX-BINANCE] getOrderByClientId falhou para {}: {}", clientOrderId, e.message)
+            null
+        }
+    }
+
+    override fun getBestBidAsk(productId: String): Pair<BigDecimal, BigDecimal> {
+        return try {
+            val response = get("/api/v3/ticker/bookTicker?symbol=$productId")
+            val root = objectMapper.readValue(response, BinanceBookTickerResponse::class.java)
+            val bid = root.bidPrice?.toBigDecimalOrNull() ?: BigDecimal.ZERO
+            val ask = root.askPrice?.toBigDecimalOrNull() ?: BigDecimal.ZERO
+            bid to ask
+        } catch (e: Exception) {
+            log.warn("[CEX-BINANCE] Falha ao obter bid/ask para {}: {}", productId, e.message)
+            BigDecimal.ZERO to BigDecimal.ZERO
+        }
+    }
+
+    override fun getTakerFeeRate(): BigDecimal? {
+        return try {
+            val response = signedGet("/api/v3/account", emptyMap())
+            val root = objectMapper.readValue(response, BinanceAccountResponse::class.java)
+            // takerCommission está em basis points inteiros (ex: 10 = 0.10%)
+            root.takerCommission?.let {
+                BigDecimal(it).divide(BigDecimal("10000"), 6, RoundingMode.HALF_UP)
+            }
+        } catch (e: Exception) {
+            log.warn("[CEX-BINANCE] Falha ao consultar takerFeeRate: {}", e.message)
+            null
+        }
+    }
+
+    override fun getOrderBookDepth(productId: String, levels: Int): OrderBookDepth {
+        return try {
+            val limit = levels.coerceIn(1, 100)
+            val response = get("/api/v3/depth?symbol=$productId&limit=$limit")
+            val root = objectMapper.readValue(response, BinanceDepthResponse::class.java)
+            val bids = root.bids?.mapNotNull { row ->
+                val price = row.getOrNull(0)?.toBigDecimalOrNull() ?: return@mapNotNull null
+                val qty   = row.getOrNull(1)?.toBigDecimalOrNull() ?: return@mapNotNull null
+                BookLevel(price, qty)
+            }?.sortedByDescending { it.price } ?: emptyList()
+            val asks = root.asks?.mapNotNull { row ->
+                val price = row.getOrNull(0)?.toBigDecimalOrNull() ?: return@mapNotNull null
+                val qty   = row.getOrNull(1)?.toBigDecimalOrNull() ?: return@mapNotNull null
+                BookLevel(price, qty)
+            }?.sortedBy { it.price } ?: emptyList()
+            OrderBookDepth(bids, asks)
+        } catch (e: Exception) {
+            log.warn("[CEX-BINANCE] Falha ao obter OrderBookDepth para {}: {}", productId, e.message)
+            OrderBookDepth(emptyList(), emptyList())
+        }
+    }
+
+    override fun cancelOrder(orderId: String): Boolean {
+        log.warn("[CEX-BINANCE] cancelOrder sem symbol não suportado — orderId={}", orderId)
+        return false
+    }
+
+    // ─── Internal helpers ─────────────────────────────────────────────────────
+
+    private fun pollOrderFill(
+        orderId: String,
+        symbol: String,
+        maxAttempts: Int,
+        delayMs: Long,
+    ): CexOrderResult {
+        repeat(maxAttempts) { attempt ->
+            val params = mapOf("symbol" to symbol, "orderId" to orderId)
+            val root = objectMapper.readValue(
+                signedGet("/api/v3/order", params),
+                BinanceOrderStatusResponse::class.java,
+            )
+            if (root.status in TERMINAL_STATUSES) {
+                if (root.status == "FILLED") {
+                    val fillSz = root.executedQty?.toBigDecimalOrNull() ?: BigDecimal.ZERO
+                    val quoteQty = root.cummulativeQuoteQty?.toBigDecimalOrNull() ?: BigDecimal.ZERO
+                    val avgPx = if (fillSz > BigDecimal.ZERO)
+                        quoteQty.divide(fillSz, 8, RoundingMode.HALF_UP) else BigDecimal.ZERO
+                    return CexOrderResult(
+                        orderId      = orderId,
+                        filled       = true,
+                        filledSize   = fillSz,
+                        filledValue  = quoteQty,
+                        avgFillPrice = avgPx,
+                        fee          = BigDecimal.ZERO,
+                    )
+                }
+                throw RuntimeException("Binance order $orderId ended with status ${root.status}")
+            }
+            if (attempt < maxAttempts - 1) Thread.sleep(delayMs)
+        }
+        log.warn("[CEX-BINANCE] Order {} still not terminal after {} polls", orderId, maxAttempts)
+        return CexOrderResult(
+            orderId      = orderId,
+            filled       = false,
+            filledSize   = BigDecimal.ZERO,
+            filledValue  = BigDecimal.ZERO,
+            avgFillPrice = BigDecimal.ZERO,
+            fee          = BigDecimal.ZERO,
+        )
+    }
+
+    private fun parseOrderResponse(root: BinanceOrderResponse): CexOrderResult {
+        val orderId = root.orderId?.toString() ?: ""
+        val fillSz  = root.executedQty?.toBigDecimalOrNull() ?: BigDecimal.ZERO
+        val quoteQty = root.cummulativeQuoteQty?.toBigDecimalOrNull() ?: BigDecimal.ZERO
+        val avgPx = if (fillSz > BigDecimal.ZERO)
+            quoteQty.divide(fillSz, 8, RoundingMode.HALF_UP) else BigDecimal.ZERO
+        return CexOrderResult(
+            orderId      = orderId,
+            filled       = root.status == "FILLED",
+            filledSize   = fillSz,
+            filledValue  = quoteQty,
+            avgFillPrice = avgPx,
+            fee          = BigDecimal.ZERO,
+        )
+    }
+
+    private fun signedGet(path: String, params: Map<String, String>): String {
+        val timestamp = System.currentTimeMillis().toString()
+        val queryWithTs = buildQueryString(params + mapOf("timestamp" to timestamp))
+        val signature = hmacHex(queryWithTs, secretKey)
+        val url = "$BASE_URL$path?$queryWithTs&signature=$signature"
+        val request = Request.Builder().url(url)
+            .header("X-MBX-APIKEY", apiKey)
+            .get()
+            .build()
+        return execute(request)
+    }
+
+    private fun signedPost(path: String, params: Map<String, String>): String {
+        val timestamp = System.currentTimeMillis().toString()
+        val queryWithTs = buildQueryString(params + mapOf("timestamp" to timestamp))
+        val signature = hmacHex(queryWithTs, secretKey)
+        val body = "$queryWithTs&signature=$signature"
+        val request = Request.Builder()
+            .url("$BASE_URL$path")
+            .header("X-MBX-APIKEY", apiKey)
+            .post(body.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
+            .build()
+        return execute(request)
+    }
+
+    private fun get(path: String): String =
+        execute(Request.Builder().url("$BASE_URL$path").get().build())
+
+    private fun execute(request: Request): String {
+        val response = httpClient.newCall(request).execute()
+        val body = response.body?.string() ?: ""
+        if (!response.isSuccessful) {
+            throw RuntimeException("Binance API HTTP ${response.code} for ${request.url}: $body")
+        }
+        return body
+    }
+
+    private fun buildQueryString(params: Map<String, String>): String =
+        params.entries.joinToString("&") { "${it.key}=${it.value}" }
+
+    private fun hmacHex(data: String, key: String): String {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(key.toByteArray(Charsets.UTF_8), "HmacSHA256"))
+        return mac.doFinal(data.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+    }
+
+    // ─── Response DTOs ────────────────────────────────────────────────────────
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private data class BinanceOrderResponse(
+        val orderId:              Long?   = null,
+        val status:               String? = null,
+        val executedQty:          String? = null,
+        val cummulativeQuoteQty:  String? = null,
+    )
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private data class BinanceOrderStatusResponse(
+        val orderId:              Long?   = null,
+        val status:               String? = null,
+        val executedQty:          String? = null,
+        val cummulativeQuoteQty:  String? = null,
+    )
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private data class BinanceAccountResponse(
+        val takerCommission: Int? = null,
+        val balances: List<Balance>? = null,
+    ) {
+        @JsonIgnoreProperties(ignoreUnknown = true)
+        data class Balance(val asset: String = "", val free: String? = null)
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private data class BinanceDepthResponse(
+        val bids: List<List<String>>? = null,
+        val asks: List<List<String>>? = null,
+    )
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private data class BinanceBookTickerResponse(
+        val bidPrice: String? = null,
+        val askPrice: String? = null,
+    )
+}

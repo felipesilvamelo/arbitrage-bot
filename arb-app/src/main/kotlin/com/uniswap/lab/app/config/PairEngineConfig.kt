@@ -1,9 +1,12 @@
 package com.uniswap.lab.app.config
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.uniswap.lab.cex.BinanceTradeClient
+import com.uniswap.lab.cex.CexClientRegistry
 import com.uniswap.lab.cex.CexFeeProvider
 import com.uniswap.lab.cex.CexInventoryService
 import com.uniswap.lab.cex.CexTradeClient
+import com.uniswap.lab.cex.OrderBookDepth
 import com.uniswap.lab.core.blockchain.WalletManager
 import com.uniswap.lab.core.config.ArbitrageDefaults
 import com.uniswap.lab.core.config.ArbitrageLoggingConfig
@@ -18,9 +21,11 @@ import com.uniswap.lab.core.service.TelegramNotifier
 import com.uniswap.lab.domain.models.PairConfig
 import com.uniswap.lab.engine.AltArbEngine
 import com.uniswap.lab.engine.ArbEngine
+import com.uniswap.lab.monitor.BinanceOrderBookFeed
 import com.uniswap.lab.monitor.OkxOrderBookFeed
 import com.uniswap.lab.monitor.OkxPriceFeed
 import com.uniswap.lab.monitor.UniswapDexPriceFeed
+import com.uniswap.lab.cex.OkxTradeClient
 import jakarta.annotation.PreDestroy
 import java.math.BigDecimal
 import java.math.RoundingMode
@@ -30,6 +35,8 @@ import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
+import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 
@@ -54,6 +61,7 @@ import org.springframework.context.annotation.Configuration
  *  - `enabled: true`  → engine criado e agendado imediatamente
  */
 @Configuration
+@EnableConfigurationProperties(ExchangeProperties::class)
 class PairEngineConfig(
     private val pairProps:      PairConfigProvider,
     private val execution:      ExecutionService,
@@ -70,7 +78,8 @@ class PairEngineConfig(
     private val defaults:       ArbitrageDefaults,
     private val loggingConfig:  ArbitrageLoggingConfig,
     private val cexFeeProvider: CexFeeProvider,
-    private val cexTradeClient: CexTradeClient,
+    private val okxTradeClient: OkxTradeClient,
+    private val exchangeProperties: ExchangeProperties,
     @Value("\${arbitrage.max-consecutive-reverts:5}")
     private val maxReverts: Int,
     @Value("\${arbitrage.cooldown-minutes:5}")
@@ -93,13 +102,31 @@ class PairEngineConfig(
     fun sharedUsdcReserve(): SharedUsdcReserve = SharedUsdcReserve()
 
     /**
+     * Binance trade client — criado apenas quando [ExchangeProperties.binance.enabled] = true.
+     * Instância única compartilhada por todos os pares que usam Binance como CEX secundária.
+     */
+    @Bean
+    @ConditionalOnProperty("arbitrage.exchanges.binance.enabled", havingValue = "true")
+    fun binanceTradeClient(): BinanceTradeClient {
+        val cfg = exchangeProperties.binance
+        require(cfg.apiKey.isNotBlank() && cfg.secretKey.isNotBlank()) {
+            "BINANCE_API_KEY e BINANCE_SECRET_KEY são obrigatórios quando binance.enabled=true"
+        }
+        log.info("[MULTI-PAR] Binance habilitada — instanciando BinanceTradeClient")
+        return BinanceTradeClient(cfg.apiKey, cfg.secretKey, objectMapper)
+    }
+
+    /**
      * Cria e agenda todos os engines ativos.
      *
      * Chamado após o contexto Spring estar completamente inicializado.
      * Se não houver pares ativos no YAML, retorna lista vazia (sem overhead).
      */
     @Bean
-    fun altArbEngines(sharedUsdc: SharedUsdcReserve): List<ArbEngine> {
+    fun altArbEngines(
+        sharedUsdc: SharedUsdcReserve,
+        binanceClient: BinanceTradeClient? = null,
+    ): List<ArbEngine> {
         val activePairs = pairProps.activePairs()
 
         // Registra todos os pares (ou lista vazia) e dispara a conexão WebSocket inicial.
@@ -132,6 +159,49 @@ class PairEngineConfig(
         // Valida que cada par ativo tem pool V4 real on-chain com fee tier correto
         validateActivePairPools(activePairs)
 
+        // ── Constrói o CexClientRegistry global com as exchanges habilitadas ────────
+        // Sem exchange "primária" — todas são candidatas iguais no CexClientRegistry.
+        val cexClientMap    = mutableMapOf<String, CexTradeClient>()
+        val bookProviderMap = mutableMapOf<String, (String) -> OrderBookDepth?>()
+
+        if (exchangeProperties.okx.enabled) {
+            cexClientMap["OKX"]    = okxTradeClient
+            bookProviderMap["OKX"] = { productId -> orderBookFeed.getOrderBook(productId) }
+        }
+
+        // Binance: habilitada condicionalmente + order book feed para pares que a usam
+        val binancePairs = activePairs.filter { pair ->
+            pair.cexCandidates.any { it.exchangeId.uppercase() == "BINANCE" }
+        }
+        val binanceBookFeed: BinanceOrderBookFeed? = if (binancePairs.isNotEmpty() && binanceClient != null) {
+            val symbols = binancePairs
+                .flatMap { it.cexCandidates }
+                .filter { it.exchangeId.uppercase() == "BINANCE" }
+                .map { it.productId }
+                .distinct()
+            log.info("[MULTI-PAR] Iniciando BinanceOrderBookFeed para {}", symbols)
+            BinanceOrderBookFeed(symbols).also { it.connect() }
+        } else null
+
+        if (binanceClient != null) {
+            cexClientMap["BINANCE"]    = binanceClient
+            bookProviderMap["BINANCE"] = { productId -> binanceBookFeed?.getOrderBook(productId) }
+        }
+
+        val cexRegistry = CexClientRegistry(cexClientMap, bookProviderMap)
+        log.info("[MULTI-PAR] CexClientRegistry ativo com exchanges: {}", cexRegistry.enabledExchangeIds())
+
+        // Validação fail-fast: ao menos uma exchange ativa por par.
+        // Falha no startup é preferível a operação silenciosa sem CEX.
+        activePairs.forEach { pair ->
+            val activeCandidates = pair.cexCandidates.filter { cexRegistry.isEnabled(it.exchangeId) }
+            require(activeCandidates.isNotEmpty()) {
+                "[MULTI-PAR][${pair.id}] Nenhuma exchange ativa. " +
+                "Exchanges configuradas: ${pair.cexCandidates.map { it.exchangeId }}. " +
+                "Habilite ao menos uma em arbitrage.exchanges.* no application.yml."
+            }
+        }
+
         return activePairs.map { pair ->
             val pairInventory = PairInventoryService(
                 pair          = pair,
@@ -153,17 +223,16 @@ class PairEngineConfig(
                 cexInventory            = cexInventory,
                 priceFeed               = priceFeed,
                 dexFeed                 = dexFeed,
-                orderBookFeed           = orderBookFeed,
                 metrics                 = metrics,
                 telegram                = telegram,
                 objectMapper            = objectMapper,
                 maxReverts              = maxReverts,
                 cooldownMin             = cooldownMin,
                 cexFeeProvider          = cexFeeProvider,
-                cex                     = cexTradeClient,
                 cooldownBetweenTradesMs = cooldownBetweenTradesMs,
                 gasPriceGwei            = gasPriceGwei,
                 loggingConfig           = loggingConfig,
+                cexRegistry             = cexRegistry,
             ) else AltArbEngine(
                 pair                    = pair,
                 execution               = execution,
@@ -173,17 +242,16 @@ class PairEngineConfig(
                 cexInventory            = cexInventory,
                 priceFeed               = priceFeed,
                 dexFeed                 = dexFeed,
-                orderBookFeed           = orderBookFeed,
                 metrics                 = metrics,
                 telegram                = telegram,
                 objectMapper            = objectMapper,
                 maxReverts              = maxReverts,
                 cooldownMin             = cooldownMin,
                 cexFeeProvider          = cexFeeProvider,
-                cex                     = cexTradeClient,
                 cooldownBetweenTradesMs = cooldownBetweenTradesMs,
                 gasPriceGwei            = gasPriceGwei,
                 loggingConfig           = loggingConfig,
+                cexRegistry             = cexRegistry,
             )
 
             // Thread dedicada por par: garante que o nome do thread nos logs
@@ -265,6 +333,20 @@ class PairEngineConfig(
                             .map { (f, t) -> "fee=$f/tick=$t" },
                     )
                     failures.add("${pair.id}: pool ausente em todos os fee tiers")
+                }
+
+                // multiFeeEnabled=true: o engine seleciona dinamicamente o melhor fee tier a cada ciclo.
+                // O fee tier no YAML serve apenas como fallback — divergência é um aviso, não erro fatal.
+                pair.multiFeeEnabled && (discovery.feeTier != pair.poolFee || discovery.tickSpacing != pair.poolTickSpacing) -> {
+                    log.info(
+                        "[MULTI-PAR][{}] Pool V4 OK (multi-fee SOR) — fee mais líquido on-chain: {}  " +
+                        "tickSpacing={}  preço={} USDC. (YAML pool-fee={} é fallback.)",
+                        pair.id,
+                        discovery.feeTier,
+                        discovery.tickSpacing,
+                        discovery.price.setScale(4, RoundingMode.HALF_UP),
+                        pair.poolFee,
+                    )
                 }
 
                 discovery.feeTier != pair.poolFee || discovery.tickSpacing != pair.poolTickSpacing -> {

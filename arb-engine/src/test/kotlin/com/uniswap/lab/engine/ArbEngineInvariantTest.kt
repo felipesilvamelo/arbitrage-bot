@@ -135,7 +135,7 @@ class ArbEngineInvariantTest {
         every { cexInventory.refreshBalances() } returns CexSnapshot(ethBalance = BigDecimal("10.0"), usdBalance = BigDecimal("500.0"))
         every { execution.withRetry(any(), any(), any<() -> Any>()) } answers { thirdArg<() -> Any>()() }
         every { poolReader.fetchDexPrice(any()) } returns BigDecimal("4.60")
-        every { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any()) } returns
+        every { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any()) } returns
             HedgeResult(success = true, dexTxHash = "0x", cexOrderId = "c1", netProfitUsd = BigDecimal("0.5"))
 
         engine.evaluate()
@@ -282,7 +282,7 @@ class ArbEngineInvariantTest {
         every { poolReader.fetchDexPrice(any()) } returns BigDecimal("4.60")
 
         // HedgeResult de sucesso
-        every { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any()) } returns
+        every { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any()) } returns
             HedgeResult(
                 success         = true,
                 dexTxHash       = "0xabc",
@@ -294,7 +294,7 @@ class ArbEngineInvariantTest {
         engine.evaluate()
 
         verify(exactly = 1) {
-            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any())
         }
     }
 
@@ -347,7 +347,7 @@ class ArbEngineInvariantTest {
             hedged.executePairHedgedTrade(
                 any(), any(), any(), any(), any(), any(),
                 capture(fillPriceSlot),
-                any()
+                any(), any()
             )
         } returns HedgeResult(
             success = true, dexTxHash = "0xabc", cexOrderId = "order123",
@@ -401,7 +401,7 @@ class ArbEngineInvariantTest {
 
         // Cada trade retorna P&L negativo
         every {
-            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any())
         } returns HedgeResult(
             success      = true,
             dexTxHash    = "0xabc",
@@ -457,7 +457,7 @@ class ArbEngineInvariantTest {
 
         // Hedged throws: 5 falhas de DEX_SELL
         every {
-            hedged.executePairHedgedTrade(any(), eq(TradeDirection.DEX_SELL), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), eq(TradeDirection.DEX_SELL), any(), any(), any(), any(), any(), any(), any())
         } throws RuntimeException("Simulated DEX_SELL revert")
 
         repeat(5) { engine.evaluate() }
@@ -472,7 +472,7 @@ class ArbEngineInvariantTest {
         every { poolReader.fetchDexPrice(any()) } returns BigDecimal("4.50")
 
         every {
-            hedged.executePairHedgedTrade(any(), eq(TradeDirection.DEX_BUY), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), eq(TradeDirection.DEX_BUY), any(), any(), any(), any(), any(), any(), any())
         } returns HedgeResult(
             success = true, dexTxHash = "0xbuy", cexOrderId = "buy123",
             netProfitUsd = BigDecimal("0.50"),
@@ -484,7 +484,7 @@ class ArbEngineInvariantTest {
 
         // DEX_BUY deve ter sido executado — circuit breaker de DEX_SELL não contaminou DEX_BUY
         verify(exactly = 1) {
-            hedged.executePairHedgedTrade(any(), eq(TradeDirection.DEX_BUY), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), eq(TradeDirection.DEX_BUY), any(), any(), any(), any(), any(), any(), any())
         }
     }
 
@@ -521,7 +521,7 @@ class ArbEngineInvariantTest {
         }
         every { poolReader.fetchDexPrice(any()) } returns BigDecimal("4.60")
         every {
-            hedged.executePairHedgedTrade(any(), eq(TradeDirection.DEX_SELL), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), eq(TradeDirection.DEX_SELL), any(), any(), any(), any(), any(), any(), any())
         } throws RuntimeException("Simulated DEX_SELL revert")
 
         repeat(5) { engine.evaluate() }  // aciona cooldown DEX_SELL
@@ -631,7 +631,7 @@ class ArbEngineInvariantTest {
 
         val pairConfigSlot = slot<PairConfig>()
         every {
-            hedged.executePairHedgedTrade(capture(pairConfigSlot), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(capture(pairConfigSlot), any(), any(), any(), any(), any(), any(), any(), any())
         } returns HedgeResult(success = true, dexTxHash = "0x", cexOrderId = "c1", netProfitUsd = BigDecimal("0.5"))
 
         engine.evaluate()
