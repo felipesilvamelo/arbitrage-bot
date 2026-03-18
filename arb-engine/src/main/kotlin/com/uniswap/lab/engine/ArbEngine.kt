@@ -443,6 +443,7 @@ open class ArbEngine(
                     expectedFillPrice = expectedFillPrice,
                     expectedMetrics   = expectedMetrics,
                     cexOverride       = effectiveCexClient,
+                    tradeType         = winnerTradeType,
                 )
             } catch (e: Exception) {
                 log.error(objectMapper.writeValueAsString(TradeEvent(

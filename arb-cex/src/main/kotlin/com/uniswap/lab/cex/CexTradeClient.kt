@@ -1,17 +1,30 @@
 package com.uniswap.lab.cex
 
+import com.uniswap.lab.domain.models.CexTradeType
 import java.math.BigDecimal
 
 interface CexTradeClient {
     /** Identificador único da exchange (ex: "OKX", "BINANCE"). */
     fun exchangeId(): String
 
+    /**
+     * Submete uma ordem a mercado na CEX.
+     *
+     * @param productId     Instrumento (ex: "ETH-USDT", "LINK-USDT-SWAP")
+     * @param side          "buy" ou "sell"
+     * @param baseSize      Volume em token base (para SELL)
+     * @param quoteSize     Volume em USDT (para BUY)
+     * @param clientOrderId UUID para idempotência
+     * @param tradeType     [CexTradeType.SPOT] (default) ou [CexTradeType.PERP].
+     *                      PERP roteia para a API de derivativos da exchange.
+     */
     fun placeMarketOrder(
         productId: String,
         side: String,
         baseSize: BigDecimal?,
         quoteSize: BigDecimal?,
         clientOrderId: String,
+        tradeType: CexTradeType = CexTradeType.SPOT,
     ): CexOrderResult
 
     fun getAccountBalance(currency: String): BigDecimal

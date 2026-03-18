@@ -2,6 +2,7 @@ package com.uniswap.lab.cex
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.uniswap.lab.domain.models.CexTradeType
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -58,26 +59,40 @@ class OkxTradeClient(
         baseSize: BigDecimal?,
         quoteSize: BigDecimal?,
         clientOrderId: String,
+        tradeType: CexTradeType,
     ): CexOrderResult {
         val sideLower = side.lowercase()
         val bodyMap = mutableMapOf<String, Any>(
             "instId"  to productId,
-            "tdMode"  to "cash",
             "side"    to sideLower,
             "ordType" to "market",
             "clOrdId" to clientOrderId,
         )
-        when (sideLower) {
-            "sell" -> bodyMap["sz"] = (baseSize
-                ?: throw IllegalArgumentException("baseSize required for SELL"))
+
+        if (tradeType == CexTradeType.PERP) {
+            // Contrato perpétuo (SWAP): cross-margin, 1x leverage.
+            // posSide: "long" para abrir posição longa (DEX_SELL), "short" para curta (DEX_BUY).
+            bodyMap["tdMode"]  = "cross"
+            bodyMap["posSide"] = if (sideLower == "sell") "short" else "long"
+            // sz em contratos (unidade base do SWAP — equivale a 1 unidade do token na maioria)
+            bodyMap["sz"] = (baseSize ?: quoteSize
+                ?: throw IllegalArgumentException("baseSize or quoteSize required for PERP"))
                 .stripTrailingZeros().toPlainString()
-            "buy"  -> {
-                bodyMap["sz"]     = (quoteSize
-                    ?: throw IllegalArgumentException("quoteSize required for BUY"))
-                    .setScale(2, RoundingMode.DOWN).toPlainString()
-                bodyMap["tgtCcy"] = "quote_ccy"  // sz em USDT
+        } else {
+            // SPOT: execução física
+            bodyMap["tdMode"] = "cash"
+            when (sideLower) {
+                "sell" -> bodyMap["sz"] = (baseSize
+                    ?: throw IllegalArgumentException("baseSize required for SELL"))
+                    .stripTrailingZeros().toPlainString()
+                "buy"  -> {
+                    bodyMap["sz"]     = (quoteSize
+                        ?: throw IllegalArgumentException("quoteSize required for BUY"))
+                        .setScale(2, RoundingMode.DOWN).toPlainString()
+                    bodyMap["tgtCcy"] = "quote_ccy"  // sz em USDT
+                }
+                else   -> throw IllegalArgumentException("side must be buy or sell, got: $side")
             }
-            else   -> throw IllegalArgumentException("side must be buy or sell, got: $side")
         }
 
         val bodyJson = objectMapper.writeValueAsString(bodyMap)
