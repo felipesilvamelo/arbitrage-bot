@@ -1,5 +1,6 @@
 package com.uniswap.lab.cex
 
+import com.uniswap.lab.domain.models.CexTradeType
 import com.uniswap.lab.domain.models.TradeDirection
 import java.math.BigDecimal
 
@@ -38,6 +39,7 @@ interface CexRouter {
         val client:     CexTradeClient,
         val productId:  String,
         val orderBook:  OrderBookDepth,
+        val tradeType:  CexTradeType = CexTradeType.SPOT,
     )
 }
 

@@ -16,6 +16,7 @@ import com.uniswap.lab.cex.CexInventoryService
 import com.uniswap.lab.cex.CexRouter
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
 import com.uniswap.lab.core.service.TelegramNotifier
+import com.uniswap.lab.domain.models.CexTradeType
 import com.uniswap.lab.domain.models.PairConfig
 import com.uniswap.lab.domain.models.TradeContext
 import com.uniswap.lab.domain.models.TradeDirection
@@ -134,7 +135,7 @@ open class ArbEngine(
                 ?: runCatching { client.getOrderBookDepth(cexConfig.productId, levels = 10) }.getOrNull()
                 ?: return@mapNotNull null
             if (book.bestBid <= BigDecimal.ZERO || book.bestAsk <= BigDecimal.ZERO) return@mapNotNull null
-            CexRouter.CexCandidate(client, cexConfig.productId, book)
+            CexRouter.CexCandidate(client, cexConfig.productId, book, cexConfig.tradeType)
         }
         if (cexCandidates.isEmpty()) {
             logSkipIfDue("NO_CEX_BOOK", "nenhuma exchange ativa com book válido para ${pair.id}")
@@ -206,14 +207,16 @@ open class ArbEngine(
         // use o product ID correto ao submeter a ordem CEX.
         val winner = CEX_ROUTER.selectBest(direction, cexCandidates) ?: cexCandidates.first()
         var effectiveCexClient: CexTradeClient = winner.client
+        val winnerTradeType: CexTradeType = winner.tradeType
         if (winner.productId != cexCandidates.first().productId) {
             cexBid        = winner.orderBook.bestBid
             cexAsk        = winner.orderBook.bestAsk
             bookDepth     = winner.orderBook
-            log.debug("[SOR-CEX][{}] vencedor: {} (bid={} ask={})",
+            log.debug("[SOR-CEX][{}] vencedor: {} (bid={} ask={} type={})",
                 pair.id, winner.productId,
                 winner.orderBook.bestBid.setScale(4, RoundingMode.HALF_UP),
-                winner.orderBook.bestAsk.setScale(4, RoundingMode.HALF_UP))
+                winner.orderBook.bestAsk.setScale(4, RoundingMode.HALF_UP),
+                winnerTradeType)
         }
         effectivePair = effectivePair.copy(cexTradingProductId = winner.productId)
 
@@ -350,7 +353,7 @@ open class ArbEngine(
             latencyMs      = latencyMs,
         )
 
-        if (!checkCexBalance(direction, effectiveTradeSizeBase, cexAsk)) {
+        if (!checkCexBalance(direction, effectiveTradeSizeBase, cexAsk, winnerTradeType)) {
             log.warn("[{}] CEX sem saldo suficiente — trade pulado.", pair.id)
             return
         }
@@ -702,44 +705,43 @@ open class ArbEngine(
         direction: TradeDirection,
         tradeSizeBase: BigDecimal,
         cexAsk: BigDecimal,
+        tradeType: CexTradeType = CexTradeType.SPOT,
     ): Boolean {
-        return when (direction) {
-            TradeDirection.DEX_SELL -> {
-                val now = System.currentTimeMillis()
+        val now = System.currentTimeMillis()
+        // Refresh de cache por direção com throttle temporal.
+        // PERP DEX_BUY não precisa de saldo base, mas ainda refresca USDT (30s TTL).
+        when {
+            direction == TradeDirection.DEX_SELL || tradeType == CexTradeType.PERP -> {
                 if (now - lastCexQuoteRefreshMs > 30_000L) {
                     cexInventory.refreshBalances()
                     lastCexQuoteRefreshMs = now
                 }
-                val snap = cexInventory.snapshot() ?: return false
-                val required = tradeSizeBase.multiply(cexAsk)
-                    // Buffer configurável por par: garante USDT disponível considerando variação
-                    // de preço entre verificação e execução. NÃO infla a ordem CEX.
-                    // null → DEFAULT_CEX_BALANCE_BUFFER (0.5%). Veja PairConfig.cexBalanceBufferPct.
-                    .multiply(pair.cexBalanceBufferPct ?: DEFAULT_CEX_BALANCE_BUFFER)
-                    .add(pair.minCexQuoteReserve)
-                    .setScale(2, RoundingMode.HALF_UP)
-                val ok = snap.usdBalance >= required
-                if (!ok) log.warn("[{}] CEX USDT insuficiente — disp={} req={}",
-                    pair.id, snap.usdBalance.setScale(2, RoundingMode.HALF_UP), required)
-                ok
             }
-            TradeDirection.DEX_BUY -> {
-                val required = tradeSizeBase.add(pair.minCexBaseReserve).setScale(8, RoundingMode.HALF_UP)
-                val now = System.currentTimeMillis()
+            direction == TradeDirection.DEX_BUY -> {
+                if (now - lastCexQuoteRefreshMs > 30_000L) {
+                    cexInventory.refreshBalances()
+                    lastCexQuoteRefreshMs = now
+                }
                 if (now - lastCexBaseRefreshMs > 60_000L) {
                     cexInventory.refreshBaseBalance(pair.baseToken.symbol)
                     lastCexBaseRefreshMs = now
                 }
-                val baseBalance = cexInventory.getBaseBalance(pair.baseToken.symbol)
-                    ?: cexInventory.refreshBaseBalance(pair.baseToken.symbol)
-                    ?: BigDecimal.ZERO
-                val ok = baseBalance >= required
-                if (!ok) log.warn("[{}] CEX {} insuficiente — disp={} req={}",
-                    pair.id, pair.baseToken.symbol,
-                    baseBalance.setScale(6, RoundingMode.HALF_UP), required)
-                ok
+                // Garante saldo base no cache para validação SPOT
+                if (cexInventory.getBaseBalance(pair.baseToken.symbol) == null) {
+                    cexInventory.refreshBaseBalance(pair.baseToken.symbol)
+                }
             }
         }
+        return cexInventory.hasAdequateBalance(
+            direction          = direction,
+            tradeType          = tradeType,
+            tradeSizeBase      = tradeSizeBase,
+            cexAsk             = cexAsk,
+            bufferMultiplier   = pair.cexBalanceBufferPct ?: DEFAULT_CEX_BALANCE_BUFFER,
+            minCexQuoteReserve = pair.minCexQuoteReserve,
+            minCexBaseReserve  = pair.minCexBaseReserve,
+            baseSymbol         = pair.baseToken.symbol,
+        )
     }
 
     protected fun logStatusIfDue(message: String) {
