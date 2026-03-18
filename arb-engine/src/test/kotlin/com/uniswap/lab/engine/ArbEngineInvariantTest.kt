@@ -14,10 +14,10 @@ import com.uniswap.lab.core.inventory.SharedUsdcReserve
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
 import com.uniswap.lab.core.monitor.PriceFeed
 import com.uniswap.lab.core.service.TelegramNotifier
+import com.uniswap.lab.domain.models.CexExchangeConfig
 import com.uniswap.lab.domain.models.PairConfig
 import com.uniswap.lab.domain.models.TokenDescriptor
 import com.uniswap.lab.domain.models.TradeDirection
-import com.uniswap.lab.monitor.OkxOrderBookFeed
 import com.uniswap.lab.monitor.OkxPriceFeed
 import com.uniswap.lab.monitor.UniswapDexPriceFeed
 import io.mockk.*
@@ -35,7 +35,7 @@ class ArbEngineInvariantTest {
     private val cexInventory   = mockk<CexInventoryService>(relaxed = true)
     private val priceFeed      = mockk<OkxPriceFeed>(relaxed = true)
     private val dexFeed        = mockk<UniswapDexPriceFeed>(relaxed = true)
-    private val orderBookFeed  = mockk<OkxOrderBookFeed>(relaxed = true)
+    private val cexRegistry    = mockk<CexClientRegistry>(relaxed = true)
     private val metrics        = mockk<ArbitrageMetrics>(relaxed = true)
     private val telegram       = mockk<TelegramNotifier>(relaxed = true)
     private val objectMapper   = ObjectMapper()
@@ -59,6 +59,7 @@ class ArbEngineInvariantTest {
         tradeSizeUsd          = BigDecimal("22.50"),
         cexBaseDecimals       = 6,
         enabled               = true,
+        cexCandidates         = listOf(CexExchangeConfig("OKX", "ETH-USDC")),
     )
 
     private val defaults = ArbitrageDefaults(
@@ -90,21 +91,22 @@ class ArbEngineInvariantTest {
             cexInventory            = cexInventory,
             priceFeed               = priceFeed,
             dexFeed                 = dexFeed,
-            orderBookFeed           = orderBookFeed,
             metrics                 = metrics,
             telegram                = telegram,
             objectMapper            = objectMapper,
             cexFeeProvider          = cexFeeProvider,
-            cex                     = cex,
+            cexRegistry             = cexRegistry,
             cooldownBetweenTradesMs = 0L,
             gasPriceGwei            = 0.1,
             loggingConfig           = ArbitrageLoggingConfig(skipLogsEnabled = false),
         )
-        every { cexFeeProvider.getTakerFeeRate() } returns BigDecimal("0.0005")
+        every { cex.exchangeId() } returns "OKX"
+        every { cexRegistry.getClient(any()) } returns cex
+        every { cexFeeProvider.getTakerFeeRate(any()) } returns BigDecimal("0.0005")
         // fetchPoolLiquidity: null → computePriceImpact usa priceImpactEstPct como fallback
         every { poolReader.fetchPoolLiquidity(any()) } returns null
-        // orderBookFeed: por padrão retorna null → engine usa fallback REST (cex.getOrderBookDepth)
-        every { orderBookFeed.getOrderBook(any()) } returns null
+        // cexRegistry.getBook: por padrão retorna null → engine usa fallback REST (cex.getOrderBookDepth)
+        every { cexRegistry.getBook(any(), any()) } returns null
     }
 
     /**
@@ -127,7 +129,7 @@ class ArbEngineInvariantTest {
         )
 
         // Cenário A: WebSocket tem book fresco → REST não deve ser chamado
-        every { orderBookFeed.getOrderBook(any()) } returns wsBook
+        every { cexRegistry.getBook(any(), any()) } returns wsBook
         every { dexFeed.latestPriceFor(any()) } returns BigDecimal("4.60")
         sharedUsdc.update(BigDecimal("500"))
         every { execution.checkPairTradeBalance(any(), any(), any(), any(), any(), any(), any()) } returns true
@@ -142,7 +144,7 @@ class ArbEngineInvariantTest {
         verify(exactly = 0) { cex.getOrderBookDepth(any(), any()) }
 
         // Cenário B: WebSocket retorna null (stale) → REST deve ser chamado
-        every { orderBookFeed.getOrderBook(any()) } returns null
+        every { cexRegistry.getBook(any(), any()) } returns null
         every { cex.getOrderBookDepth(any(), any()) } returns wsBook
         // Reset cooldown entre trades
         engine.evaluate()
@@ -579,12 +581,11 @@ class ArbEngineInvariantTest {
             cexInventory            = cexInventory,
             priceFeed               = priceFeed,
             dexFeed                 = dexFeed,
-            orderBookFeed           = orderBookFeed,
             metrics                 = metrics,
             telegram                = telegram,
             objectMapper            = objectMapper,
             cexFeeProvider          = cexFeeProvider,
-            cex                     = cex,
+            cexRegistry             = cexRegistry,
             cooldownBetweenTradesMs = 0L,
             loggingConfig           = ArbitrageLoggingConfig(skipLogsEnabled = false),
         )
@@ -673,12 +674,11 @@ class ArbEngineInvariantTest {
                 cexInventory            = cexInventory,
                 priceFeed               = priceFeed,
                 dexFeed                 = dexFeed,
-                orderBookFeed           = orderBookFeed,
                 metrics                 = metrics,
                 telegram                = telegram,
                 objectMapper            = objectMapper,
                 cexFeeProvider          = cexFeeProvider,
-                cex                     = cex,
+                cexRegistry             = cexRegistry,
                 cooldownBetweenTradesMs = 0L,
                 gasPriceGwei            = 0.1,
                 loggingConfig           = ArbitrageLoggingConfig(skipLogsEnabled = false),

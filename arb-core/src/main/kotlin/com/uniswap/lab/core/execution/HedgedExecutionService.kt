@@ -39,7 +39,7 @@ import java.util.UUID
  * liberando o hot-path imediatamente. Métricas, Telegram, rebalanceamento e
  * persistência são processados de forma assíncrona por ouvintes Spring.
  *
- * Dependência obrigatória — requer [CexTradeClient] configurado (OKX_API_KEY + OKX_SECRET_KEY no .env).
+ * Dependência obrigatória — requer ao menos um [CexTradeClient] configurado via [CexClientRegistry].
  */
 @Service
 class HedgedExecutionService(
@@ -94,8 +94,9 @@ class HedgedExecutionService(
         expectedMetrics:   TradeMetrics? = null,
         /**
          * CEX client a usar neste trade, sobrepondo o cliente padrão injetado.
-         * null = usa [cex] (OKX). Passado pelo [com.uniswap.lab.engine.ArbEngine]
-         * quando o Smart Order Router seleciona uma exchange secundária (ex: Binance).
+         * null = usa [cex] (exchange padrão injetada pelo Spring). Passado pelo
+         * [com.uniswap.lab.engine.ArbEngine] quando o Smart Order Router seleciona
+         * uma exchange específica (OKX, Binance, etc.).
          */
         cexOverride:       CexTradeClient? = null,
     ): HedgeResult {
@@ -118,6 +119,7 @@ class HedgedExecutionService(
             avgFillPrice  = null,
             createdAt     = Instant.now(),
             resolvedAt    = null,
+            exchangeId    = activeCex.exchangeId(),
         ))
 
         // Passo 2+3: Executa DEX de forma síncrona e aguarda confirmação on-chain
@@ -282,7 +284,7 @@ class HedgedExecutionService(
         }
 
         // Verifica self-arbitrage após confirmação — threshold configurável por par (default 2%)
-        val selfArbDetected = detectSelfArbitrage(pair, cexResult, direction)
+        val selfArbDetected = detectSelfArbitrage(pair, cexResult, direction, activeCex)
 
         val latencyMs = System.currentTimeMillis() - tradeStart
         val sizeUsd   = confirmedAmount.multiply(cexMidPrice).setScale(4, RoundingMode.HALF_UP)
@@ -342,10 +344,11 @@ class HedgedExecutionService(
         pair:      PairConfig,
         cexResult: CexOrderResult,
         direction: TradeDirection,
+        activeCex: CexTradeClient = cex,
     ): Boolean {
         val effectiveThreshold = pair.selfArbThresholdPct ?: DEFAULT_SELF_ARB_THRESHOLD
         val (bid, ask) = try {
-            cex.getBestBidAsk(pair.cexTradingProductId)
+            activeCex.getBestBidAsk(pair.cexTradingProductId)
         } catch (e: Exception) {
             return false
         }

@@ -22,6 +22,7 @@ class HedgeEntryJpaEntity(
     @Column(precision = 18, scale = 8)  val avgFillPrice: BigDecimal?,
     val createdAt: Instant,
     val resolvedAt: Instant?,
+    @Column(nullable = false) val exchangeId: String = "OKX",
 ) {
     fun toDomain() = HedgeEntry(
         id            = HedgeEntryId(id),
@@ -35,6 +36,7 @@ class HedgeEntryJpaEntity(
         avgFillPrice  = avgFillPrice,
         createdAt     = createdAt,
         resolvedAt    = resolvedAt,
+        exchangeId    = exchangeId,
     )
 
     companion object {
@@ -50,6 +52,7 @@ class HedgeEntryJpaEntity(
             avgFillPrice  = e.avgFillPrice,
             createdAt     = e.createdAt,
             resolvedAt    = e.resolvedAt,
+            exchangeId    = e.exchangeId,
         )
     }
 }

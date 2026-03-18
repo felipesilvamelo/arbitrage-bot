@@ -33,6 +33,8 @@ class OkxTradeClient(
     private val objectMapper: ObjectMapper,
 ) : CexTradeClient {
 
+    override fun exchangeId(): String = "OKX"
+
     private val log = LoggerFactory.getLogger(OkxTradeClient::class.java)
 
     companion object {

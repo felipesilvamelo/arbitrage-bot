@@ -28,6 +28,8 @@ class BinanceTradeClient(
     private val objectMapper: ObjectMapper,
 ) : CexTradeClient {
 
+    override fun exchangeId(): String = "BINANCE"
+
     private val log = LoggerFactory.getLogger(BinanceTradeClient::class.java)
 
     companion object {

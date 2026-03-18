@@ -51,8 +51,8 @@ class BestBookCexRouter : CexRouter {
 
     override fun selectBest(
         direction:  TradeDirection,
-        candidates: List<CexCandidate>,
-    ): CexCandidate? {
+        candidates: List<CexRouter.CexCandidate>,
+    ): CexRouter.CexCandidate? {
         if (candidates.isEmpty()) return null
         return when (direction) {
             // DEX_SELL → vendemos na CEX → queremos o maior Bid (mais dinheiro recebido)

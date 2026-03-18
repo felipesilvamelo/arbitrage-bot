@@ -57,6 +57,7 @@ class HedgedExecutionServiceInvariantTest {
         avgFillPrice  = null,
         createdAt     = Instant.now(),
         resolvedAt    = null,
+        exchangeId    = "OKX",
     )
 
     private val mockCexOrderResult = CexOrderResult(
@@ -77,6 +78,7 @@ class HedgedExecutionServiceInvariantTest {
             priceFeed = priceFeed,
             publisher = publisher,
         )
+        every { cex.exchangeId() } returns "OKX"
         every { hedgeRepo.save(any()) } returns mockHedgeEntry
     }
 
@@ -99,7 +101,7 @@ class HedgedExecutionServiceInvariantTest {
         )
 
         assertThat(result.success).isFalse()
-        verify { cex wasNot Called }
+        verify(exactly = 0) { cex.placeMarketOrder(any(), any(), any(), any(), any()) }
     }
 
     /**
@@ -464,6 +466,35 @@ class HedgedExecutionServiceInvariantTest {
         assertThat(event.dexLatencyMs!! + event.cexLatencyMs!!)
             .`as`("soma das latências individuais não deve exceder latencyMs total")
             .isLessThanOrEqualTo(event.latencyMs)
+    }
+
+    /**
+     * Invariante 15 — detectSelfArbitrage usa o activeCex (cexOverride), não o cliente OKX padrão.
+     *
+     * Cenário: trade executado na Binance (cexOverride). O self-arb check deve consultar
+     * o mock da Binance, e NÃO o mock OKX injetado no construtor.
+     *
+     * Verifica que o mock Binance recebe a chamada getBestBidAsk, e o mock OKX padrão não.
+     */
+    @Test
+    fun `detectSelfArbitrage consulta activeCex e nao o cliente padrao OKX`() {
+        val binanceCex = mockk<CexTradeClient>()
+        every { binanceCex.getBestBidAsk(any()) } returns (BigDecimal("4.49") to BigDecimal("4.50"))
+
+        val fill = CexOrderResult(
+            orderId      = "binance-fill",
+            filled       = true,
+            filledSize   = BigDecimal("5.0"),
+            filledValue  = BigDecimal("22.40"),
+            avgFillPrice = BigDecimal("4.48"),
+            fee          = BigDecimal("0.011"),
+        )
+
+        // Não deve chamar o cex OKX padrão
+        hedgedService.detectSelfArbitrage(mockPair, fill, TradeDirection.DEX_SELL, activeCex = binanceCex)
+
+        verify(exactly = 1) { binanceCex.getBestBidAsk(any()) }
+        verify(exactly = 0) { cex.getBestBidAsk(any()) }
     }
 
     /**
