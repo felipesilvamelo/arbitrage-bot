@@ -92,6 +92,12 @@ Os diagramas abaixo estão disponíveis no board Miro com detalhamento completo 
 - **Reserva CEX mínima**: protege saldo mínimo da exchange vencedora (USDT/USDC) para cobrir variações pós-ordem (`min-cex-usd-reserve`, `min-cex-eth-reserve`)
 - **Idempotência CEX via clientOrderId**: UUID gerado antes da ordem — em crash/retry nunca duplica a order na corretora
 - **Cooldown entre trades**: intervalo mínimo configurável entre execuções (`cooldown-between-trades-ms`)
+- **Funding Rate Guard (PERP)**: trades em contratos perpétuos são avaliados com consciência do funding rate atual — `CexFundingRateService` faz polling REST a cada 60s e mantém cache em memória. A lógica é direction-aware:
+  - `DEX_SELL` (LONG na CEX) → funding adverso quando `rate > 0`
+  - `DEX_BUY` (SHORT na CEX) → funding adverso quando `rate < 0`
+  - Se `|rate| > max_funding_rate_pct` (configurável por par/exchange via `pair_cex_configs`) → trade PERP rejeitado (`SKIP[TOXIC_FUNDING_RATE]`)
+  - Se `|rate| ≤ threshold` → `fundingCostUsd` incorporado ao `dynamicFloor` (floor elevado, trade permitido)
+  - Se rate desconhecido (`null`) → fail-open: assume custo zero, trade prossegue normalmente
 
 ### Preflight e Validação de Startup
 - **Preflight checks modular**: 6 checks independentes executados antes do loop principal (RPC, wallet, CEX API, price feed, taker fee, viabilidade de trade size)

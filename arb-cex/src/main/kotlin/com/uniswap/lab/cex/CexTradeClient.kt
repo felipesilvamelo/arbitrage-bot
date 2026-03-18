@@ -49,4 +49,16 @@ interface CexTradeClient {
     fun cancelOrder(orderId: String): Boolean
 
     fun getOrderBookDepth(productId: String, levels: Int = 5): OrderBookDepth
+
+    /**
+     * Lê o funding rate atual do contrato perpétuo.
+     *
+     * Retorna a taxa por período de 8h como [BigDecimal] (ex: -0.0015 = -0.15%).
+     * Retorna null se o produto não for PERP, se a exchange não suportar funding rates,
+     * ou se ocorrer erro na consulta.
+     *
+     * IMPORTANTE: Esta chamada é usada apenas pelo [CexFundingRateService] em background
+     * via @Scheduled — NUNCA chamar diretamente no hot-path do ArbEngine.
+     */
+    fun getFundingRate(productId: String): BigDecimal? = null
 }

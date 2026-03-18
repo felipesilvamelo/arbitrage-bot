@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.uniswap.lab.cex.BinanceTradeClient
 import com.uniswap.lab.cex.CexClientRegistry
 import com.uniswap.lab.cex.CexFeeProvider
+import com.uniswap.lab.cex.CexFundingRateService
 import com.uniswap.lab.cex.CexInventoryService
 import com.uniswap.lab.cex.CexTradeClient
 import com.uniswap.lab.cex.OrderBookDepth
@@ -80,6 +81,7 @@ class PairEngineConfig(
     private val cexFeeProvider: CexFeeProvider,
     private val okxTradeClient: OkxTradeClient,
     private val exchangeProperties: ExchangeProperties,
+    private val fundingRateService: CexFundingRateService,
     @Value("\${arbitrage.max-consecutive-reverts:5}")
     private val maxReverts: Int,
     @Value("\${arbitrage.cooldown-minutes:5}")
@@ -191,6 +193,11 @@ class PairEngineConfig(
         val cexRegistry = CexClientRegistry(cexClientMap, bookProviderMap)
         log.info("[MULTI-PAR] CexClientRegistry ativo com exchanges: {}", cexRegistry.enabledExchangeIds())
 
+        // Registra candidatos PERP no serviço de funding rate para polling a cada 60s
+        activePairs.flatMap { it.cexCandidates }.forEach { candidate ->
+            fundingRateService.registerPerpCandidate(candidate.exchangeId, candidate.productId, candidate.tradeType)
+        }
+
         // Validação fail-fast: ao menos uma exchange ativa por par.
         // Falha no startup é preferível a operação silenciosa sem CEX.
         activePairs.forEach { pair ->
@@ -233,6 +240,7 @@ class PairEngineConfig(
                 gasPriceGwei            = gasPriceGwei,
                 loggingConfig           = loggingConfig,
                 cexRegistry             = cexRegistry,
+                fundingRateService      = fundingRateService,
             ) else AltArbEngine(
                 pair                    = pair,
                 execution               = execution,
@@ -252,6 +260,7 @@ class PairEngineConfig(
                 gasPriceGwei            = gasPriceGwei,
                 loggingConfig           = loggingConfig,
                 cexRegistry             = cexRegistry,
+                fundingRateService      = fundingRateService,
             )
 
             // Thread dedicada por par: garante que o nome do thread nos logs

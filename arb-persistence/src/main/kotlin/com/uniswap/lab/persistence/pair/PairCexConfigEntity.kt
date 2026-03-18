@@ -42,4 +42,13 @@ class PairCexConfigEntity(
      */
     @Column(name = "trade_type", nullable = false)
     val tradeType: String = "SPOT",
+
+    /**
+     * Funding rate adverso máximo tolerado por período de 8h (valor absoluto).
+     * Ex: 0.001 = 0.10% → se |fundingRate| > este valor E direção adversa,
+     * o ArbEngine rejeita o trade PERP com SKIP[TOXIC_FUNDING_RATE].
+     * Default: 0.001 (alinhado com o default da migration V14).
+     */
+    @Column(name = "max_funding_rate_pct", nullable = false, precision = 10, scale = 6)
+    val maxFundingRatePct: java.math.BigDecimal = java.math.BigDecimal("0.001"),
 )

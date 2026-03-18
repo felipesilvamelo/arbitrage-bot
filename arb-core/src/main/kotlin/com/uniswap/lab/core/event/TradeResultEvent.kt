@@ -48,4 +48,8 @@ data class TradeResultEvent(
     val dexLatencyMs:    Long?   = null,
     /** Latência da leg CEX: tempo entre envio da primeira ordem e confirmação do fill (null em FAILED). */
     val cexLatencyMs:    Long?   = null,
+    /** Funding rate no momento da decisão (null para trades SPOT ou quando feed indisponível). */
+    val fundingRatePct:  BigDecimal? = null,
+    /** Custo estimado de funding incorporado ao dynamicFloor (ZERO para SPOT ou taxa favorável). */
+    val fundingCostUsd:  BigDecimal  = BigDecimal.ZERO,
 )

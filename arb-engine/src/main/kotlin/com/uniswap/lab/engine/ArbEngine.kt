@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.uniswap.lab.cex.BestBookCexRouter
 import com.uniswap.lab.cex.CexClientRegistry
 import com.uniswap.lab.cex.CexFeeProvider
+import com.uniswap.lab.cex.CexFundingRateService
 import com.uniswap.lab.cex.CexTradeClient
 import com.uniswap.lab.cex.OrderBookDepth
 import com.uniswap.lab.core.config.ArbitrageDefaults
@@ -66,6 +67,12 @@ open class ArbEngine(
      * Não existe exchange "primária" — o [BestBookCexRouter] seleciona a melhor a cada ciclo.
      */
     private val cexRegistry: CexClientRegistry,
+    /**
+     * Cache de funding rates para contratos PERP.
+     * null (padrão) = funding rate não monitorado; trades PERP são avaliados sem custo de funding.
+     * Injetado pelo [com.uniswap.lab.app.config.PairEngineConfig] quando há pares PERP ativos.
+     */
+    private val fundingRateService: CexFundingRateService? = null,
 ) {
     private val log = LoggerFactory.getLogger(this::class.java)
 
@@ -327,9 +334,42 @@ open class ArbEngine(
         val poolFeeUsd = poolFeePct.multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
         val cexFeeUsd  = cexFeeProvider.getTakerFeeRate(effectiveCexClient.exchangeId()).multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
 
+        // ─── Funding Rate Guard (apenas para trades PERP) ────────────────────────
+        // DEX_SELL → posição LONG na CEX → paga funding quando fundingRate > 0
+        // DEX_BUY  → posição SHORT na CEX → paga funding quando fundingRate < 0
+        val fundingRate: BigDecimal? = if (winnerTradeType == CexTradeType.PERP) {
+            fundingRateService?.getLatestFundingRate(effectiveCexClient.exchangeId(), winner.productId)
+        } else null
+
+        val isFundingAdverse = when (direction) {
+            TradeDirection.DEX_SELL -> (fundingRate ?: BigDecimal.ZERO) > BigDecimal.ZERO
+            TradeDirection.DEX_BUY  -> (fundingRate ?: BigDecimal.ZERO) < BigDecimal.ZERO
+        }
+
+        val fundingCostUsd: BigDecimal = if (fundingRate != null && isFundingAdverse) {
+            fundingRate.abs().multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
+        } else BigDecimal.ZERO
+
+        if (winnerTradeType == CexTradeType.PERP && fundingRate != null && isFundingAdverse) {
+            val winnerCexConfig = pair.cexCandidates.firstOrNull {
+                it.exchangeId.uppercase() == effectiveCexClient.exchangeId().uppercase() &&
+                it.productId == winner.productId
+            }
+            val maxFundingRate = winnerCexConfig?.maxFundingRatePct ?: BigDecimal("0.001")
+            if (fundingRate.abs() > maxFundingRate) {
+                logSkipIfDue(
+                    "TOXIC_FUNDING_RATE",
+                    "funding rate adverso $fundingRate supera limite $maxFundingRate " +
+                    "para ${pair.id} ${direction.label} — PERP rejeitado",
+                )
+                return
+            }
+        }
+        // ──────────────────────────────────────────────────────────────────────────
+
         val minNetProfit = pair.minNetProfitUsd ?: defaults.minNetProfitUsd
         val dynamicFloor = pairInventory.calculateDynamicMinSpread(
-            tradeSizeUsd, gasCostUsd, poolFeeUsd, cexFeeUsd, pair.minNetProfitUsd)
+            tradeSizeUsd, gasCostUsd, poolFeeUsd, cexFeeUsd, pair.minNetProfitUsd, fundingCostUsd)
         if (spreadWithVwap <= dynamicFloor) { logSkipFloor(side, spreadWithVwap, dynamicFloor); return }
 
         val profitUsd      = spreadWithVwap.multiply(expectedFillPrice).multiply(effectiveTradeSizeBase).setScale(4, RoundingMode.HALF_UP)
