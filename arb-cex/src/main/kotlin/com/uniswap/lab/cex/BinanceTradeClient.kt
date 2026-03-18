@@ -2,6 +2,7 @@ package com.uniswap.lab.cex
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.uniswap.lab.domain.models.CexTradeType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -33,7 +34,8 @@ class BinanceTradeClient(
     private val log = LoggerFactory.getLogger(BinanceTradeClient::class.java)
 
     companion object {
-        private const val BASE_URL = "https://api.binance.com"
+        private const val BASE_URL       = "https://api.binance.com"
+        private const val FUTURES_BASE_URL = "https://fapi.binance.com"
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         private val TERMINAL_STATUSES = setOf("FILLED", "CANCELED", "REJECTED", "EXPIRED")
     }
@@ -52,8 +54,33 @@ class BinanceTradeClient(
         baseSize:      BigDecimal?,
         quoteSize:     BigDecimal?,
         clientOrderId: String,
+        tradeType:     CexTradeType,
     ): CexOrderResult {
         val sideUpper = side.uppercase()
+
+        if (tradeType == CexTradeType.PERP) {
+            // Futuros Perpétuos (USDⓈ-M): roteado para fapi.binance.com em One-Way Mode.
+            // Não requer positionSide (One-Way Mode é o default da conta).
+            // quantity em unidades do token base (ex: 1.5 LINK).
+            val quantity = (baseSize ?: throw IllegalArgumentException(
+                "baseSize required for Binance Futures PERP order"
+            )).stripTrailingZeros().toPlainString()
+            val params = mutableMapOf(
+                "symbol"           to productId,
+                "side"             to sideUpper,
+                "type"             to "MARKET",
+                "quantity"         to quantity,
+                "newClientOrderId" to clientOrderId.take(36),
+            )
+            val response = signedPost("/fapi/v1/order", params, baseUrl = FUTURES_BASE_URL)
+            val root = objectMapper.readValue(response, BinanceOrderResponse::class.java)
+            val orderId = root.orderId?.toString()
+                ?: throw RuntimeException("Binance Futures order response missing orderId")
+            return if (root.status in TERMINAL_STATUSES) parseOrderResponse(root)
+            else pollOrderFill(orderId, productId, maxAttempts = 5, delayMs = 200, baseUrl = FUTURES_BASE_URL)
+        }
+
+        // SPOT
         val params = mutableMapOf<String, String>(
             "symbol"           to productId,
             "side"             to sideUpper,
@@ -188,11 +215,13 @@ class BinanceTradeClient(
         symbol: String,
         maxAttempts: Int,
         delayMs: Long,
+        baseUrl: String = BASE_URL,
     ): CexOrderResult {
+        val orderPath = if (baseUrl == FUTURES_BASE_URL) "/fapi/v1/order" else "/api/v3/order"
         repeat(maxAttempts) { attempt ->
             val params = mapOf("symbol" to symbol, "orderId" to orderId)
             val root = objectMapper.readValue(
-                signedGet("/api/v3/order", params),
+                signedGet(orderPath, params, baseUrl),
                 BinanceOrderStatusResponse::class.java,
             )
             if (root.status in TERMINAL_STATUSES) {
@@ -241,11 +270,11 @@ class BinanceTradeClient(
         )
     }
 
-    private fun signedGet(path: String, params: Map<String, String>): String {
+    private fun signedGet(path: String, params: Map<String, String>, baseUrl: String = BASE_URL): String {
         val timestamp = System.currentTimeMillis().toString()
         val queryWithTs = buildQueryString(params + mapOf("timestamp" to timestamp))
         val signature = hmacHex(queryWithTs, secretKey)
-        val url = "$BASE_URL$path?$queryWithTs&signature=$signature"
+        val url = "$baseUrl$path?$queryWithTs&signature=$signature"
         val request = Request.Builder().url(url)
             .header("X-MBX-APIKEY", apiKey)
             .get()
@@ -253,13 +282,13 @@ class BinanceTradeClient(
         return execute(request)
     }
 
-    private fun signedPost(path: String, params: Map<String, String>): String {
+    private fun signedPost(path: String, params: Map<String, String>, baseUrl: String = BASE_URL): String {
         val timestamp = System.currentTimeMillis().toString()
         val queryWithTs = buildQueryString(params + mapOf("timestamp" to timestamp))
         val signature = hmacHex(queryWithTs, secretKey)
         val body = "$queryWithTs&signature=$signature"
         val request = Request.Builder()
-            .url("$BASE_URL$path")
+            .url("$baseUrl$path")
             .header("X-MBX-APIKEY", apiKey)
             .post(body.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
             .build()

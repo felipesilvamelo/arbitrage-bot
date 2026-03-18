@@ -1,9 +1,12 @@
 package com.uniswap.lab.cex
 
+import com.uniswap.lab.domain.models.CexTradeType
+import com.uniswap.lab.domain.models.TradeDirection
 import org.slf4j.LoggerFactory
 import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Service
 import java.math.BigDecimal
+import java.math.RoundingMode
 import java.util.concurrent.ConcurrentHashMap
 
 data class CexSnapshot(
@@ -78,6 +81,77 @@ class CexInventoryService(
         } catch (e: Exception) {
             log.warn("[CEX] Falha ao atualizar saldo {}: {}", symbol, e.message)
             null
+        }
+    }
+
+    /**
+     * Valida se o saldo em cache é suficiente para o trade, com awareness de PERP.
+     *
+     * Invariante de Eficiência de Capital:
+     * - [CexTradeType.SPOT] + [TradeDirection.DEX_BUY]: exige saldo físico do token base na CEX
+     *   (precisamos vender o base token spot para fazer o hedge).
+     * - [CexTradeType.PERP] + [TradeDirection.DEX_BUY]: **bypass** — usamos Short perpétuo.
+     *   Apenas USDT de margem é exigido (1x leverage cross margin).
+     * - [TradeDirection.DEX_SELL] (SPOT ou PERP): exige USDT para comprar/long na CEX.
+     *
+     * Não faz chamadas de rede — lê apenas o cache em memória (volatile).
+     * A atualização do cache é responsabilidade do chamador (ver ArbEngine.checkCexBalance).
+     *
+     * @param direction         Direção do trade
+     * @param tradeType         SPOT ou PERP
+     * @param tradeSizeBase     Volume em unidades do token base
+     * @param cexAsk            Melhor ask do book (para calcular valor em USDT)
+     * @param bufferMultiplier  Multiplicador de segurança de saldo (ex: 1.005)
+     * @param minCexQuoteReserve Reserva mínima de USDT configurada no par
+     * @param minCexBaseReserve  Reserva mínima de base token configurada no par (SPOT only)
+     * @param baseSymbol        Símbolo do token base (ex: "LINK") — usado para lookup SPOT
+     * @return true se o saldo é suficiente para o trade
+     */
+    fun hasAdequateBalance(
+        direction:           TradeDirection,
+        tradeType:           CexTradeType,
+        tradeSizeBase:       BigDecimal,
+        cexAsk:              BigDecimal,
+        bufferMultiplier:    BigDecimal,
+        minCexQuoteReserve:  BigDecimal,
+        minCexBaseReserve:   BigDecimal,
+        baseSymbol:          String,
+    ): Boolean {
+        return when {
+            direction == TradeDirection.DEX_BUY && tradeType == CexTradeType.PERP -> {
+                // Hedge via Short perpétuo: apenas margem USDT necessária (1x cross leverage).
+                // Não exige saldo físico do token base.
+                val snap = snapshot() ?: return false
+                val required = tradeSizeBase.multiply(cexAsk)
+                    .multiply(bufferMultiplier)
+                    .add(minCexQuoteReserve)
+                    .setScale(2, RoundingMode.HALF_UP)
+                val ok = snap.usdBalance >= required
+                if (!ok) log.warn("[CEX][PERP] USDT insuficiente para margem — disp={} req={}",
+                    snap.usdBalance.setScale(2, RoundingMode.HALF_UP), required)
+                ok
+            }
+            direction == TradeDirection.DEX_BUY -> {
+                // SPOT: exige saldo físico do base token para vender/short na CEX
+                val required = tradeSizeBase.add(minCexBaseReserve).setScale(8, RoundingMode.HALF_UP)
+                val baseBalance = getBaseBalance(baseSymbol) ?: BigDecimal.ZERO
+                val ok = baseBalance >= required
+                if (!ok) log.warn("[CEX][SPOT] {} insuficiente — disp={} req={}",
+                    baseSymbol, baseBalance.setScale(6, RoundingMode.HALF_UP), required)
+                ok
+            }
+            else -> {
+                // DEX_SELL (SPOT ou PERP): exige USDT para comprar/long na CEX
+                val snap = snapshot() ?: return false
+                val required = tradeSizeBase.multiply(cexAsk)
+                    .multiply(bufferMultiplier)
+                    .add(minCexQuoteReserve)
+                    .setScale(2, RoundingMode.HALF_UP)
+                val ok = snap.usdBalance >= required
+                if (!ok) log.warn("[CEX] USDT insuficiente — disp={} req={}",
+                    snap.usdBalance.setScale(2, RoundingMode.HALF_UP), required)
+                ok
+            }
         }
     }
 

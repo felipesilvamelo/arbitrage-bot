@@ -107,6 +107,9 @@ class ArbEngineInvariantTest {
         every { poolReader.fetchPoolLiquidity(any()) } returns null
         // cexRegistry.getBook: por padrão retorna null → engine usa fallback REST (cex.getOrderBookDepth)
         every { cexRegistry.getBook(any(), any()) } returns null
+        // hasAdequateBalance: por padrão retorna true — testes que validam rejeição por saldo
+        // devem sobrepor este stub com returns false.
+        every { cexInventory.hasAdequateBalance(any(), any(), any(), any(), any(), any(), any(), any()) } returns true
     }
 
     /**
@@ -137,7 +140,7 @@ class ArbEngineInvariantTest {
         every { cexInventory.refreshBalances() } returns CexSnapshot(ethBalance = BigDecimal("10.0"), usdBalance = BigDecimal("500.0"))
         every { execution.withRetry(any(), any(), any<() -> Any>()) } answers { thirdArg<() -> Any>()() }
         every { poolReader.fetchDexPrice(any()) } returns BigDecimal("4.60")
-        every { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any()) } returns
+        every { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) } returns
             HedgeResult(success = true, dexTxHash = "0x", cexOrderId = "c1", netProfitUsd = BigDecimal("0.5"))
 
         engine.evaluate()
@@ -284,7 +287,7 @@ class ArbEngineInvariantTest {
         every { poolReader.fetchDexPrice(any()) } returns BigDecimal("4.60")
 
         // HedgeResult de sucesso
-        every { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any()) } returns
+        every { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) } returns
             HedgeResult(
                 success         = true,
                 dexTxHash       = "0xabc",
@@ -296,7 +299,7 @@ class ArbEngineInvariantTest {
         engine.evaluate()
 
         verify(exactly = 1) {
-            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
         }
     }
 
@@ -349,7 +352,7 @@ class ArbEngineInvariantTest {
             hedged.executePairHedgedTrade(
                 any(), any(), any(), any(), any(), any(),
                 capture(fillPriceSlot),
-                any(), any()
+                any(), any(), any()
             )
         } returns HedgeResult(
             success = true, dexTxHash = "0xabc", cexOrderId = "order123",
@@ -403,7 +406,7 @@ class ArbEngineInvariantTest {
 
         // Cada trade retorna P&L negativo
         every {
-            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
         } returns HedgeResult(
             success      = true,
             dexTxHash    = "0xabc",
@@ -459,7 +462,7 @@ class ArbEngineInvariantTest {
 
         // Hedged throws: 5 falhas de DEX_SELL
         every {
-            hedged.executePairHedgedTrade(any(), eq(TradeDirection.DEX_SELL), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), eq(TradeDirection.DEX_SELL), any(), any(), any(), any(), any(), any(), any(), any())
         } throws RuntimeException("Simulated DEX_SELL revert")
 
         repeat(5) { engine.evaluate() }
@@ -474,7 +477,7 @@ class ArbEngineInvariantTest {
         every { poolReader.fetchDexPrice(any()) } returns BigDecimal("4.50")
 
         every {
-            hedged.executePairHedgedTrade(any(), eq(TradeDirection.DEX_BUY), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), eq(TradeDirection.DEX_BUY), any(), any(), any(), any(), any(), any(), any(), any())
         } returns HedgeResult(
             success = true, dexTxHash = "0xbuy", cexOrderId = "buy123",
             netProfitUsd = BigDecimal("0.50"),
@@ -486,7 +489,7 @@ class ArbEngineInvariantTest {
 
         // DEX_BUY deve ter sido executado — circuit breaker de DEX_SELL não contaminou DEX_BUY
         verify(exactly = 1) {
-            hedged.executePairHedgedTrade(any(), eq(TradeDirection.DEX_BUY), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), eq(TradeDirection.DEX_BUY), any(), any(), any(), any(), any(), any(), any(), any())
         }
     }
 
@@ -523,7 +526,7 @@ class ArbEngineInvariantTest {
         }
         every { poolReader.fetchDexPrice(any()) } returns BigDecimal("4.60")
         every {
-            hedged.executePairHedgedTrade(any(), eq(TradeDirection.DEX_SELL), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), eq(TradeDirection.DEX_SELL), any(), any(), any(), any(), any(), any(), any(), any())
         } throws RuntimeException("Simulated DEX_SELL revert")
 
         repeat(5) { engine.evaluate() }  // aciona cooldown DEX_SELL
@@ -589,15 +592,10 @@ class ArbEngineInvariantTest {
             cooldownBetweenTradesMs = 0L,
             loggingConfig           = ArbitrageLoggingConfig(skipLogsEnabled = false),
         )
-        // Saldo entre "sem buffer" (22.50) e "com buffer 1.05" (23.625) → rejeitado com 1.05
-        every { cexInventory.snapshot() } returns CexSnapshot(
-            ethBalance = BigDecimal("10.0"),
-            usdBalance = BigDecimal("23.30"),
-        )
-        every { cexInventory.refreshBalances() } returns CexSnapshot(
-            ethBalance = BigDecimal("10.0"),
-            usdBalance = BigDecimal("23.30"),
-        )
+        // Saldo entre "sem buffer" (22.50) e "com buffer 1.05" (23.625) → rejeitado com 1.05.
+        // hasAdequateBalance é stubado para false para simular rejeição por USDT insuficiente.
+        // A aritmética do buffer é testada unitariamente em CexInventoryServiceInvariantTest.
+        every { cexInventory.hasAdequateBalance(any(), any(), any(), any(), any(), any(), any(), any()) } returns false
 
         engineHighBuffer.evaluate()
         verify { hedged wasNot Called }
@@ -632,7 +630,7 @@ class ArbEngineInvariantTest {
 
         val pairConfigSlot = slot<PairConfig>()
         every {
-            hedged.executePairHedgedTrade(capture(pairConfigSlot), any(), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(capture(pairConfigSlot), any(), any(), any(), any(), any(), any(), any(), any(), any())
         } returns HedgeResult(success = true, dexTxHash = "0x", cexOrderId = "c1", netProfitUsd = BigDecimal("0.5"))
 
         engine.evaluate()

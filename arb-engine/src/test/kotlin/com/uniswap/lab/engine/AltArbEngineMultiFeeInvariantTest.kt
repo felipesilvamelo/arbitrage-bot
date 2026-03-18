@@ -129,6 +129,7 @@ class AltArbEngineMultiFeeInvariantTest {
             usdBalance = BigDecimal("500.0"),
         )
         every { execution.checkPairTradeBalance(any(), any(), any(), any(), any(), any(), any()) } returns true
+        every { cexInventory.hasAdequateBalance(any(), any(), any(), any(), any(), any(), any(), any()) } returns true
         every { execution.withRetry(any(), any(), any<() -> Any>()) } answers { thirdArg<() -> Any>()() }
         sharedUsdc.update(BigDecimal("500"))
     }
@@ -160,13 +161,13 @@ class AltArbEngineMultiFeeInvariantTest {
 
         val pairSlot = slot<PairConfig>()
         every {
-            hedged.executePairHedgedTrade(capture(pairSlot), any(), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(capture(pairSlot), any(), any(), any(), any(), any(), any(), any(), any(), any())
         } returns HedgeResult(success = true, dexTxHash = "0x", cexOrderId = "c1", netProfitUsd = BigDecimal("0.50"))
 
         engine.evaluate()
 
         verify(exactly = 1) {
-            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
         }
         assertThat(pairSlot.captured.poolFee)
             .`as`("engine deve selecionar pool 3000bps para spread líquido máximo")
@@ -197,7 +198,7 @@ class AltArbEngineMultiFeeInvariantTest {
 
         val pairSlot = slot<PairConfig>()
         every {
-            hedged.executePairHedgedTrade(capture(pairSlot), any(), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(capture(pairSlot), any(), any(), any(), any(), any(), any(), any(), any(), any())
         } returns HedgeResult(success = true, dexTxHash = "0x", cexOrderId = "c1", netProfitUsd = BigDecimal("0.50"))
 
         engine.evaluate()
@@ -250,7 +251,7 @@ class AltArbEngineMultiFeeInvariantTest {
             asks = listOf(BookLevel(BigDecimal("8.55"), BigDecimal("100"))),
         )
         every {
-            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
         } returns HedgeResult(success = true, dexTxHash = "0x", cexOrderId = "c1", netProfitUsd = BigDecimal("0.10"))
 
         fixedEngine.evaluate()
@@ -284,7 +285,7 @@ class AltArbEngineMultiFeeInvariantTest {
         engine.evaluate()
 
         verify(exactly = 0) {
-            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
         }
     }
 }

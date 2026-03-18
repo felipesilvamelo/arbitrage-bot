@@ -13,6 +13,11 @@ package com.uniswap.lab.domain.models
 data class CexExchangeConfig(
     /** Identificador da exchange (ex: "OKX", "BINANCE"). */
     val exchangeId: String,
-    /** Product ID nesta exchange (ex: "ETH-USDT", "ETHUSDT"). */
+    /** Product ID nesta exchange (ex: "ETH-USDT", "ETHUSDT", "LINK-USDT-SWAP"). */
     val productId: String,
+    /**
+     * Modelo de execução: [CexTradeType.SPOT] (default) ou [CexTradeType.PERP].
+     * PERP usa contratos perpétuos — hedge com apenas USDT como margem (1x cross leverage).
+     */
+    val tradeType: CexTradeType = CexTradeType.SPOT,
 )

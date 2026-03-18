@@ -1,6 +1,7 @@
 package com.uniswap.lab.persistence.pair
 
 import com.uniswap.lab.domain.models.CexExchangeConfig
+import com.uniswap.lab.domain.models.CexTradeType
 import com.uniswap.lab.domain.models.PairConfig
 import com.uniswap.lab.domain.models.PairRebalanceConfig
 import com.uniswap.lab.domain.models.TokenDescriptor
@@ -92,7 +93,13 @@ class PairConfigJpaEntity(
         // Quando a tabela está vazia (pares criados antes da V11), mantém o comportamento
         // legado usando cexTradingProductId como único candidato OKX.
         val candidates = if (cexConfigs.isNotEmpty()) {
-            cexConfigs.map { CexExchangeConfig(it.exchangeId, it.productId) }
+            cexConfigs.map {
+                CexExchangeConfig(
+                    exchangeId = it.exchangeId,
+                    productId  = it.productId,
+                    tradeType  = runCatching { CexTradeType.valueOf(it.tradeType) }.getOrDefault(CexTradeType.SPOT),
+                )
+            }
         } else {
             listOf(CexExchangeConfig("OKX", cexTradingProductId))
         }
