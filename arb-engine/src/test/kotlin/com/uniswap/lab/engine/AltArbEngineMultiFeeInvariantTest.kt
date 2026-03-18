@@ -14,9 +14,9 @@ import com.uniswap.lab.core.inventory.SharedUsdcReserve
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
 import com.uniswap.lab.core.monitor.PriceFeed
 import com.uniswap.lab.core.service.TelegramNotifier
+import com.uniswap.lab.domain.models.CexExchangeConfig
 import com.uniswap.lab.domain.models.PairConfig
 import com.uniswap.lab.domain.models.TokenDescriptor
-import com.uniswap.lab.monitor.OkxOrderBookFeed
 import com.uniswap.lab.monitor.OkxPriceFeed
 import com.uniswap.lab.monitor.UniswapDexPriceFeed
 import io.mockk.*
@@ -24,6 +24,7 @@ import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.math.BigDecimal
+import java.math.BigInteger
 
 /**
  * Testes invariantes do Smart Order Routing multi-fee tier (Fase 1).
@@ -42,7 +43,7 @@ class AltArbEngineMultiFeeInvariantTest {
     private val cexInventory   = mockk<CexInventoryService>(relaxed = true)
     private val priceFeed      = mockk<OkxPriceFeed>(relaxed = true)
     private val dexFeed        = mockk<UniswapDexPriceFeed>(relaxed = true)
-    private val orderBookFeed  = mockk<OkxOrderBookFeed>(relaxed = true)
+    private val cexRegistry    = mockk<CexClientRegistry>(relaxed = true)
     private val metrics        = mockk<ArbitrageMetrics>(relaxed = true)
     private val telegram       = mockk<TelegramNotifier>(relaxed = true)
     private val objectMapper   = ObjectMapper()
@@ -67,8 +68,8 @@ class AltArbEngineMultiFeeInvariantTest {
         tradeSizeUsd          = BigDecimal("50.00"),
         cexBaseDecimals       = 2,
         enabled               = true,
-        baseIsNativeEth       = false,
         multiFeeEnabled       = true,   // SOR multi-fee ativo
+        cexCandidates         = listOf(CexExchangeConfig("OKX", "UNI-USDT")),
     )
 
     private val defaults = ArbitrageDefaults(
@@ -100,19 +101,25 @@ class AltArbEngineMultiFeeInvariantTest {
             cexInventory            = cexInventory,
             priceFeed               = priceFeed,
             dexFeed                 = dexFeed,
-            orderBookFeed           = orderBookFeed,
             metrics                 = metrics,
             telegram                = telegram,
             objectMapper            = objectMapper,
             cexFeeProvider          = cexFeeProvider,
-            cex                     = cex,
+            cexRegistry             = cexRegistry,
             cooldownBetweenTradesMs = 0L,
             gasPriceGwei            = 0.1,
             loggingConfig           = ArbitrageLoggingConfig(skipLogsEnabled = false),
         )
-        every { cexFeeProvider.getTakerFeeRate() } returns BigDecimal("0.0005")
+        every { cex.exchangeId() } returns "OKX"
+        every { cexRegistry.getClient(any()) } returns cex
+        every { cexFeeProvider.getTakerFeeRate(any()) } returns BigDecimal("0.0005")
         every { poolReader.fetchPoolLiquidity(any()) } returns null
-        every { orderBookFeed.getOrderBook(any()) } returns null
+        every { cexRegistry.getBook(any(), any()) } returns null
+        every { wallet.getEthBalanceRaw(any()) } returns
+            BigDecimal("1.0").multiply(BigDecimal("1e18")).toBigInteger()
+        every { priceFeed.getLatestPriceFor(any()) } returns BigDecimal("3000.0")
+        every { cexInventory.getBaseBalance(any()) } returns BigDecimal("100.0")
+        every { cexInventory.refreshBaseBalance(any()) } returns BigDecimal("100.0")
         every { cexInventory.snapshot() } returns CexSnapshot(
             ethBalance = BigDecimal("0.0"),
             usdBalance = BigDecimal("500.0"),
@@ -139,7 +146,9 @@ class AltArbEngineMultiFeeInvariantTest {
      */
     @Test
     fun `engine seleciona pool com maior spread liquido DEX_SELL`() {
-        val pool500  = PoolStateReader.PoolPriceOffer(feeTier = 500,  tickSpacing = 10,  price = BigDecimal("8.00"))
+        // pool500.price=8.52 → entre cexBid/1.0005=8.4958 e cexAsk/0.9995=8.5543
+        // garante spread negativo em AMBAS as direções para pool500, fazendo pool3000 DEX_SELL ganhar
+        val pool500  = PoolStateReader.PoolPriceOffer(feeTier = 500,  tickSpacing = 10,  price = BigDecimal("8.52"))
         val pool3000 = PoolStateReader.PoolPriceOffer(feeTier = 3000, tickSpacing = 60,  price = BigDecimal("8.80"))
 
         every { poolReader.fetchAllActivePrices(any()) } returns listOf(pool500, pool3000)
@@ -224,12 +233,11 @@ class AltArbEngineMultiFeeInvariantTest {
             cexInventory            = cexInventory,
             priceFeed               = priceFeed,
             dexFeed                 = dexFeed,
-            orderBookFeed           = orderBookFeed,
             metrics                 = metrics,
             telegram                = telegram,
             objectMapper            = objectMapper,
             cexFeeProvider          = cexFeeProvider,
-            cex                     = cex,
+            cexRegistry             = cexRegistry,
             cooldownBetweenTradesMs = 0L,
             gasPriceGwei            = 0.1,
             loggingConfig           = ArbitrageLoggingConfig(skipLogsEnabled = false),
@@ -261,13 +269,16 @@ class AltArbEngineMultiFeeInvariantTest {
      */
     @Test
     fun `nenhuma pool com spread positivo resulta em zero trades`() {
+        // pool prices 7.00/7.50 — abaixo de cexAsk (DEX_SELL negativo)
+        // CEX bid=6.00 → abaixo de pool prices (DEX_BUY = bid - price*(1+fee) < 0 para ambos)
+        // Resultado: TODAS as 4 combinações (2 pools × 2 direções) com spread negativo
         val pool500  = PoolStateReader.PoolPriceOffer(feeTier = 500,  tickSpacing = 10, price = BigDecimal("7.00"))
         val pool3000 = PoolStateReader.PoolPriceOffer(feeTier = 3000, tickSpacing = 60, price = BigDecimal("7.50"))
 
         every { poolReader.fetchAllActivePrices(any()) } returns listOf(pool500, pool3000)
         every { cex.getOrderBookDepth(any(), any()) } returns OrderBookDepth(
-            bids = listOf(BookLevel(BigDecimal("8.50"), BigDecimal("100"))),
-            asks = listOf(BookLevel(BigDecimal("8.55"), BigDecimal("100"))),
+            bids = listOf(BookLevel(BigDecimal("6.00"), BigDecimal("100"))),
+            asks = listOf(BookLevel(BigDecimal("10.00"), BigDecimal("100"))),
         )
 
         engine.evaluate()

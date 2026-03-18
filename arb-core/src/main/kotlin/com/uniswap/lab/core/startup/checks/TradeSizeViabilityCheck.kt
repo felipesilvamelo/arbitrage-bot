@@ -25,7 +25,6 @@ class TradeSizeViabilityCheck(
     override val severity = CheckSeverity.WARNING
 
     override fun run(): CheckResult = runCatching {
-        val takerFee  = cexFeeProvider.getTakerFeeRate()
         val lines     = mutableListOf<String>()
         var anyViable = false
 
@@ -38,6 +37,8 @@ class TradeSizeViabilityCheck(
                 continue
             }
 
+            val exchangeId = pair.cexCandidates.firstOrNull()?.exchangeId ?: "OKX"
+            val takerFee   = cexFeeProvider.getTakerFeeRate(exchangeId)
             val tradeSize  = pair.tradeSizeUsd ?: BigDecimal("100")
             val gasCostUsd = BigDecimal(ExecutionService.GAS_ESTIMATE.multiply(ExecutionService.GAS_PRICE))
                 .divide(BigDecimal("1e18"), 18, RoundingMode.HALF_UP)

@@ -1,6 +1,7 @@
 package com.uniswap.lab.app.web.controller
 
 import com.uniswap.lab.app.web.dto.*
+import com.uniswap.lab.cex.CexClientRegistry
 import com.uniswap.lab.cex.CexTradeClient
 import com.uniswap.lab.core.config.PairConfigProvider
 import com.uniswap.lab.core.execution.ExecutionService
@@ -30,6 +31,7 @@ class PairSizingController(
     private val pairConfigProvider: PairConfigProvider,
     private val priceFeed:          PriceFeed,
     private val cex:                CexTradeClient,
+    private val cexRegistry:        CexClientRegistry,
 ) {
     private val log = LoggerFactory.getLogger(PairSizingController::class.java)
 
@@ -105,8 +107,11 @@ class PairSizingController(
         // ── Verificação de liquidez ───────────────────────────────────────────
         // Verifica se o book atual tem liquidez suficiente para o trade size
         // dentro de 10bps — previne self-arbitrage
+        // Usa a exchange primária do par; fallback para o cliente padrão injetado
+        val pairCex = pair.cexCandidates.firstOrNull()?.exchangeId
+            ?.let { cexRegistry.getClient(it) } ?: cex
         val liquidityInfo = runCatching {
-            val bookDepth = cex.getOrderBookDepth(pair.cexTradingProductId, levels = 20)
+            val bookDepth = pairCex.getOrderBookDepth(pair.cexTradingProductId, levels = 20)
 
             // Para DEX_SELL compramos na CEX (asks), para DEX_BUY vendemos (bids)
             // Verificamos o lado mais restritivo (asks — tipicamente mais raso)

@@ -16,6 +16,8 @@ data class HedgeEntry(
     val avgFillPrice: BigDecimal?,
     val createdAt: Instant,
     val resolvedAt: Instant?,
+    /** Exchange CEX onde a ordem foi (ou será) executada. Default "OKX" para retrocompatibilidade. */
+    val exchangeId: String = "OKX",
 ) {
     val isPending: Boolean get() = !filled && resolvedAt == null
 

@@ -322,7 +322,7 @@ open class ArbEngine(
 
         val poolFeePct = BigDecimal(effectivePair.poolFee).divide(BigDecimal("1000000"), 8, RoundingMode.HALF_UP)
         val poolFeeUsd = poolFeePct.multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
-        val cexFeeUsd  = cexFeeProvider.getTakerFeeRate().multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
+        val cexFeeUsd  = cexFeeProvider.getTakerFeeRate(effectiveCexClient.exchangeId()).multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
 
         val minNetProfit = pair.minNetProfitUsd ?: defaults.minNetProfitUsd
         val dynamicFloor = pairInventory.calculateDynamicMinSpread(

@@ -3,6 +3,9 @@ package com.uniswap.lab.cex
 import java.math.BigDecimal
 
 interface CexTradeClient {
+    /** Identificador único da exchange (ex: "OKX", "BINANCE"). */
+    fun exchangeId(): String
+
     fun placeMarketOrder(
         productId: String,
         side: String,

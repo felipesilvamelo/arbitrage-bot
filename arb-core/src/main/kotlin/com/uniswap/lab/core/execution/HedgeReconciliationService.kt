@@ -1,5 +1,6 @@
 package com.uniswap.lab.core.execution
 
+import com.uniswap.lab.cex.CexClientRegistry
 import com.uniswap.lab.cex.CexInventoryService
 import com.uniswap.lab.cex.CexOrderResult
 import com.uniswap.lab.cex.CexTradeClient
@@ -25,6 +26,7 @@ import java.util.UUID
 @Service
 class HedgeReconciliationService(
     private val cex:          CexTradeClient,
+    private val cexRegistry:  CexClientRegistry,
     private val cexInventory: CexInventoryService,
     private val hedgeRepo:    HedgeRepository,
     private val pairProps:    PairArbitrageProperties,
@@ -59,15 +61,17 @@ class HedgeReconciliationService(
             // instId necessário para consultar ordens na OKX por orderId/clientOrderId
             val instId = pairConfig?.cexTradingProductId ?: ""
 
+            val entryCex = cexRegistry.getClient(entry.exchangeId) ?: cex
+
             if (!entry.filled) {
                 // Processo morreu antes/durante placeMarketOrder — consultar CEX por clientOrderId
-                val filledOrder = findFilledOrderForEntry(entry, instId)
+                val filledOrder = findFilledOrderForEntry(entry, instId, entryCex)
                 if (filledOrder == null) {
                     log.info("[HEDGE] Órfão {} — sem fill encontrado no CEX. Removendo.", entry.clientOrderId)
                     hedgeRepo.deleteById(entry.id)
                     continue
                 }
-                reverseOrphanedOrder(entry, filledOrder, pairConfig)
+                reverseOrphanedOrder(entry, filledOrder, pairConfig, entryCex)
             } else {
                 // Processo morreu após fill — consultar CEX por cexOrderId
                 val cexOrderId = entry.cexOrderId
@@ -77,7 +81,7 @@ class HedgeReconciliationService(
                     continue@orphanLoop
                 }
                 val orderStatus = try {
-                    cex.getOrder(cexOrderId, instId)
+                    entryCex.getOrder(cexOrderId, instId)
                 } catch (e: Exception) {
                     log.error("[HEDGE] Falha ao consultar órfão {} (instId={}): {}", cexOrderId, instId, e.message)
                     hedgeRepo.deleteById(entry.id)
@@ -95,7 +99,7 @@ class HedgeReconciliationService(
                     filledValue  = BigDecimal.ZERO,
                     avgFillPrice = entry.avgFillPrice ?: BigDecimal.ZERO,
                     fee          = BigDecimal.ZERO,
-                ), pairConfig)
+                ), pairConfig, entryCex)
             }
 
             hedgeRepo.deleteById(entry.id)
@@ -106,11 +110,11 @@ class HedgeReconciliationService(
 
     // ─── Helpers privados ─────────────────────────────────────────────────────
 
-    private fun findFilledOrderForEntry(entry: HedgeEntry, instId: String): CexOrderResult? {
+    private fun findFilledOrderForEntry(entry: HedgeEntry, instId: String, entryCex: CexTradeClient): CexOrderResult? {
         val ids = listOf(entry.clientOrderId) +
             (0 until CEX_RETRY_COUNT).map { "${entry.clientOrderId.take(29)}r$it" }
         return ids.firstNotNullOfOrNull { id ->
-            try { cex.getOrderByClientId(id, instId) }
+            try { entryCex.getOrderByClientId(id, instId) }
             catch (e: Exception) {
                 log.warn("[HEDGE] Falha ao consultar clientOrderId={} (instId={}): {}", id, instId, e.message)
                 null
@@ -122,6 +126,7 @@ class HedgeReconciliationService(
         entry:       HedgeEntry,
         filledOrder: CexOrderResult,
         pairConfig:  com.uniswap.lab.domain.models.PairConfig?,
+        entryCex:    CexTradeClient,
     ) {
         val originalSide = entry.direction.cexSide
         val reverseSide  = if (originalSide == "BUY") "SELL" else "BUY"
@@ -149,7 +154,7 @@ class HedgeReconciliationService(
                 sizeForReverse.multiply(
                     filledOrder.avgFillPrice.takeIf { it > BigDecimal.ZERO } ?: entry.sizeBase
                 ).setScale(2, RoundingMode.HALF_UP) else null
-            cex.placeMarketOrder(productId, reverseSide, baseSize, quoteSize,
+            entryCex.placeMarketOrder(productId, reverseSide, baseSize, quoteSize,
                 UUID.randomUUID().toString().replace("-", ""))
             log.info("[HEDGE] Posição órfã revertida com sucesso.")
             telegram.sendTradeNotification(

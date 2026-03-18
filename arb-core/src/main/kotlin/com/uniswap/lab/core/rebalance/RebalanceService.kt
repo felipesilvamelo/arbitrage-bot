@@ -1,5 +1,6 @@
 package com.uniswap.lab.core.rebalance
 
+import com.uniswap.lab.cex.CexClientRegistry
 import com.uniswap.lab.cex.CexInventoryService
 import com.uniswap.lab.cex.CexTradeClient
 import com.uniswap.lab.core.config.PairArbitrageProperties
@@ -20,10 +21,11 @@ import java.util.concurrent.ConcurrentHashMap
 
 @Service
 class RebalanceService(
-    private val pairProps: PairArbitrageProperties,
-    private val cex: CexTradeClient,
+    private val pairProps:    PairArbitrageProperties,
+    private val cex:          CexTradeClient,
+    private val cexRegistry:  CexClientRegistry,
     private val cexInventory: CexInventoryService,
-    private val telegram: TelegramNotifier,
+    private val telegram:     TelegramNotifier,
     @Value("\${arbitrage.rebalance.trade-cooldown-ms:600000}")
     private val tradeCooldownMs: Long = 600_000L,
 ) {
@@ -73,7 +75,11 @@ class RebalanceService(
             ?: BigDecimal.ZERO
         val usdcBalance = cexInventory.cachedUsd
 
-        val (bid, ask) = cex.getBestBidAsk(pair.cexTradingProductId)
+        // Usa a exchange primária do par; fallback para o cliente padrão injetado
+        val pairCex = pair.cexCandidates.firstOrNull()?.exchangeId
+            ?.let { cexRegistry.getClient(it) } ?: cex
+
+        val (bid, ask) = pairCex.getBestBidAsk(pair.cexTradingProductId)
         if (bid == BigDecimal.ZERO || ask == BigDecimal.ZERO) {
             log.warn("[REBALANCE] Preço indisponível para {} — skip.", pair.id)
             return
@@ -121,7 +127,7 @@ class RebalanceService(
                 totalUsd = totalValue.setScale(2, RoundingMode.HALF_UP),
                 txHash   = "CEX_REBALANCE",
             )
-            cex.placeMarketOrder(
+            pairCex.placeMarketOrder(
                 productId     = pair.cexTradingProductId,
                 side          = "SELL",
                 baseSize      = baseToSell,
@@ -143,7 +149,7 @@ class RebalanceService(
                 totalUsd = totalValue.setScale(2, RoundingMode.HALF_UP),
                 txHash   = "CEX_REBALANCE",
             )
-            cex.placeMarketOrder(
+            pairCex.placeMarketOrder(
                 productId     = pair.cexTradingProductId,
                 side          = "BUY",
                 baseSize      = null,
