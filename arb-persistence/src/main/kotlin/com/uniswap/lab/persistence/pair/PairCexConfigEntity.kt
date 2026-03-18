@@ -32,7 +32,14 @@ class PairCexConfigEntity(
     @Column(name = "exchange_id", nullable = false)
     val exchangeId: String,
 
-    /** Product ID nesta exchange (ex: "ETH-USDT", "ETHUSDT"). */
+    /** Product ID nesta exchange (ex: "ETH-USDT", "ETHUSDT", "LINK-USDT-SWAP"). */
     @Column(name = "product_id", nullable = false)
     val productId: String,
+
+    /**
+     * Modelo de execução: "SPOT" (default) ou "PERP".
+     * Mapeado para [CexTradeType] em [PairConfigJpaEntity.toDomain].
+     */
+    @Column(name = "trade_type", nullable = false)
+    val tradeType: String = "SPOT",
 )
