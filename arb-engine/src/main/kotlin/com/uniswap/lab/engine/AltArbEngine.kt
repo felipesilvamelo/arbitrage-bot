@@ -3,6 +3,7 @@ package com.uniswap.lab.engine
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.uniswap.lab.cex.CexClientRegistry
 import com.uniswap.lab.cex.CexFeeProvider
+import com.uniswap.lab.cex.CexFundingRateService
 import com.uniswap.lab.cex.CexInventoryService
 import com.uniswap.lab.core.config.ArbitrageDefaults
 import com.uniswap.lab.core.config.ArbitrageLoggingConfig
@@ -53,6 +54,7 @@ class AltArbEngine(
     gasPriceGwei:            Double     = 0.1,
     loggingConfig:           ArbitrageLoggingConfig = ArbitrageLoggingConfig(),
     cexRegistry:             CexClientRegistry,
+    fundingRateService:      CexFundingRateService? = null,
 ) : ArbEngine(
     pair                    = pair,
     execution               = execution,
@@ -72,6 +74,7 @@ class AltArbEngine(
     gasPriceGwei            = gasPriceGwei,
     loggingConfig           = loggingConfig,
     cexRegistry             = cexRegistry,
+    fundingRateService      = fundingRateService,
 ) {
 
     /**

@@ -208,6 +208,29 @@ class BinanceTradeClient(
         return false
     }
 
+    /**
+     * Lê o funding rate mais recente do contrato perpétuo via Binance Futures REST.
+     *
+     * GET https://fapi.binance.com/fapi/v1/fundingRate?symbol={productId}&limit=1
+     * Retorna a taxa do último período de 8h (ex: 0.00015 = 0.015%).
+     * Endpoint público — sem autenticação HMAC.
+     */
+    override fun getFundingRate(productId: String): BigDecimal? {
+        return try {
+            val response = execute(
+                Request.Builder()
+                    .url("$FUTURES_BASE_URL/fapi/v1/fundingRate?symbol=$productId&limit=1")
+                    .get()
+                    .build()
+            )
+            val root = objectMapper.readValue(response, Array<BinanceFundingRateEntry>::class.java)
+            root.lastOrNull()?.fundingRate?.toBigDecimalOrNull()
+        } catch (e: Exception) {
+            log.warn("[CEX-BINANCE] Falha ao ler funding rate para {}: {}", productId, e.message)
+            null
+        }
+    }
+
     // ─── Internal helpers ─────────────────────────────────────────────────────
 
     private fun pollOrderFill(
@@ -354,5 +377,11 @@ class BinanceTradeClient(
     private data class BinanceBookTickerResponse(
         val bidPrice: String? = null,
         val askPrice: String? = null,
+    )
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private data class BinanceFundingRateEntry(
+        /** Taxa de financiamento por período de 8h (ex: "0.00015000"). */
+        val fundingRate: String? = null,
     )
 }

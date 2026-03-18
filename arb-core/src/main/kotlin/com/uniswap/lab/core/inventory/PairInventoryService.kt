@@ -129,7 +129,10 @@ class PairInventoryService(
     /**
      * Spread mínimo dinâmico que garante lucro real por trade.
      *
-     *   dynamicFloor = (gasCostUsd + poolFeeUsd + minNetProfitUsd) / tradeSizeUsd
+     *   dynamicFloor = (gasCostUsd + poolFeeUsd + cexFeeUsd + fundingCostUsd + minNetProfitUsd) / tradeSizeUsd
+     *
+     * [fundingCostUsd] é não-zero apenas em trades PERP com funding adverso abaixo do threshold
+     * (i.e., o bot monitora o custo mas ainda aceita o trade com floor elevado).
      *
      * @return [MIN_SPREAD_PCT] como fallback se tradeSizeUsd ≤ 0
      */
@@ -139,10 +142,11 @@ class PairInventoryService(
         poolFeeUsd:           BigDecimal,
         cexFeeUsd:            BigDecimal = BigDecimal.ZERO,
         minNetProfitOverride: BigDecimal? = null,
+        fundingCostUsd:       BigDecimal = BigDecimal.ZERO,
     ): BigDecimal {
         if (tradeSizeUsd <= BigDecimal.ZERO) return MIN_SPREAD_PCT
         val minProfit = minNetProfitOverride ?: defaults.minNetProfitUsd
-        return gasCostUsd.add(poolFeeUsd).add(cexFeeUsd).add(minProfit)
+        return gasCostUsd.add(poolFeeUsd).add(cexFeeUsd).add(fundingCostUsd).add(minProfit)
             .divide(tradeSizeUsd, 8, RoundingMode.CEILING)
     }
 

@@ -20,4 +20,14 @@ data class CexExchangeConfig(
      * PERP usa contratos perpétuos — hedge com apenas USDT como margem (1x cross leverage).
      */
     val tradeType: CexTradeType = CexTradeType.SPOT,
+    /**
+     * Funding rate adverso máximo tolerado por período de 8h (valor absoluto).
+     * 0.001 = 0.10% — se |fundingRate| > este valor E a direção for adversa,
+     * o [com.uniswap.lab.engine.ArbEngine] rejeita o trade PERP.
+     *
+     * "Adverso" depende da direção:
+     *   DEX_SELL (LONG na CEX) → adverso quando fundingRate > 0
+     *   DEX_BUY  (SHORT na CEX) → adverso quando fundingRate < 0
+     */
+    val maxFundingRatePct: java.math.BigDecimal = java.math.BigDecimal("0.001"),
 )

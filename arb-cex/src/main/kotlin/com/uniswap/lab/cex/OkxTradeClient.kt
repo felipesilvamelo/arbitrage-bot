@@ -229,6 +229,37 @@ class OkxTradeClient(
         return false
     }
 
+    /**
+     * Lê o funding rate atual do contrato perpétuo via endpoint público OKX.
+     *
+     * GET /api/v5/public/funding-rate?instId={productId}
+     * Retorna a taxa por período de 8h (ex: 0.0001050 = 0.0105% a cada 8h).
+     * Endpoint público — sem autenticação HMAC.
+     */
+    override fun getFundingRate(productId: String): BigDecimal? {
+        return try {
+            // Endpoint público: não usa httpClient autenticado
+            val publicClient = OkHttpClient.Builder()
+                .connectTimeout(5, TimeUnit.SECONDS)
+                .readTimeout(10, TimeUnit.SECONDS)
+                .build()
+            val request = Request.Builder()
+                .url("$BASE_URL/api/v5/public/funding-rate?instId=$productId")
+                .get()
+                .build()
+            val body = publicClient.newCall(request).execute().use { it.body?.string() ?: "" }
+            val root = objectMapper.readValue(body, OkxFundingRateResponse::class.java)
+            if (root.code != "0") {
+                log.warn("[CEX] funding-rate OKX retornou code={} para {}", root.code, productId)
+                return null
+            }
+            root.data?.firstOrNull()?.fundingRate?.toBigDecimalOrNull()
+        } catch (e: Exception) {
+            log.warn("[CEX] Falha ao ler funding rate OKX para {}: {}", productId, e.message)
+            null
+        }
+    }
+
     fun cancelOrderWithInst(orderId: String, instId: String): Boolean {
         val bodyJson = objectMapper.writeValueAsString(mapOf("instId" to instId, "ordId" to orderId))
         return try {
@@ -394,5 +425,17 @@ class OkxTradeClient(
     ) {
         @JsonIgnoreProperties(ignoreUnknown = true)
         data class FeeData(val taker: String? = null)
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private data class OkxFundingRateResponse(
+        val code: String = "",
+        val data: List<FundingRateData>? = null,
+    ) {
+        @JsonIgnoreProperties(ignoreUnknown = true)
+        data class FundingRateData(
+            /** Taxa de financiamento atual por período de 8h (ex: "0.0001050"). */
+            val fundingRate: String? = null,
+        )
     }
 }

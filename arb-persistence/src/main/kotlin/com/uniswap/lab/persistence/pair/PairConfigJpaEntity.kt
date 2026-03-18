@@ -95,9 +95,10 @@ class PairConfigJpaEntity(
         val candidates = if (cexConfigs.isNotEmpty()) {
             cexConfigs.map {
                 CexExchangeConfig(
-                    exchangeId = it.exchangeId,
-                    productId  = it.productId,
-                    tradeType  = runCatching { CexTradeType.valueOf(it.tradeType) }.getOrDefault(CexTradeType.SPOT),
+                    exchangeId        = it.exchangeId,
+                    productId         = it.productId,
+                    tradeType         = runCatching { CexTradeType.valueOf(it.tradeType) }.getOrDefault(CexTradeType.SPOT),
+                    maxFundingRatePct = it.maxFundingRatePct,
                 )
             }
         } else {

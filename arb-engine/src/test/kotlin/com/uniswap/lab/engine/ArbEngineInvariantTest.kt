@@ -14,7 +14,9 @@ import com.uniswap.lab.core.inventory.SharedUsdcReserve
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
 import com.uniswap.lab.core.monitor.PriceFeed
 import com.uniswap.lab.core.service.TelegramNotifier
+import com.uniswap.lab.cex.CexFundingRateService
 import com.uniswap.lab.domain.models.CexExchangeConfig
+import com.uniswap.lab.domain.models.CexTradeType
 import com.uniswap.lab.domain.models.PairConfig
 import com.uniswap.lab.domain.models.TokenDescriptor
 import com.uniswap.lab.domain.models.TradeDirection
@@ -684,6 +686,174 @@ class ArbEngineInvariantTest {
         }.isSuccess)
             .`as`("ArbEngine deve ser instanciável com priceImpactEstPct=null sem NPE")
             .isTrue()
+    }
+
+    // ─── Invariantes 12-15: Funding Rate Guard (PERP) ─────────────────────────
+
+    /** Helpers para testes PERP: book profundo com spread positivo para DEX_BUY (cexBid > dexPrice). */
+    private fun setupPerpBuyScenario() {
+        val buyBook = OrderBookDepth(
+            bids = listOf(BookLevel(BigDecimal("4.80"), BigDecimal("1000"))),
+            asks = listOf(BookLevel(BigDecimal("5.20"), BigDecimal("100"))),
+        )
+        every { cex.getOrderBookDepth(any(), any()) } returns buyBook
+        every { dexFeed.latestPriceFor(any()) } returns BigDecimal("4.50")
+        sharedUsdc.update(BigDecimal("500"))
+        every { execution.checkPairTradeBalance(any(), any(), any(), any(), any(), any(), any()) } returns true
+        every { cexInventory.snapshot() } returns CexSnapshot(ethBalance = BigDecimal("10.0"), usdBalance = BigDecimal("500.0"))
+        every { cexInventory.refreshBalances() } returns CexSnapshot(ethBalance = BigDecimal("10.0"), usdBalance = BigDecimal("500.0"))
+        every { execution.withRetry(any(), any(), any<() -> Any>()) } answers { thirdArg<() -> Any>()() }
+        every { poolReader.fetchDexPrice(any()) } returns BigDecimal("4.50")
+    }
+
+    /** Helpers para testes PERP: book profundo com spread positivo para DEX_SELL (dexPrice > cexAsk). */
+    private fun setupPerpSellScenario() {
+        every { wallet.getEthBalanceRaw(any()) } returns
+            BigDecimal("1.0").multiply(BigDecimal("1e18")).toBigInteger()
+        val sellBook = OrderBookDepth(
+            bids = listOf(BookLevel(BigDecimal("3.90"), BigDecimal("1000"))),
+            asks = listOf(BookLevel(BigDecimal("4.40"), BigDecimal("100"))),
+        )
+        every { cex.getOrderBookDepth(any(), any()) } returns sellBook
+        every { dexFeed.latestPriceFor(any()) } returns BigDecimal("4.60")
+        sharedUsdc.update(BigDecimal("500"))
+        every { execution.checkPairTradeBalance(any(), any(), any(), any(), any(), any(), any()) } returns true
+        every { cexInventory.snapshot() } returns CexSnapshot(ethBalance = BigDecimal("10.0"), usdBalance = BigDecimal("500.0"))
+        every { cexInventory.refreshBalances() } returns CexSnapshot(ethBalance = BigDecimal("10.0"), usdBalance = BigDecimal("500.0"))
+        every { execution.withRetry(any(), any(), any<() -> Any>()) } answers { thirdArg<() -> Any>()() }
+        every { poolReader.fetchDexPrice(any()) } returns BigDecimal("4.60")
+    }
+
+    private fun buildPerpEngine(fundingRateService: CexFundingRateService): ArbEngine {
+        val perpPair = pair.copy(
+            cexCandidates = listOf(
+                CexExchangeConfig(
+                    exchangeId        = "OKX",
+                    productId         = "ETH-USDT-SWAP",
+                    tradeType         = CexTradeType.PERP,
+                    maxFundingRatePct = java.math.BigDecimal("0.001"),
+                )
+            )
+        )
+        val perpInventory = PairInventoryService(
+            pair       = perpPair,
+            wallet     = wallet,
+            priceFeed  = mockk(relaxed = true),
+            defaults   = defaults,
+            sharedUsdc = sharedUsdc,
+        )
+        return ArbEngine(
+            pair                    = perpPair,
+            execution               = execution,
+            poolReader              = poolReader,
+            hedged                  = hedged,
+            pairInventory           = perpInventory,
+            cexInventory            = cexInventory,
+            priceFeed               = priceFeed,
+            dexFeed                 = dexFeed,
+            metrics                 = metrics,
+            telegram                = telegram,
+            objectMapper            = objectMapper,
+            cexFeeProvider          = cexFeeProvider,
+            cexRegistry             = cexRegistry,
+            cooldownBetweenTradesMs = 0L,
+            gasPriceGwei            = 0.1,
+            loggingConfig           = ArbitrageLoggingConfig(skipLogsEnabled = false),
+            fundingRateService      = fundingRateService,
+        )
+    }
+
+    /**
+     * Invariante 12 — PERP, DEX_BUY (SHORT na CEX), fundingRate=-0.003 adverso supera threshold.
+     *
+     * DEX_BUY → SHORT na CEX → funding adverso quando rate < 0.
+     * |rate| = 0.003 > maxFundingRatePct = 0.001 → trade PERP rejeitado.
+     *
+     * Assert: executePairHedgedTrade NÃO chamado; log TOXIC_FUNDING_RATE.
+     */
+    @Test
+    fun `PERP DEX_BUY rejeitado quando fundingRate negativo adverso supera maxFundingRatePct`() {
+        val fundingRateService = mockk<CexFundingRateService>()
+        every { fundingRateService.getLatestFundingRate(any(), any()) } returns BigDecimal("-0.003")
+
+        setupPerpBuyScenario()
+        buildPerpEngine(fundingRateService).evaluate()
+
+        verify { hedged wasNot Called }
+    }
+
+    /**
+     * Invariante 13 — PERP, DEX_SELL (LONG na CEX), fundingRate=+0.003 adverso supera threshold.
+     *
+     * DEX_SELL → LONG na CEX → funding adverso quando rate > 0.
+     * |rate| = 0.003 > maxFundingRatePct = 0.001 → trade PERP rejeitado.
+     *
+     * Corrige o bug do Gemini: plano original só verificava rates negativos,
+     * ignorando o custo de funding para posições LONG (DEX_SELL).
+     *
+     * Assert: executePairHedgedTrade NÃO chamado.
+     */
+    @Test
+    fun `PERP DEX_SELL rejeitado quando fundingRate positivo adverso supera maxFundingRatePct`() {
+        val fundingRateService = mockk<CexFundingRateService>()
+        every { fundingRateService.getLatestFundingRate(any(), any()) } returns BigDecimal("0.003")
+
+        setupPerpSellScenario()
+        buildPerpEngine(fundingRateService).evaluate()
+
+        verify { hedged wasNot Called }
+    }
+
+    /**
+     * Invariante 14 — PERP, funding adverso mas abaixo do threshold: trade executa com floor elevado.
+     *
+     * DEX_SELL (LONG na CEX), fundingRate=+0.0005, maxFundingRatePct=0.001.
+     * |rate| = 0.0005 < 0.001 → não rejeita, mas incorpora fundingCostUsd ao dynamicFloor.
+     * O spread de ~4.5% (4.60-4.40)/4.40 é suficientemente alto para cobrir o custo extra.
+     *
+     * Assert: executePairHedgedTrade É chamado (trade não é bloqueado).
+     */
+    @Test
+    fun `PERP trade executado quando fundingRate adverso abaixo do threshold com floor elevado`() {
+        val fundingRateService = mockk<CexFundingRateService>()
+        every { fundingRateService.getLatestFundingRate(any(), any()) } returns BigDecimal("0.0005")
+
+        setupPerpSellScenario()
+        every {
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+        } returns HedgeResult(success = true, dexTxHash = "0x", cexOrderId = "c1", netProfitUsd = BigDecimal("0.5"))
+
+        buildPerpEngine(fundingRateService).evaluate()
+
+        verify(exactly = 1) {
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+        }
+    }
+
+    /**
+     * Invariante 15 — PERP, fundingRateService retorna null (stale/indisponível): fail-open.
+     *
+     * DEX_SELL (LONG na CEX). Quando o cache está vazio (serviço não inicializado ou exchange
+     * temporariamente indisponível), null é tratado como ZERO — o bot opera sem custo de funding
+     * (fail-open conservador).
+     *
+     * Assert: executePairHedgedTrade É chamado (trade não é bloqueado por funding desconhecido).
+     */
+    @Test
+    fun `PERP trade executado quando fundingRateService retorna null fail-open`() {
+        val fundingRateService = mockk<CexFundingRateService>()
+        every { fundingRateService.getLatestFundingRate(any(), any()) } returns null
+
+        setupPerpSellScenario()
+        every {
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+        } returns HedgeResult(success = true, dexTxHash = "0x", cexOrderId = "c1", netProfitUsd = BigDecimal("0.5"))
+
+        buildPerpEngine(fundingRateService).evaluate()
+
+        verify(exactly = 1) {
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+        }
     }
 
     /**
