@@ -53,6 +53,9 @@ Os diagramas abaixo estão disponíveis no board Miro com detalhamento completo 
 | **2. Fluxo Principal — ArbEngine.evaluate()** | Loop de avaliação com todos os guards, cálculo de viabilidade e despacho |
 | **3. Sequência — Hedge Delta-Neutro** | Interação entre componentes durante execução: CEX + DEX, reversão automática, split fill |
 | **4. Startup e Inicialização** | Boot do Spring, validação de credenciais, health checks e ativação dos feeds |
+| **5. Exit Engine — Ciclo de Saída** | Flowchart completo do `ExitEngineService`: `findAllOpen` → `calcExitViability` → CAS → `closeHedgePosition` → `markClosed` |
+| **6. Esquema do Banco — PostgreSQL (V1–V15)** | ERD com todas as 6 tabelas: `trade_executions`, `hedge_journal`, `pair_configs`, `pair_cex_configs`, `equity_snapshots`, `startup_runs` |
+| **7. Arquitetura Completa** | Visão de sistema: módulos Gradle, APIs externas (OKX, Binance, Base RPC, Telegram), fluxos de dados e PostgreSQL |
 
 ---
 
