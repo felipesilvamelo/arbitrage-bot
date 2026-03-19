@@ -60,6 +60,13 @@ okx:
 #      na tabela pair_configs para os pares desejados.
 # ──────────────────────────────────────────────────────────────────────────────
 arbitrage:
+  exit:
+    enabled: true
+    check-interval-ms: 5000
+    min-exit-profit-usd: 0.50
+    max-position-age-ms: 3600000
+    stale-closing-timeout-ms: 60000
+
   exchanges:
     okx:
       enabled: true   # OKX é sempre a exchange primária; desabilitar remove todos os pares
