@@ -122,3 +122,26 @@ else                           →  dynamicFloor += fundingCostUsd / tradeSizeUs
 
 null (desconhecido)            →  fail-open: custo = 0, trade prossegue
 ```
+
+---
+
+## Exit Engine — Ciclo de Saída
+
+```mermaid
+flowchart TD
+    A([ExitEngineService @5s]) --> B[findAllOpen hedge_journal]
+    B --> C{entries?}
+    C -->|não| Z([return])
+    C -->|sim| D[calcExitViability: DEX + CEX reverso]
+    D --> E{pnl ≥ min OU expirado?}
+    E -->|não| F([próxima posição])
+    E -->|sim| G[compareAndSetClosing CAS]
+    G --> H{CAS ok?}
+    H -->|não| F
+    H -->|sim| I[closeHedgePosition]
+    I --> J{DEX saída ok?}
+    J -->|não| K[revertToOpen + retry 5s]
+    J -->|sim| L[CEX saída PERP/SPOT]
+    L --> M[markClosed + HedgeClosedEvent]
+    M --> N([TelegramService + TradeRecorder])
+```
