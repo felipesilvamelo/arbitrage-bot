@@ -8,6 +8,7 @@ import com.uniswap.lab.core.config.PairArbitrageProperties
 import com.uniswap.lab.core.service.TelegramNotifier
 import com.uniswap.lab.domain.hedge.HedgeEntry
 import com.uniswap.lab.domain.hedge.HedgeRepository
+import com.uniswap.lab.domain.models.CexTradeType
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
 import java.math.BigDecimal
@@ -54,8 +55,19 @@ class HedgeReconciliationService(
         val pairConfigMap = pairProps.allConfiguredPairs().associateBy { it.id }
 
         orphanLoop@ for (entry in pending) {
-            log.warn("[HEDGE] Processando órfão: pair={} side={} filled={} clientOrderId={}",
-                entry.pair, entry.direction.cexSide, entry.filled, entry.clientOrderId)
+            // Guard: entry em CLOSING foi reservada pelo ExitEngine antes do restart.
+            // Não interferir — o ExitEngine retomará o fechamento após o boot.
+            if (entry.isClosing) {
+                log.info(
+                    "[HEDGE] Órfão {} está em CLOSING — ExitEngineService retomará após startup.",
+                    entry.clientOrderId,
+                )
+                continue@orphanLoop
+            }
+
+            log.warn("[HEDGE] Processando órfão: pair={} side={} filled={} clientOrderId={} tradeType={}",
+                entry.pair, entry.direction.cexSide, entry.filled,
+                entry.clientOrderId, entry.tradeType)
 
             val pairConfig = pairConfigMap[entry.pair]
             // instId necessário para consultar ordens na OKX por orderId/clientOrderId
@@ -154,8 +166,14 @@ class HedgeReconciliationService(
                 sizeForReverse.multiply(
                     filledOrder.avgFillPrice.takeIf { it > BigDecimal.ZERO } ?: entry.sizeBase
                 ).setScale(2, RoundingMode.HALF_UP) else null
-            entryCex.placeMarketOrder(productId, reverseSide, baseSize, quoteSize,
-                UUID.randomUUID().toString().replace("-", ""))
+            entryCex.placeMarketOrder(
+                productId     = productId,
+                side          = reverseSide,
+                baseSize      = baseSize,
+                quoteSize     = quoteSize,
+                clientOrderId = UUID.randomUUID().toString().replace("-", ""),
+                tradeType     = entry.tradeType,  // FIX V15: era SPOT implícito para PERP
+            )
             log.info("[HEDGE] Posição órfã revertida com sucesso.")
             telegram.sendTradeNotification(
                 side     = "HEDGE_ORPHAN_REVERSED[${entry.pair}/$reverseSide]",

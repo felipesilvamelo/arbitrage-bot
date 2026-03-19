@@ -1,5 +1,6 @@
 package com.uniswap.lab.core.execution
 
+import com.uniswap.lab.domain.models.CexTradeType
 import com.uniswap.lab.domain.models.TradeDirection
 import java.math.BigDecimal
 
@@ -26,5 +27,6 @@ interface TradeRecorder {
         cexFeeUsd:    BigDecimal,
         poolFeeUsd:   BigDecimal,
         latencyMs:    Long,
+        tradeType:    CexTradeType = CexTradeType.SPOT,
     )
 }

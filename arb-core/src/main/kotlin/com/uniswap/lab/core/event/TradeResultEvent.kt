@@ -1,5 +1,6 @@
 package com.uniswap.lab.core.event
 
+import com.uniswap.lab.domain.models.CexTradeType
 import com.uniswap.lab.domain.models.TradeDirection
 import java.math.BigDecimal
 
@@ -52,4 +53,9 @@ data class TradeResultEvent(
     val fundingRatePct:  BigDecimal? = null,
     /** Custo estimado de funding incorporado ao dynamicFloor (ZERO para SPOT ou taxa favorável). */
     val fundingCostUsd:  BigDecimal  = BigDecimal.ZERO,
+    /**
+     * Modelo de execução CEX: SPOT (default) ou PERP.
+     * FIX V15: adicionado para rastreabilidade de P&L por modalidade.
+     */
+    val tradeType:       CexTradeType = CexTradeType.SPOT,
 )
