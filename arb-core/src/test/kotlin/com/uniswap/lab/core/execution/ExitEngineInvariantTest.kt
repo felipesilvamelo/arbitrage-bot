@@ -1,0 +1,438 @@
+package com.uniswap.lab.core.execution
+
+import com.uniswap.lab.cex.BookLevel
+import com.uniswap.lab.cex.CexClientRegistry
+import com.uniswap.lab.cex.CexOrderResult
+import com.uniswap.lab.cex.CexTradeClient
+import com.uniswap.lab.cex.OrderBookDepth
+import com.uniswap.lab.core.config.ExitEngineProperties
+import com.uniswap.lab.core.config.PairConfigProvider
+import com.uniswap.lab.core.exit.ExitEngineService
+import com.uniswap.lab.core.monitor.PriceFeed
+import com.uniswap.lab.core.service.TelegramNotifier
+import com.uniswap.lab.domain.hedge.HedgeEntry
+import com.uniswap.lab.domain.hedge.HedgeEntryId
+import com.uniswap.lab.domain.hedge.HedgeRepository
+import com.uniswap.lab.domain.hedge.HedgeStatus
+import com.uniswap.lab.domain.models.CexTradeType
+import com.uniswap.lab.domain.models.PairConfig
+import com.uniswap.lab.domain.models.TokenDescriptor
+import com.uniswap.lab.domain.models.TradeDirection
+import io.mockk.*
+import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.Assertions.assertThatThrownBy
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Test
+import org.springframework.context.ApplicationEventPublisher
+import java.math.BigDecimal
+import java.time.Instant
+
+/**
+ * Testes invariantes do Exit Engine.
+ *
+ * Cobre as 12 invariantes de segurança definidas no CLAUDE_CODE_PLAN.md:
+ *  1. closeHedgePosition rejeita status != CLOSING
+ *  2. DEX de saída inverte direção
+ *  3. CEX de saída inverte lado
+ *  4. PERP propaga tradeType=PERP
+ *  5. SPOT propaga tradeType=SPOT
+ *  6. DEX falha → revertToOpen=true, CEX não chamada
+ *  7. P&L abaixo do mínimo → sem fechamento
+ *  8. P&L suficiente → CAS + fechamento
+ *  9. CAS false → sem fechamento (idempotência)
+ * 10. Posição expirada → fechamento independente de P&L
+ * 11. tradeType propagado intacto
+ * 12. inverse() é involução
+ *
+ * Nota: HedgeRepository usa fake manual em vez de MockK para evitar problemas
+ * com @JvmInline value class HedgeEntryId nos matchers.
+ */
+class ExitEngineInvariantTest {
+
+    // ─── Fake HedgeRepository (evita MockK value class issues) ───────────────
+
+    private inner class FakeHedgeRepository : HedgeRepository {
+        val savedEntries = mutableListOf<HedgeEntry>()
+        var openEntries: List<HedgeEntry> = emptyList()
+        var casResult: Boolean = false
+        var casCallCount: Int = 0
+        var closedEntries = mutableListOf<HedgeEntryId>()
+
+        override fun save(entry: HedgeEntry): HedgeEntry = entry.also { savedEntries.add(it) }
+        override fun findPending(): List<HedgeEntry> = emptyList()
+        override fun findByClientOrderId(clientOrderId: String): HedgeEntry? = null
+        override fun markResolved(
+            id: HedgeEntryId,
+            cexOrderId: String,
+            filledSize: BigDecimal,
+            avgFillPrice: BigDecimal,
+        ): HedgeEntry? = null
+        override fun deleteById(id: HedgeEntryId) {}
+        override fun findAllOpen(): List<HedgeEntry> = openEntries
+        override fun compareAndSetClosing(id: HedgeEntryId): Boolean {
+            casCallCount++
+            return casResult
+        }
+        override fun markClosed(
+            id: HedgeEntryId,
+            exitDexPrice: BigDecimal,
+            exitCexPrice: BigDecimal,
+        ): HedgeEntry? {
+            closedEntries.add(id)
+            return null
+        }
+        override fun addFundingFee(id: HedgeEntryId, fee: BigDecimal): BigDecimal? = null
+
+        fun reset() {
+            savedEntries.clear()
+            openEntries = emptyList()
+            casResult = false
+            casCallCount = 0
+            closedEntries.clear()
+        }
+    }
+
+    // ─── Mocks e fixtures ─────────────────────────────────────────────────────
+
+    private val dex          = mockk<ExecutionService>()
+    private val cex          = mockk<CexTradeClient>(relaxed = true)
+    private val priceFeed    = mockk<PriceFeed>(relaxed = true)
+    private val publisher    = mockk<ApplicationEventPublisher>(relaxed = true)
+    private val poolReader   = mockk<PoolStateReader>(relaxed = true)
+    private val cexRegistry  = mockk<CexClientRegistry>(relaxed = true)
+    private val pairProvider = mockk<PairConfigProvider>(relaxed = true)
+    private val telegram     = mockk<TelegramNotifier>(relaxed = true)
+
+    private val fakeRepo = FakeHedgeRepository()
+
+    private lateinit var hedgedService: HedgedExecutionService
+    private lateinit var exitEngine:    ExitEngineService
+
+    private val mockPair = PairConfig(
+        id                    = "ETH/USDC",
+        baseToken             = TokenDescriptor("ETH", "0x0000000000000000000000000000000000000000", 18),
+        quoteToken            = TokenDescriptor("USDC", "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", 6),
+        poolFee               = 500,
+        poolTickSpacing       = 10,
+        cexTradingProductId   = "ETH-USDC",
+        cexPriceFeedProductId = "ETH-USDC",
+        gasReserveEth         = BigDecimal("0.01"),
+        minQuoteToBuy         = BigDecimal("10"),
+        minCexQuoteReserve    = BigDecimal("20"),
+        minCexBaseReserve     = BigDecimal("0.005"),
+        tickIntervalMs        = 500L,
+        cexBaseDecimals       = 6,
+        enabled               = true,
+    )
+
+    private val mockCexResult = CexOrderResult(
+        orderId      = "exit-cex-order-1",
+        filled       = true,
+        filledSize   = BigDecimal("1.0"),
+        filledValue  = BigDecimal("3000.0"),
+        avgFillPrice = BigDecimal("3000.0"),
+        fee          = BigDecimal("0.30"),
+    )
+
+    private fun openEntry(
+        direction: TradeDirection = TradeDirection.DEX_BUY,
+        tradeType: CexTradeType  = CexTradeType.SPOT,
+        status:    HedgeStatus   = HedgeStatus.OPEN,
+        createdAt: Instant       = Instant.now(),
+    ) = HedgeEntry(
+        id            = HedgeEntryId.generate(),
+        pair          = "ETH/USDC",
+        clientOrderId = "testorder",
+        cexOrderId    = "cex-entry",
+        direction     = direction,
+        sizeBase      = BigDecimal("1.0"),
+        filled        = true,
+        filledSize    = BigDecimal("1.0"),
+        avgFillPrice  = BigDecimal("2900.0"),
+        createdAt     = createdAt,
+        resolvedAt    = null,
+        exchangeId    = "OKX",
+        tradeType     = tradeType,
+        status        = status,
+    )
+
+    @BeforeEach
+    fun setup() {
+        fakeRepo.reset()
+        hedgedService = HedgedExecutionService(
+            dex       = dex,
+            cex       = cex,
+            hedgeRepo = fakeRepo,
+            priceFeed = priceFeed,
+            publisher = publisher,
+        )
+        val props = ExitEngineProperties(
+            enabled               = true,
+            checkIntervalMs       = 5_000L,
+            minExitProfitUsd      = BigDecimal("0.50"),
+            maxPositionAgeMs      = 3_600_000L,
+            staleClosingTimeoutMs = 60_000L,
+        )
+        exitEngine = ExitEngineService(
+            hedgeRepo          = fakeRepo,
+            pairConfigProvider = pairProvider,
+            poolReader         = poolReader,
+            cexRegistry        = cexRegistry,
+            hedgedExecution    = hedgedService,
+            props              = props,
+            telegram           = telegram,
+        )
+        every { cex.exchangeId() } returns "OKX"
+        every { pairProvider.activePairs() } returns listOf(mockPair)
+    }
+
+    // ─── Invariante 1: closeHedgePosition rejeita status != CLOSING ──────────
+
+    @Test
+    fun `Invariante 1 - closeHedgePosition rejeita entry com status diferente de CLOSING`() {
+        val entry = openEntry(status = HedgeStatus.OPEN)
+        assertThatThrownBy {
+            hedgedService.closeHedgePosition(
+                entry                = entry,
+                exitDexPrice         = BigDecimal("3100.0"),
+                exitCexExpectedPrice = BigDecimal("3100.0"),
+                exitCexClient        = cex,
+                pair                 = mockPair,
+            )
+        }.isInstanceOf(IllegalArgumentException::class.java)
+            .hasMessageContaining("status=CLOSING")
+        verify(exactly = 0) { dex.executePairTrade(any(), any(), any(), any(), any()) }
+    }
+
+    // ─── Invariante 2: DEX de saída inverte direção ───────────────────────────
+
+    @Test
+    fun `Invariante 2 - saída DEX_BUY usa DEX_SELL (inverte direção)`() {
+        val entry = openEntry(direction = TradeDirection.DEX_BUY, status = HedgeStatus.CLOSING)
+        val dexSlot = slot<TradeDirection>()
+        every { dex.executePairTrade(any(), capture(dexSlot), any(), any(), any()) } returns
+            ExecutionService.PairTradeResult(success = true, txHash = "0xabc")
+        every { cex.placeMarketOrder(any(), any(), any(), any(), any(), any()) } returns mockCexResult
+
+        hedgedService.closeHedgePosition(
+            entry                = entry,
+            exitDexPrice         = BigDecimal("3100.0"),
+            exitCexExpectedPrice = BigDecimal("3100.0"),
+            exitCexClient        = cex,
+            pair                 = mockPair,
+        )
+
+        assertThat(dexSlot.captured).isEqualTo(TradeDirection.DEX_SELL)
+    }
+
+    // ─── Invariante 3: CEX de saída inverte lado ─────────────────────────────
+
+    @Test
+    fun `Invariante 3 - saída DEX_SELL usa CEX SELL (inverte lado)`() {
+        val entry = openEntry(direction = TradeDirection.DEX_SELL, status = HedgeStatus.CLOSING)
+        val cexSideSlot = slot<String>()
+        every { dex.executePairTrade(any(), any(), any(), any(), any()) } returns
+            ExecutionService.PairTradeResult(success = true, txHash = "0xdef")
+        every { cex.placeMarketOrder(any(), capture(cexSideSlot), any(), any(), any(), any()) } returns mockCexResult
+
+        hedgedService.closeHedgePosition(
+            entry                = entry,
+            exitDexPrice         = BigDecimal("3100.0"),
+            exitCexExpectedPrice = BigDecimal("3100.0"),
+            exitCexClient        = cex,
+            pair                 = mockPair,
+        )
+
+        // DEX_SELL entry → exit is DEX_BUY → cexSide = DEX_BUY.cexSide = "SELL"
+        assertThat(cexSideSlot.captured).isEqualTo("SELL")
+    }
+
+    // ─── Invariante 4: PERP propaga tradeType=PERP ───────────────────────────
+
+    @Test
+    fun `Invariante 4 - closeHedgePosition propaga tradeType PERP para CEX`() {
+        val entry = openEntry(direction = TradeDirection.DEX_BUY, tradeType = CexTradeType.PERP,
+            status = HedgeStatus.CLOSING)
+        val tradeTypeSlot = slot<CexTradeType>()
+        every { dex.executePairTrade(any(), any(), any(), any(), any()) } returns
+            ExecutionService.PairTradeResult(success = true, txHash = "0x123")
+        every { cex.placeMarketOrder(any(), any(), any(), any(), any(), capture(tradeTypeSlot)) } returns mockCexResult
+
+        hedgedService.closeHedgePosition(
+            entry                = entry,
+            exitDexPrice         = BigDecimal("3100.0"),
+            exitCexExpectedPrice = BigDecimal("3100.0"),
+            exitCexClient        = cex,
+            pair                 = mockPair,
+        )
+
+        assertThat(tradeTypeSlot.captured).isEqualTo(CexTradeType.PERP)
+    }
+
+    // ─── Invariante 5: SPOT propaga tradeType=SPOT ───────────────────────────
+
+    @Test
+    fun `Invariante 5 - closeHedgePosition propaga tradeType SPOT para CEX`() {
+        val entry = openEntry(direction = TradeDirection.DEX_BUY, tradeType = CexTradeType.SPOT,
+            status = HedgeStatus.CLOSING)
+        val tradeTypeSlot = slot<CexTradeType>()
+        every { dex.executePairTrade(any(), any(), any(), any(), any()) } returns
+            ExecutionService.PairTradeResult(success = true, txHash = "0x456")
+        every { cex.placeMarketOrder(any(), any(), any(), any(), any(), capture(tradeTypeSlot)) } returns mockCexResult
+
+        hedgedService.closeHedgePosition(
+            entry                = entry,
+            exitDexPrice         = BigDecimal("3100.0"),
+            exitCexExpectedPrice = BigDecimal("3100.0"),
+            exitCexClient        = cex,
+            pair                 = mockPair,
+        )
+
+        assertThat(tradeTypeSlot.captured).isEqualTo(CexTradeType.SPOT)
+    }
+
+    // ─── Invariante 6: DEX falha → revertToOpen=true, CEX não chamada ────────
+
+    @Test
+    fun `Invariante 6 - DEX de saída falha retorna revertToOpen e nao chama CEX`() {
+        val entry = openEntry(status = HedgeStatus.CLOSING)
+        every { dex.executePairTrade(any(), any(), any(), any(), any()) } returns
+            ExecutionService.PairTradeResult(success = false, revertReason = "DEX revert test")
+
+        val result = hedgedService.closeHedgePosition(
+            entry                = entry,
+            exitDexPrice         = BigDecimal("3100.0"),
+            exitCexExpectedPrice = BigDecimal("3100.0"),
+            exitCexClient        = cex,
+            pair                 = mockPair,
+        )
+
+        assertThat(result.success).isFalse()
+        assertThat(result.revertToOpen).isTrue()
+        verify(exactly = 0) { cex.placeMarketOrder(any(), any(), any(), any(), any(), any()) }
+    }
+
+    // ─── Invariante 7: P&L abaixo do mínimo → sem fechamento ─────────────────
+
+    @Test
+    fun `Invariante 7 - PnL abaixo do minimo nao aciona fechamento`() {
+        val entry = openEntry()  // DEX_BUY → saída DEX_SELL
+        fakeRepo.openEntries = listOf(entry)
+        // DEX_SELL: exitDexPrice < exitCexPrice → spread negativo
+        every { poolReader.fetchDexPrice(any()) } returns BigDecimal("2900.0")
+        every { cexRegistry.getClient("OKX") } returns cex
+        every { cexRegistry.getBook("OKX", any()) } returns OrderBookDepth(
+            bids = listOf(BookLevel(BigDecimal("2898.0"), BigDecimal("1.0"))),
+            asks = listOf(BookLevel(BigDecimal("2902.0"), BigDecimal("1.0"))),
+        )
+
+        exitEngine.evaluate()
+
+        assertThat(fakeRepo.casCallCount).isEqualTo(0)
+        verify(exactly = 0) { dex.executePairTrade(any(), any(), any(), any(), any()) }
+    }
+
+    // ─── Invariante 8: P&L suficiente → CAS + fechamento ─────────────────────
+
+    @Test
+    fun `Invariante 8 - PnL suficiente aciona CAS e fechamento`() {
+        val entry = openEntry(direction = TradeDirection.DEX_BUY) // saída: DEX_SELL
+        fakeRepo.openEntries = listOf(entry)
+        fakeRepo.casResult = true
+        // DEX_SELL: exitDexPrice=3200 > exitCexPrice(bestBid)=3100 → spread positivo
+        every { poolReader.fetchDexPrice(any()) } returns BigDecimal("3200.0")
+        every { cexRegistry.getClient("OKX") } returns cex
+        every { cexRegistry.getBook("OKX", any()) } returns OrderBookDepth(
+            bids = listOf(BookLevel(BigDecimal("3100.0"), BigDecimal("1.0"))),
+            asks = listOf(BookLevel(BigDecimal("3105.0"), BigDecimal("1.0"))),
+        )
+        every { dex.executePairTrade(any(), any(), any(), any(), any()) } returns
+            ExecutionService.PairTradeResult(success = true, txHash = "0xexit")
+        every { cex.placeMarketOrder(any(), any(), any(), any(), any(), any()) } returns mockCexResult
+
+        exitEngine.evaluate()
+
+        assertThat(fakeRepo.casCallCount).isEqualTo(1)
+        verify(exactly = 1) { dex.executePairTrade(any(), any(), any(), any(), any()) }
+    }
+
+    // ─── Invariante 9: CAS false → sem fechamento (idempotência) ─────────────
+
+    @Test
+    fun `Invariante 9 - CAS false nao executa fechamento (idempotencia)`() {
+        val entry = openEntry(direction = TradeDirection.DEX_BUY)
+        fakeRepo.openEntries = listOf(entry)
+        fakeRepo.casResult = false  // outro worker já reservou
+        every { poolReader.fetchDexPrice(any()) } returns BigDecimal("3200.0")
+        every { cexRegistry.getClient("OKX") } returns cex
+        every { cexRegistry.getBook("OKX", any()) } returns OrderBookDepth(
+            bids = listOf(BookLevel(BigDecimal("3100.0"), BigDecimal("1.0"))),
+            asks = listOf(BookLevel(BigDecimal("3105.0"), BigDecimal("1.0"))),
+        )
+
+        exitEngine.evaluate()
+
+        assertThat(fakeRepo.casCallCount).isEqualTo(1)
+        verify(exactly = 0) { dex.executePairTrade(any(), any(), any(), any(), any()) }
+    }
+
+    // ─── Invariante 10: Posição expirada → fechamento independente de P&L ────
+
+    @Test
+    fun `Invariante 10 - posicao expirada fecha independente do PnL`() {
+        val ancientEntry = openEntry(
+            direction = TradeDirection.DEX_BUY,
+            createdAt = Instant.now().minusMillis(7_200_000L), // 2 horas atrás
+        )
+        fakeRepo.openEntries = listOf(ancientEntry)
+        fakeRepo.casResult = true
+        every { poolReader.fetchDexPrice(any()) } returns BigDecimal("2900.0") // spread ruim
+        every { cexRegistry.getClient("OKX") } returns cex
+        every { cexRegistry.getBook("OKX", any()) } returns null
+        every { dex.executePairTrade(any(), any(), any(), any(), any()) } returns
+            ExecutionService.PairTradeResult(success = true, txHash = "0xexpiry")
+        every { cex.placeMarketOrder(any(), any(), any(), any(), any(), any()) } returns mockCexResult
+
+        exitEngine.evaluate()
+
+        assertThat(fakeRepo.casCallCount).isEqualTo(1)
+        verify(exactly = 1) { dex.executePairTrade(any(), any(), any(), any(), any()) }
+    }
+
+    // ─── Invariante 11: tradeType propagado intacto no HedgeEntry ────────────
+
+    @Test
+    fun `Invariante 11 - tradeType PERP persistido no HedgeEntry ao criar posicao`() {
+        every { dex.executePairTrade(any(), any(), any(), any(), any()) } returns
+            ExecutionService.PairTradeResult(success = true, txHash = "0xnew")
+        every { cex.placeMarketOrder(any(), any(), any(), any(), any(), any()) } returns mockCexResult
+        every { cex.getBestBidAsk(any()) } returns Pair(BigDecimal("3000.0"), BigDecimal("3005.0"))
+        every { priceFeed.getLatestPriceFor(any()) } returns BigDecimal("3000.0")
+
+        hedgedService.executePairHedgedTrade(
+            pair              = mockPair,
+            direction         = TradeDirection.DEX_BUY,
+            amount            = BigDecimal("1.0"),
+            dexPrice          = BigDecimal("2990.0"),
+            cexAsk            = BigDecimal("3010.0"),
+            cexBid            = BigDecimal("3000.0"),
+            expectedFillPrice = BigDecimal("3005.0"),
+            tradeType         = CexTradeType.PERP,
+        )
+
+        val firstSaved = fakeRepo.savedEntries.firstOrNull()
+        assertThat(firstSaved).isNotNull
+        assertThat(firstSaved!!.tradeType).isEqualTo(CexTradeType.PERP)
+        assertThat(firstSaved.status).isEqualTo(HedgeStatus.OPEN)
+    }
+
+    // ─── Invariante 12: inverse() é involução ────────────────────────────────
+
+    @Test
+    fun `Invariante 12 - inverse() e involucao DEX_BUY e DEX_SELL`() {
+        assertThat(TradeDirection.DEX_BUY.inverse()).isEqualTo(TradeDirection.DEX_SELL)
+        assertThat(TradeDirection.DEX_SELL.inverse()).isEqualTo(TradeDirection.DEX_BUY)
+        assertThat(TradeDirection.DEX_BUY.inverse().inverse()).isEqualTo(TradeDirection.DEX_BUY)
+        assertThat(TradeDirection.DEX_SELL.inverse().inverse()).isEqualTo(TradeDirection.DEX_SELL)
+    }
+}

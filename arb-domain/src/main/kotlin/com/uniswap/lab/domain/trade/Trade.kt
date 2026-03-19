@@ -1,5 +1,6 @@
 package com.uniswap.lab.domain.trade
 
+import com.uniswap.lab.domain.models.CexTradeType
 import com.uniswap.lab.domain.models.TradeDirection
 import java.math.BigDecimal
 import java.time.Instant
@@ -21,4 +22,6 @@ data class Trade(
     val cexOrderId: String?,
     val success: Boolean,
     val executedAt: Instant,
+    /** FIX V15: modalidade de execução CEX. DEFAULT SPOT retrocompatível. */
+    val tradeType: CexTradeType = CexTradeType.SPOT,
 )

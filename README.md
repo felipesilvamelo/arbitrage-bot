@@ -92,6 +92,7 @@ Os diagramas abaixo estão disponíveis no board Miro com detalhamento completo 
 - **Reserva CEX mínima**: protege saldo mínimo da exchange vencedora (USDT/USDC) para cobrir variações pós-ordem (`min-cex-usd-reserve`, `min-cex-eth-reserve`)
 - **Idempotência CEX via clientOrderId**: UUID gerado antes da ordem — em crash/retry nunca duplica a order na corretora
 - **Cooldown entre trades**: intervalo mínimo configurável entre execuções (`cooldown-between-trades-ms`)
+- **Fixes críticos PERP (V15)**: `HedgeReconciliationService` propaga `tradeType` no rollback — posições PERP órfãs são fechadas corretamente (não reabertas como SPOT)
 - **Funding Rate Guard (PERP)**: trades em contratos perpétuos são avaliados com consciência do funding rate atual — `CexFundingRateService` faz polling REST a cada 60s e mantém cache em memória. A lógica é direction-aware:
   - `DEX_SELL` (LONG na CEX) → funding adverso quando `rate > 0`
   - `DEX_BUY` (SHORT na CEX) → funding adverso quando `rate < 0`
@@ -131,12 +132,26 @@ Os diagramas abaixo estão disponíveis no board Miro com detalhamento completo 
 - **Tabela de startup runs**: rastreia cada inicialização com resultado dos preflight checks
 - **Snapshots de equity no startup**: tabela `equity_snapshots` registra saldo DEX (USDC + ETH + tokens de cada par ativo), saldo CEX (ETH + USDT + tokens de cada par ativo) e patrimônio total em USD a cada restart — permite rastrear evolução do capital entre sessões
 - **Configuração de pares em PostgreSQL**: tabela `pair_configs` substitui o bloco YAML — adicionar, editar ou desativar pares sem alterar código
+- **Campos V15 no hedge_journal**: `trade_type`, `status` (OPEN/CLOSING/CLOSED), `accumulated_funding_fees`, `exit_dex_price`, `exit_cex_price`
 
 ### Inventário e Rebalanceamento
 - **Pool USDC compartilhado (lock-free)**: `SharedUsdcReserve` usa AtomicLong + CAS para arbitrar USDC (DEX) entre engines concorrentes sem locks
 - **Rebalanceamento automático CEX**: verifica periodicamente (padrão: 5 min) se o portfólio está desequilibrado e corrige via ordem de mercado na CEX (USDT)
 - **Target allocation configurável**: define a % alvo ETH/USDT na CEX (`inventory.rebalance.target-eth-pct`)
 - **Floor dinâmico por trade**: calcula spread mínimo necessário considerando gas real, pool fee do par e taker fee OKX em tempo real
+
+### Exit Engine (Máquina de Saída)
+
+O Exit Engine monitora posições abertas e as fecha automaticamente quando o spread reverter e o P&L mínimo for atingido.
+
+- **Monitoramento automático**: verifica posições `OPEN` no `hedge_journal` a cada 5s via `@Scheduled(fixedDelay)`
+- **Viabilidade de saída**: calcula `reverseSpread` usando `PoolStateReader` (DEX) e order book reverso da CEX — desconta gas, pool fee e `accumulated_funding_fees`
+- **CAS atômico**: `compareAndSetClosing()` garante idempotência — apenas um worker fecha cada posição mesmo em restart durante o fechamento
+- **Reversão segura PERP**: `closeHedgePosition()` propaga `tradeType=PERP` para fechar o contrato existente com `posSide` oposto (OKX SWAP), não abrindo nova posição
+- **Máquina de estados**: `OPEN → CLOSING → CLOSED` — `CLOSING` é o "lock" do CAS; posições presas em CLOSING por mais de 60s são revertidas para `OPEN`
+- **Stop de segurança**: posições `OPEN` por mais de 1h são fechadas independente do P&L (`max-position-age-ms`)
+
+Configuração em `application.yml` sob `arbitrage.exit.*`.
 
 ### Monitoramento
 - **Notificações Telegram**: alerta em cada trade executado com lucro, spread capturado, hash da tx e patrimônio atualizado

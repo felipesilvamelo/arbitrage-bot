@@ -1,0 +1,248 @@
+package com.uniswap.lab.core.exit
+
+import com.uniswap.lab.cex.CexClientRegistry
+import com.uniswap.lab.cex.OrderBookDepth
+import com.uniswap.lab.core.config.ExitEngineProperties
+import com.uniswap.lab.core.config.PairConfigProvider
+import com.uniswap.lab.core.execution.HedgeCloseResult
+import com.uniswap.lab.core.execution.HedgedExecutionService
+import com.uniswap.lab.core.execution.PoolStateReader
+import com.uniswap.lab.core.service.TelegramNotifier
+import com.uniswap.lab.domain.hedge.HedgeEntry
+import com.uniswap.lab.domain.hedge.HedgeRepository
+import com.uniswap.lab.domain.hedge.HedgeStatus
+import com.uniswap.lab.domain.models.PairConfig
+import com.uniswap.lab.domain.models.TradeDirection
+import org.slf4j.LoggerFactory
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
+import org.springframework.scheduling.annotation.Scheduled
+import org.springframework.stereotype.Service
+import java.math.BigDecimal
+import java.math.RoundingMode
+import java.time.Duration
+import java.time.Instant
+
+/**
+ * Motor de saída — monitora posições abertas e fecha aquelas
+ * que atingem o critério de P&L mínimo ou que excedem a idade máxima.
+ *
+ * Ciclo de vida de uma posição:
+ *   HedgedExecutionService → HedgeEntry(OPEN)
+ *   ExitEngineService a cada 5s → calcExitViability → compareAndSetClosing → closeHedgePosition
+ *   HedgedExecutionService.closeHedgePosition → HedgeEntry(CLOSED) + HedgeClosedEvent
+ *
+ * Thread safety: fixedDelay garante execução single-threaded.
+ */
+@Service
+@ConditionalOnProperty(
+    prefix = "arbitrage.exit",
+    name = ["enabled"],
+    havingValue = "true",
+    matchIfMissing = true,
+)
+class ExitEngineService(
+    private val hedgeRepo:          HedgeRepository,
+    private val pairConfigProvider: PairConfigProvider,
+    private val poolReader:         PoolStateReader,
+    private val cexRegistry:        CexClientRegistry,
+    private val hedgedExecution:    HedgedExecutionService,
+    private val props:              ExitEngineProperties,
+    private val telegram:           TelegramNotifier,
+) {
+    private val log = LoggerFactory.getLogger(ExitEngineService::class.java)
+
+    companion object {
+        private val WEI_PER_ETH   = BigDecimal("1e18")
+        private val GAS_UNITS     = BigDecimal("200000")
+        private val GAS_PRICE_WEI = BigDecimal("100000000") // 0.1 gwei
+    }
+
+    @Scheduled(fixedDelayString = "\${arbitrage.exit.check-interval-ms:5000}")
+    fun evaluate() {
+        try {
+            evaluateOpenPositions()
+        } catch (e: Exception) {
+            log.error("[EXIT-ENGINE] Exceção não tratada: {}", e.message, e)
+        }
+    }
+
+    private fun evaluateOpenPositions() {
+        val openEntries = hedgeRepo.findAllOpen()
+        if (openEntries.isEmpty()) return
+
+        log.debug("[EXIT-ENGINE] {} posição(ões) OPEN para avaliação.", openEntries.size)
+
+        val pairConfigMap = pairConfigProvider.activePairs().associateBy { it.id }
+
+        for (entry in openEntries) {
+            val pair = pairConfigMap[entry.pair]
+            if (pair == null) {
+                log.warn("[EXIT-ENGINE][{}] PairConfig não encontrado — par desativado?", entry.pair)
+                continue
+            }
+            try {
+                evaluateEntry(entry, pair)
+            } catch (e: Exception) {
+                log.error("[EXIT-ENGINE][{}] Erro ao avaliar posição {}: {}",
+                    entry.pair, entry.id.value, e.message, e)
+            }
+        }
+    }
+
+    private fun evaluateEntry(entry: HedgeEntry, pair: PairConfig) {
+        val ageMs    = Duration.between(entry.createdAt, Instant.now()).toMillis()
+        val maxAge   = props.maxPositionAgeMs
+        val isExpired = maxAge != null && ageMs >= maxAge
+
+        if (isExpired) {
+            log.warn("[EXIT-ENGINE][{}] Posição {} expirou ({}ms) — fechando.",
+                entry.pair, entry.id.value, ageMs)
+            attemptClose(entry, pair, reason = "MAX_AGE_EXCEEDED")
+            return
+        }
+
+        val viability = calcExitViability(entry, pair) ?: return
+
+        if (viability.estimatedExitPnl >= props.minExitProfitUsd) {
+            log.info(
+                "[EXIT-ENGINE][{}] Saída viável: pnl=\${} reverseSpread={}%",
+                entry.pair,
+                viability.estimatedExitPnl.setScale(4, RoundingMode.HALF_UP),
+                viability.reverseSpreadPct.multiply(BigDecimal("100")).setScale(4, RoundingMode.HALF_UP),
+            )
+            attemptClose(entry, pair, viability = viability, reason = "PROFIT_TARGET_MET")
+        }
+    }
+
+    private fun calcExitViability(entry: HedgeEntry, pair: PairConfig): ExitViability? {
+        val exitDirection = entry.direction.inverse()
+
+        val exitDexPrice = try {
+            poolReader.fetchDexPrice(pair)
+        } catch (e: Exception) {
+            log.debug("[EXIT-ENGINE][{}] Falha ao ler DEX price: {}", entry.pair, e.message)
+            null
+        } ?: return null
+
+        val cexClient = cexRegistry.getClient(entry.exchangeId) ?: return null
+
+        val book: OrderBookDepth = try {
+            cexRegistry.getBook(entry.exchangeId, pair.cexTradingProductId)
+                ?: cexClient.getOrderBookDepth(pair.cexTradingProductId, levels = 10)
+        } catch (e: Exception) {
+            log.debug("[EXIT-ENGINE][{}] Falha ao ler order book: {}", entry.pair, e.message)
+            return null
+        }
+
+        if (book.bestBid <= BigDecimal.ZERO || book.bestAsk <= BigDecimal.ZERO) return null
+
+        val exitCexPrice = when (exitDirection) {
+            TradeDirection.DEX_SELL -> book.bestAsk
+            TradeDirection.DEX_BUY  -> book.bestBid
+        }
+
+        val sizeToClose  = entry.filledSize ?: entry.sizeBase
+        val tradeSizeUsd = sizeToClose.multiply(exitDexPrice).setScale(4, RoundingMode.HALF_UP)
+
+        val exitSpreadPct = when (exitDirection) {
+            TradeDirection.DEX_SELL ->
+                exitDexPrice.subtract(exitCexPrice).divide(exitCexPrice, 8, RoundingMode.HALF_UP)
+            TradeDirection.DEX_BUY  ->
+                exitCexPrice.subtract(exitDexPrice).divide(exitDexPrice, 8, RoundingMode.HALF_UP)
+        }
+
+        if (exitSpreadPct <= BigDecimal.ZERO) return ExitViability(
+            exitDexPrice         = exitDexPrice,
+            exitCexExpectedPrice = exitCexPrice,
+            reverseSpreadPct     = exitSpreadPct,
+            estimatedExitPnl     = BigDecimal.ZERO.subtract(entry.accumulatedFundingFees ?: BigDecimal.ZERO),
+            exitDirection        = exitDirection,
+        )
+
+        val exitSpreadUsd = exitSpreadPct.multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
+        val gasCostUsd    = GAS_UNITS.multiply(GAS_PRICE_WEI)
+            .divide(WEI_PER_ETH.multiply(BigDecimal("1000000000")), 8, RoundingMode.HALF_UP)
+            .multiply(exitDexPrice).setScale(4, RoundingMode.HALF_UP)
+        val poolFeePct    = BigDecimal(pair.poolFee).divide(BigDecimal("1000000"), 8, RoundingMode.HALF_UP)
+        val poolFeeUsd    = poolFeePct.multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
+        val fundingCost   = entry.accumulatedFundingFees ?: BigDecimal.ZERO
+        val estimatedPnl  = exitSpreadUsd.subtract(gasCostUsd).subtract(poolFeeUsd)
+            .subtract(fundingCost).setScale(4, RoundingMode.HALF_UP)
+
+        return ExitViability(
+            exitDexPrice         = exitDexPrice,
+            exitCexExpectedPrice = exitCexPrice,
+            reverseSpreadPct     = exitSpreadPct,
+            estimatedExitPnl     = estimatedPnl,
+            exitDirection        = exitDirection,
+        )
+    }
+
+    private fun attemptClose(
+        entry:     HedgeEntry,
+        pair:      PairConfig,
+        viability: ExitViability? = null,
+        reason:    String,
+    ) {
+        val acquired = hedgeRepo.compareAndSetClosing(entry.id)
+        if (!acquired) {
+            log.debug("[EXIT-ENGINE][{}] CAS falhou — posição já em CLOSING.", entry.pair)
+            return
+        }
+
+        val exitDexPrice    = viability?.exitDexPrice
+            ?: runCatching { poolReader.fetchDexPrice(pair) }.getOrNull()
+            ?: run {
+                log.error("[EXIT-ENGINE][{}] DEX price indisponível para fechar.", entry.pair)
+                hedgeRepo.save(entry.copy(status = HedgeStatus.OPEN))
+                return
+            }
+        val exitCexExpected = viability?.exitCexExpectedPrice ?: exitDexPrice
+        val cexClient       = cexRegistry.getClient(entry.exchangeId)
+            ?: run {
+                log.error("[EXIT-ENGINE][{}] Exchange {} não registrada.", entry.pair, entry.exchangeId)
+                hedgeRepo.save(entry.copy(status = HedgeStatus.OPEN))
+                return
+            }
+
+        val result: HedgeCloseResult = try {
+            hedgedExecution.closeHedgePosition(
+                entry                = entry.markClosing(),
+                exitDexPrice         = exitDexPrice,
+                exitCexExpectedPrice = exitCexExpected,
+                exitCexClient        = cexClient,
+                pair                 = pair,
+            )
+        } catch (e: Exception) {
+            log.error("[EXIT-ENGINE][{}] Exceção em closeHedgePosition: {}", entry.pair, e.message, e)
+            hedgeRepo.save(entry.copy(status = HedgeStatus.OPEN))
+            return
+        }
+
+        if (!result.success && result.revertToOpen) {
+            log.warn("[EXIT-ENGINE][{}] Fechamento falhou, revertendo para OPEN: {}",
+                entry.pair, result.error)
+            hedgeRepo.save(entry.copy(status = HedgeStatus.OPEN))
+        }
+
+        if (result.success) {
+            log.info("[EXIT-ENGINE][{}] POSITION_FULLY_CLOSED reason={}", entry.pair, reason)
+            telegram.sendTradeNotification(
+                side     = "POSITION_CLOSED[${entry.pair}/$reason]",
+                amount   = (entry.filledSize ?: entry.sizeBase)
+                    .multiply(exitDexPrice).setScale(2, RoundingMode.HALF_UP),
+                deltaUsd = BigDecimal.ZERO,
+                totalUsd = BigDecimal.ZERO,
+                txHash   = result.exitDexTxHash ?: "N/A",
+            )
+        }
+    }
+}
+
+data class ExitViability(
+    val exitDexPrice:         BigDecimal,
+    val exitCexExpectedPrice: BigDecimal,
+    val reverseSpreadPct:     BigDecimal,
+    val estimatedExitPnl:     BigDecimal,
+    val exitDirection:        TradeDirection,
+)

@@ -2,12 +2,14 @@ package com.uniswap.lab.core.execution
 
 import com.uniswap.lab.cex.CexOrderResult
 import com.uniswap.lab.cex.CexTradeClient
+import com.uniswap.lab.core.event.HedgeClosedEvent
 import com.uniswap.lab.core.event.TradeResultEvent
 import com.uniswap.lab.core.event.TradeStatus
 import com.uniswap.lab.core.monitor.PriceFeed
 import com.uniswap.lab.domain.hedge.HedgeEntry
 import com.uniswap.lab.domain.hedge.HedgeEntryId
 import com.uniswap.lab.domain.hedge.HedgeRepository
+import com.uniswap.lab.domain.hedge.HedgeStatus
 import com.uniswap.lab.domain.models.CexTradeType
 import com.uniswap.lab.domain.models.PairConfig
 import com.uniswap.lab.domain.models.TradeDirection
@@ -126,6 +128,8 @@ class HedgedExecutionService(
             createdAt     = Instant.now(),
             resolvedAt    = null,
             exchangeId    = activeCex.exchangeId(),
+            tradeType     = tradeType,   // FIX V15: antes o tradeType não era persistido
+            status        = HedgeStatus.OPEN,
         ))
 
         // Passo 2+3: Executa DEX de forma síncrona e aguarda confirmação on-chain
@@ -323,6 +327,7 @@ class HedgedExecutionService(
             selfArbDetected = selfArbDetected,
             dexLatencyMs    = dexLatencyMs,
             cexLatencyMs    = cexLatencyMs,
+            tradeType       = tradeType,
         ))
 
         return HedgeResult(
@@ -385,6 +390,166 @@ class HedgedExecutionService(
     }
 
     /**
+     * Fecha uma posição de hedge aberta executando ordens inversas em DEX e CEX.
+     *
+     * PRÉ-CONDIÇÃO: entry.status == CLOSING (reservado pelo ExitEngineService via CAS).
+     *
+     * Direções de saída (inversas à entrada):
+     *   Entrada DEX_BUY  → Saída: DEX_SELL + CEX BUY
+     *   Entrada DEX_SELL → Saída: DEX_BUY  + CEX SELL
+     *
+     * Para PERP na CEX:
+     *   OKX SWAP: a ordem com tradeType=PERP no lado oposto fecha a posição existente.
+     *   O OkxTradeClient usa posSide oposto automaticamente quando tradeType=PERP.
+     */
+    fun closeHedgePosition(
+        entry:                HedgeEntry,
+        exitDexPrice:         BigDecimal,
+        exitCexExpectedPrice: BigDecimal,
+        exitCexClient:        CexTradeClient,
+        pair:                 PairConfig,
+    ): HedgeCloseResult {
+        require(entry.status == HedgeStatus.CLOSING) {
+            "[HEDGE-EXIT][${entry.pair}] closeHedgePosition requer status=CLOSING, " +
+            "mas entry.status=${entry.status}. ExitEngineService deve chamar " +
+            "compareAndSetClosing() antes de invocar este método."
+        }
+
+        val closeStart        = System.currentTimeMillis()
+        val exitDirection     = entry.direction.inverse()
+        val exitClientOrderId = UUID.randomUUID().toString().replace("-", "")
+        val sizeToClose       = entry.filledSize ?: entry.sizeBase
+
+        log.info(
+            "[HEDGE-EXIT][{}] Fechando posição {} size={} tradeType={} via {}",
+            entry.pair, exitDirection.label,
+            sizeToClose.setScale(6, RoundingMode.HALF_UP),
+            entry.tradeType, entry.exchangeId,
+        )
+
+        // ── Perna DEX (saída) ─────────────────────────────────────────────────
+        val dexStart  = System.currentTimeMillis()
+        val dexResult = try {
+            dex.executePairTrade(
+                pair      = pair,
+                direction = exitDirection,
+                amount    = sizeToClose,
+                dexPrice  = exitDexPrice,
+            )
+        } catch (e: Exception) {
+            log.error("[HEDGE-EXIT][{}] DEX de saída falhou: {}", entry.pair, e.message, e)
+            return HedgeCloseResult(
+                success      = false,
+                error        = "DEX exit exception: ${e.message}",
+                revertToOpen = true,
+            )
+        }
+        val dexExitLatencyMs = System.currentTimeMillis() - dexStart
+
+        if (!dexResult.success) {
+            log.warn("[HEDGE-EXIT][{}] DEX de saída reverteu: {}. Revertendo para OPEN.",
+                entry.pair, dexResult.revertReason)
+            return HedgeCloseResult(
+                success      = false,
+                error        = dexResult.revertReason ?: "DEX exit revert",
+                revertToOpen = true,
+            )
+        }
+
+        val exitDexTxHash    = dexResult.txHash
+        val confirmedExitAmt = dexResult.actualOutputAmount ?: sizeToClose
+        val cexExitSide      = exitDirection.cexSide
+
+        // ── Perna CEX (saída) ─────────────────────────────────────────────────
+        // Para PERP: tradeType=PERP faz o OkxTradeClient enviar posSide oposto,
+        // que fecha o contrato existente sem abrir nova posição.
+        val cexStart: Long = System.currentTimeMillis()
+        val cexExitResult: CexOrderResult? = try {
+            val baseSize  = if (cexExitSide == "SELL")
+                confirmedExitAmt.setScale(pair.cexBaseDecimals, RoundingMode.DOWN) else null
+            val quoteSize = if (cexExitSide == "BUY")
+                confirmedExitAmt.multiply(exitCexExpectedPrice).setScale(2, RoundingMode.HALF_UP) else null
+            exitCexClient.placeMarketOrder(
+                productId     = pair.cexTradingProductId,
+                side          = cexExitSide,
+                baseSize      = baseSize,
+                quoteSize     = quoteSize,
+                clientOrderId = exitClientOrderId,
+                tradeType     = entry.tradeType,
+            )
+        } catch (e: Exception) {
+            log.warn("[HEDGE-EXIT][{}] CEX de saída falhou (1ª tentativa): {}", entry.pair, e.message)
+            executeCexWithRetry(pair, cexExitSide, confirmedExitAmt,
+                exitCexExpectedPrice, exitClientOrderId, exitCexClient, entry.tradeType)
+        }
+        val cexExitLatencyMs = System.currentTimeMillis() - cexStart
+
+        if (cexExitResult == null || !cexExitResult.filled) {
+            log.error("[HEDGE-EXIT][{}] CEX de saída não preenchida após retries — SPLIT EXIT.", entry.pair)
+            publisher.publishEvent(HedgeClosedEvent(
+                entryId         = entry.id,
+                pairId          = entry.pair,
+                success         = false,
+                error           = "CEX exit not filled after retries",
+                realizedPnlUsd  = BigDecimal.ZERO,
+                fundingFeesPaid = entry.accumulatedFundingFees ?: BigDecimal.ZERO,
+                exitDexTxHash   = exitDexTxHash,
+                exitCexOrderId  = cexExitResult?.orderId,
+                latencyMs       = System.currentTimeMillis() - closeStart,
+            ))
+            return HedgeCloseResult(success = false, error = "CEX exit split fill")
+        }
+
+        val exitCexFillPrice  = cexExitResult.avgFillPrice
+        val totalLatencyMs    = System.currentTimeMillis() - closeStart
+        val fundingFeesPaid   = entry.accumulatedFundingFees ?: BigDecimal.ZERO
+
+        hedgeRepo.markClosed(
+            id           = entry.id,
+            exitDexPrice = exitDexPrice,
+            exitCexPrice = exitCexFillPrice,
+        )
+
+        log.info(
+            "[HEDGE-EXIT][{}] POSITION_CLOSED  exitDir={}  dexExit={}  cexExit={}  " +
+            "fundingPaid=\${}  latency={}ms",
+            entry.pair, exitDirection.label,
+            exitDexPrice.setScale(4, RoundingMode.HALF_UP),
+            exitCexFillPrice.setScale(4, RoundingMode.HALF_UP),
+            fundingFeesPaid.setScale(4, RoundingMode.HALF_UP),
+            totalLatencyMs,
+        )
+
+        publisher.publishEvent(HedgeClosedEvent(
+            entryId         = entry.id,
+            pairId          = entry.pair,
+            success         = true,
+            error           = null,
+            realizedPnlUsd  = BigDecimal.ZERO,
+            fundingFeesPaid = fundingFeesPaid,
+            exitDexTxHash   = exitDexTxHash,
+            exitCexOrderId  = cexExitResult.orderId,
+            exitDexPrice    = exitDexPrice,
+            exitCexPrice    = exitCexFillPrice,
+            entryDexPrice   = entry.avgFillPrice,
+            entryCexPrice   = entry.avgFillPrice,
+            sizeBase        = confirmedExitAmt,
+            tradeType       = entry.tradeType,
+            latencyMs       = totalLatencyMs,
+            dexLatencyMs    = dexExitLatencyMs,
+            cexLatencyMs    = cexExitLatencyMs,
+        ))
+
+        return HedgeCloseResult(
+            success        = true,
+            exitDexPrice   = exitDexPrice,
+            exitCexPrice   = exitCexFillPrice,
+            exitDexTxHash  = exitDexTxHash,
+            exitCexOrderId = cexExitResult.orderId,
+        )
+    }
+
+    /**
      * Executa a ordem CEX com retry automático (até [CEX_RETRY_COUNT] tentativas).
      * Usa [expectedFillPrice] como referência de preço para sizing da ordem BUY.
      */
@@ -416,3 +581,17 @@ class HedgedExecutionService(
         return null
     }
 }
+
+/**
+ * Resultado do fechamento de uma posição de hedge.
+ */
+data class HedgeCloseResult(
+    val success:          Boolean,
+    val exitDexPrice:     BigDecimal? = null,
+    val exitCexPrice:     BigDecimal? = null,
+    val exitDexTxHash:    String?     = null,
+    val exitCexOrderId:   String?     = null,
+    val error:            String?     = null,
+    /** true = reverter para OPEN no repositório (DEX falhou, tenta no próximo ciclo) */
+    val revertToOpen:     Boolean     = false,
+)

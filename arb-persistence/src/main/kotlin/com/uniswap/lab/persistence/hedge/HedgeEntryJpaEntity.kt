@@ -2,6 +2,8 @@ package com.uniswap.lab.persistence.hedge
 
 import com.uniswap.lab.domain.hedge.HedgeEntry
 import com.uniswap.lab.domain.hedge.HedgeEntryId
+import com.uniswap.lab.domain.hedge.HedgeStatus
+import com.uniswap.lab.domain.models.CexTradeType
 import com.uniswap.lab.domain.models.TradeDirection
 import jakarta.persistence.*
 import java.math.BigDecimal
@@ -23,6 +25,13 @@ class HedgeEntryJpaEntity(
     val createdAt: Instant,
     val resolvedAt: Instant?,
     @Column(nullable = false) val exchangeId: String = "OKX",
+    /** FIX V15: tipo de execução. DEFAULT 'SPOT' retrocompatível. */
+    @Column(nullable = false) val tradeType: String = "SPOT",
+    /** Máquina de estados. DEFAULT 'OPEN' retrocompatível. */
+    @Column(nullable = false) val status: String = "OPEN",
+    @Column(precision = 18, scale = 8) val accumulatedFundingFees: BigDecimal? = null,
+    @Column(precision = 18, scale = 8) val exitDexPrice: BigDecimal? = null,
+    @Column(precision = 18, scale = 8) val exitCexPrice: BigDecimal? = null,
 ) {
     fun toDomain() = HedgeEntry(
         id            = HedgeEntryId(id),
@@ -37,6 +46,13 @@ class HedgeEntryJpaEntity(
         createdAt     = createdAt,
         resolvedAt    = resolvedAt,
         exchangeId    = exchangeId,
+        tradeType              = runCatching { CexTradeType.valueOf(tradeType) }
+                                     .getOrDefault(CexTradeType.SPOT),
+        status                 = runCatching { HedgeStatus.valueOf(status) }
+                                     .getOrDefault(HedgeStatus.OPEN),
+        accumulatedFundingFees = accumulatedFundingFees,
+        exitDexPrice           = exitDexPrice,
+        exitCexPrice           = exitCexPrice,
     )
 
     companion object {
@@ -53,6 +69,11 @@ class HedgeEntryJpaEntity(
             createdAt     = e.createdAt,
             resolvedAt    = e.resolvedAt,
             exchangeId    = e.exchangeId,
+            tradeType              = e.tradeType.name,
+            status                 = e.status.name,
+            accumulatedFundingFees = e.accumulatedFundingFees,
+            exitDexPrice           = e.exitDexPrice,
+            exitCexPrice           = e.exitCexPrice,
         )
     }
 }

@@ -33,6 +33,21 @@ enum class TradeDirection {
      */
     val cexSide: String get() = if (this == DEX_BUY) "SELL" else "BUY"
 
+    /**
+     * Direção inversa para o fechamento da posição (Exit Engine).
+     *
+     * Entrada DEX_BUY  (comprou na DEX, vendeu na CEX)
+     *   → Saída DEX_SELL (vende na DEX, compra de volta na CEX)
+     * Entrada DEX_SELL (vendeu na DEX, comprou na CEX)
+     *   → Saída DEX_BUY  (compra na DEX, vende de volta na CEX)
+     *
+     * Propriedade matemática: inverse(inverse(x)) == x (involução)
+     */
+    fun inverse(): TradeDirection = when (this) {
+        DEX_BUY  -> DEX_SELL
+        DEX_SELL -> DEX_BUY
+    }
+
     companion object {
         /**
          * Determina a direção de trade a partir do spread de preços.

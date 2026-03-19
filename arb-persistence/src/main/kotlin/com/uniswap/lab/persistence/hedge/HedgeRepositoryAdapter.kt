@@ -3,6 +3,7 @@ package com.uniswap.lab.persistence.hedge
 import com.uniswap.lab.domain.hedge.HedgeEntry
 import com.uniswap.lab.domain.hedge.HedgeEntryId
 import com.uniswap.lab.domain.hedge.HedgeRepository
+import com.uniswap.lab.domain.hedge.HedgeStatus
 import org.springframework.stereotype.Repository
 import java.math.BigDecimal
 
@@ -27,4 +28,25 @@ class HedgeRepositoryAdapter(private val jpa: HedgeEntryJpaRepository) : HedgeRe
     }
 
     override fun deleteById(id: HedgeEntryId) = jpa.deleteById(id.value)
+
+    override fun findAllOpen(): List<HedgeEntry> =
+        jpa.findByStatus(HedgeStatus.OPEN.name).map { it.toDomain() }
+
+    override fun compareAndSetClosing(id: HedgeEntryId): Boolean =
+        jpa.compareAndSetClosing(id.value) == 1
+
+    override fun markClosed(
+        id: HedgeEntryId,
+        exitDexPrice: BigDecimal,
+        exitCexPrice: BigDecimal,
+    ): HedgeEntry? {
+        jpa.markClosed(id.value, exitDexPrice, exitCexPrice)
+        return jpa.findById(id.value).orElse(null)?.toDomain()
+    }
+
+    override fun addFundingFee(id: HedgeEntryId, fee: BigDecimal): BigDecimal? {
+        val updated = jpa.addFundingFee(id.value, fee)
+        if (updated == 0) return null
+        return jpa.findById(id.value).orElse(null)?.accumulatedFundingFees
+    }
 }

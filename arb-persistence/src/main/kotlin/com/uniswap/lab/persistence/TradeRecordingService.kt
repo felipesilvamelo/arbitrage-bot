@@ -1,8 +1,10 @@
 package com.uniswap.lab.persistence
 
+import com.uniswap.lab.core.event.HedgeClosedEvent
 import com.uniswap.lab.core.event.TradeResultEvent
 import com.uniswap.lab.core.event.TradeStatus
 import com.uniswap.lab.core.execution.TradeRecorder
+import com.uniswap.lab.domain.models.CexTradeType
 import com.uniswap.lab.domain.models.TradeDirection
 import com.uniswap.lab.domain.trade.Trade
 import com.uniswap.lab.domain.trade.TradeId
@@ -34,6 +36,7 @@ class TradeRecordingService(private val tradeRepository: TradeRepository) : Trad
         cexFeeUsd: BigDecimal,
         poolFeeUsd: BigDecimal,
         latencyMs: Long,
+        tradeType: CexTradeType,
     ) {
         try {
             val trade = Trade(
@@ -53,6 +56,7 @@ class TradeRecordingService(private val tradeRepository: TradeRepository) : Trad
                 cexOrderId   = cexOrderId,
                 success      = success,
                 executedAt   = Instant.now(),
+                tradeType    = tradeType,
             )
             tradeRepository.save(trade)
         } catch (e: Exception) {
@@ -83,6 +87,37 @@ class TradeRecordingService(private val tradeRepository: TradeRepository) : Trad
             cexFeeUsd    = event.cexFeeUsd,
             poolFeeUsd   = event.poolFeeUsd,
             latencyMs    = event.latencyMs,
+            tradeType    = event.tradeType,
         )
+    }
+
+    @Async
+    @EventListener
+    fun onHedgeClosed(event: HedgeClosedEvent) {
+        if (!event.success) return
+        try {
+            val trade = Trade(
+                id           = TradeId.generate(),
+                pair         = event.pairId,
+                direction    = TradeDirection.DEX_BUY,
+                sizeBase     = event.sizeBase,
+                sizeUsd      = BigDecimal.ZERO,
+                dexPrice     = event.exitDexPrice ?: BigDecimal.ZERO,
+                cexPrice     = event.exitCexPrice ?: BigDecimal.ZERO,
+                netProfitUsd = event.realizedPnlUsd,
+                gasCostUsd   = BigDecimal.ZERO,
+                cexFeeUsd    = BigDecimal.ZERO,
+                poolFeeUsd   = BigDecimal.ZERO,
+                latencyMs    = event.latencyMs,
+                dexTxHash    = event.exitDexTxHash,
+                cexOrderId   = event.exitCexOrderId,
+                success      = true,
+                executedAt   = Instant.now(),
+                tradeType    = event.tradeType,
+            )
+            tradeRepository.save(trade)
+        } catch (e: Exception) {
+            log.error("[PERSISTENCE] Falha ao gravar HedgeClosed: {}", e.message)
+        }
     }
 }

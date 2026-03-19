@@ -1,5 +1,6 @@
 package com.uniswap.lab.persistence.trade
 
+import com.uniswap.lab.domain.models.CexTradeType
 import com.uniswap.lab.domain.models.TradeDirection
 import com.uniswap.lab.domain.trade.Trade
 import com.uniswap.lab.domain.trade.TradeId
@@ -27,6 +28,8 @@ class TradeJpaEntity(
     val cexOrderId: String?,
     val success: Boolean,
     val executedAt: Instant,
+    /** FIX V15: modalidade SPOT ou PERP. DEFAULT 'SPOT' retrocompatível. */
+    @Column(nullable = false) val tradeType: String = "SPOT",
 ) {
     fun toDomain() = Trade(
         id           = TradeId(id),
@@ -45,6 +48,8 @@ class TradeJpaEntity(
         cexOrderId   = cexOrderId,
         success      = success,
         executedAt   = executedAt,
+        tradeType    = runCatching { CexTradeType.valueOf(tradeType) }
+                           .getOrDefault(CexTradeType.SPOT),
     )
 
     companion object {
@@ -65,6 +70,7 @@ class TradeJpaEntity(
             cexOrderId   = t.cexOrderId,
             success      = t.success,
             executedAt   = t.executedAt,
+            tradeType    = t.tradeType.name,
         )
     }
 }
