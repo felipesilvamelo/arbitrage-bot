@@ -6,6 +6,8 @@ import com.uniswap.lab.domain.models.TradeEvent
 import com.uniswap.lab.domain.models.TradeMetrics
 import com.uniswap.lab.domain.models.TradeContext
 import com.uniswap.lab.domain.models.TradeError
+import com.uniswap.lab.core.blockchain.GasPriceOracle
+import com.uniswap.lab.core.blockchain.NonceManager
 import com.uniswap.lab.core.blockchain.WalletManager
 import com.uniswap.lab.core.config.ArbitrageDefaults
 import com.uniswap.lab.core.config.ArbitrageLoggingConfig
@@ -15,13 +17,14 @@ import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
 import org.web3j.crypto.Credentials
 import org.web3j.crypto.Hash
+import org.web3j.crypto.RawTransaction
+import org.web3j.crypto.TransactionEncoder
 import org.web3j.protocol.Web3j
 import org.web3j.protocol.core.DefaultBlockParameter
 import org.web3j.protocol.core.DefaultBlockParameterName
 import org.web3j.protocol.core.methods.request.Transaction
 import org.web3j.protocol.core.methods.response.TransactionReceipt
-import org.web3j.tx.RawTransactionManager
-import org.web3j.tx.gas.StaticGasProvider
+import org.web3j.utils.Numeric
 import java.math.BigDecimal
 import java.math.BigInteger
 import java.math.RoundingMode
@@ -52,6 +55,8 @@ class ExecutionService(
     private val txFactory:       TransactionFactory,
     private val wallet:          WalletManager,
     private val loggingConfig:   ArbitrageLoggingConfig,
+    private val gasPriceOracle:  GasPriceOracle,
+    private val nonceManager:    NonceManager,
 ) {
     private val log = LoggerFactory.getLogger(ExecutionService::class.java)
 
@@ -61,7 +66,9 @@ class ExecutionService(
     companion object {
         // ── Network ────────────────────────────────────────────────────────────
         private const val BASE_CHAIN_ID = 8453L
-        val GAS_PRICE = BigInteger.valueOf(100_000_000L)   // 0.1 gwei
+        /** Mantido apenas para retrocompatibilidade com callers de estimativa de custo.
+         *  O gas real das txs é agora dinâmico via [GasPriceOracle]. */
+        val GAS_PRICE = BigInteger.valueOf(100_000_000L)   // 0.1 gwei (estimativa)
         /** Teto de gas enviado na transação on-chain (campo `gas` do RLP). Não é custo esperado. */
         val TX_GAS_LIMIT_CAP = BigInteger.valueOf(2_000_000L)
         /** Consumo esperado de gas para estimativa de custo (profitability + preflight). */
@@ -209,14 +216,17 @@ class ExecutionService(
         val calldata  = encoded.calldata
         val sqrtLimit = encoded.sqrtLimit
 
-        val txManager   = RawTransactionManager(web3j, credentials, BASE_CHAIN_ID)
-        val gasProvider = StaticGasProvider(GAS_PRICE, TX_GAS_LIMIT_CAP)
+        // ── Gas EIP-1559 dinâmico ─────────────────────────────────────────────
+        // Busca baseFee + priorityFee do bloco atual antes de simular e enviar.
+        val gasParams = gasPriceOracle.fetchEip1559Params()
 
         // ── Simulação eth_call ────────────────────────────────────────────────
-        log.info("[SIMULATION][{}] amountSpec={} wei  side={}", pair.id, amountSpec.abs(), side)
+        log.info("[SIMULATION][{}] amountSpec={} wei  side={} maxFee={}gwei",
+            pair.id, amountSpec.abs(), side,
+            gasParams.maxFeePerGas.toBigDecimal().divide(java.math.BigDecimal("1000000000")).setScale(4, RoundingMode.HALF_UP))
         val simTx     = Transaction.createFunctionCallTransaction(
             credentials.address, null,
-            gasProvider.gasPrice, gasProvider.gasLimit,
+            gasParams.maxFeePerGas, TX_GAS_LIMIT_CAP,
             routerV2Address, txValue, calldata
         )
         val simResult = web3j.ethCall(simTx, simBlock).send()
@@ -250,13 +260,38 @@ class ExecutionService(
             return PairTradeResult(success = false, revertReason = reason)
         }
 
-        // ── Envio da transação ────────────────────────────────────────────────
-        val response = txManager.sendTransaction(
-            gasProvider.gasPrice, gasProvider.gasLimit,
-            routerV2Address, calldata, txValue
+        // ── Envio da transação EIP-1559 com nonce gerenciado ──────────────────
+        // NonceManager garante nonces únicos mesmo com execução multi-par concorrente.
+        val txNonce = nonceManager.getAndIncrement()
+        val rawTx   = RawTransaction.createTransaction(
+            BASE_CHAIN_ID,
+            txNonce,
+            TX_GAS_LIMIT_CAP,
+            routerV2Address,
+            txValue,
+            calldata,
+            gasParams.maxPriorityFeePerGas,
+            gasParams.maxFeePerGas,
         )
+        val signedTx = TransactionEncoder.signMessage(rawTx, BASE_CHAIN_ID, credentials)
+        val response = web3j.ethSendRawTransaction(Numeric.toHexString(signedTx)).send()
+
+        if (response.hasError()) {
+            val msg = response.error?.message ?: "RPC error on send"
+            // Se nonce inválido, sincroniza com a chain para próxima tentativa
+            if (msg.contains("nonce", ignoreCase = true)) {
+                log.warn("[EXEC][{}] Nonce inválido detectado — sincronizando com chain", pair.id)
+                nonceManager.syncWithChain()
+            }
+            log.error(objectMapper.writeValueAsString(TradeEvent(
+                event = "TRADE_REVERT", stage = "DISPATCH",
+                pair = pair.id, side = side, sizeBase = amount.toPlainString(),
+                error = TradeError(reason = msg)
+            )))
+            return PairTradeResult(success = false, revertReason = msg)
+        }
         val txHash = response.transactionHash ?: run {
-            val msg = response.error?.message ?: "No txHash"
+            val msg = "No txHash returned from node"
             log.error(objectMapper.writeValueAsString(TradeEvent(
                 event = "TRADE_REVERT", stage = "DISPATCH",
                 pair = pair.id, side = side, sizeBase = amount.toPlainString(),

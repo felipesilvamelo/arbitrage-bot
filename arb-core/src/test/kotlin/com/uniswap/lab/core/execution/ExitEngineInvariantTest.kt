@@ -212,7 +212,7 @@ class ExitEngineInvariantTest {
         val dexSlot = slot<TradeDirection>()
         every { dex.executePairTrade(any(), capture(dexSlot), any(), any(), any()) } returns
             ExecutionService.PairTradeResult(success = true, txHash = "0xabc")
-        every { cex.placeMarketOrder(any(), any(), any(), any(), any(), any()) } returns mockCexResult
+        every { cex.placeMarketOrder(any(), any(), any(), any(), any(), any(), any()) } returns mockCexResult
 
         hedgedService.closeHedgePosition(
             entry                = entry,
@@ -233,7 +233,7 @@ class ExitEngineInvariantTest {
         val cexSideSlot = slot<String>()
         every { dex.executePairTrade(any(), any(), any(), any(), any()) } returns
             ExecutionService.PairTradeResult(success = true, txHash = "0xdef")
-        every { cex.placeMarketOrder(any(), capture(cexSideSlot), any(), any(), any(), any()) } returns mockCexResult
+        every { cex.placeMarketOrder(any(), capture(cexSideSlot), any(), any(), any(), any(), any()) } returns mockCexResult
 
         hedgedService.closeHedgePosition(
             entry                = entry,

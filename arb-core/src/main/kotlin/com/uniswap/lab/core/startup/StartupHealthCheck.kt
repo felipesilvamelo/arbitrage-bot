@@ -1,5 +1,6 @@
 package com.uniswap.lab.core.startup
 
+import com.uniswap.lab.core.blockchain.NonceManager
 import com.uniswap.lab.core.execution.HedgeReconciliationService
 import org.slf4j.LoggerFactory
 import org.springframework.boot.ApplicationArguments
@@ -19,6 +20,7 @@ import org.springframework.stereotype.Component
 class StartupHealthCheck(
     private val checks:         List<PreflightCheck>,
     private val reconciliation: HedgeReconciliationService,
+    private val nonceManager:   NonceManager,
 ) : ApplicationRunner {
 
     private val log = LoggerFactory.getLogger(StartupHealthCheck::class.java)
@@ -56,6 +58,13 @@ class StartupHealthCheck(
 
         log.info("[PREFLIGHT]  Todas as verificações críticas passaram. Iniciando.")
         log.info("[PREFLIGHT] ════════════════════════════════════════════")
+
+        // Inicializa NonceManager após preflight checks passarem (garante RPC disponível)
+        try {
+            nonceManager.initialize()
+        } catch (e: Exception) {
+            log.error("[PREFLIGHT] Falha ao inicializar NonceManager: {} — bot continuará com lazy init", e.message)
+        }
     }
 
     private fun checkOrphanedHedge(): CheckResult = runCatching {
