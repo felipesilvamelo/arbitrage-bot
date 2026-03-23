@@ -5,6 +5,7 @@ import com.uniswap.lab.cex.CexClientRegistry
 import com.uniswap.lab.cex.CexOrderResult
 import com.uniswap.lab.cex.CexTradeClient
 import com.uniswap.lab.cex.OrderBookDepth
+import com.uniswap.lab.core.blockchain.GasPriceOracle
 import com.uniswap.lab.core.config.ExitEngineProperties
 import com.uniswap.lab.core.config.PairConfigProvider
 import com.uniswap.lab.core.exit.ExitEngineService
@@ -30,7 +31,7 @@ import java.time.Instant
 /**
  * Testes invariantes do Exit Engine.
  *
- * Cobre as 12 invariantes de segurança definidas no CLAUDE_CODE_PLAN.md:
+ * Cobre as 14 invariantes de segurança:
  *  1. closeHedgePosition rejeita status != CLOSING
  *  2. DEX de saída inverte direção
  *  3. CEX de saída inverte lado
@@ -42,7 +43,9 @@ import java.time.Instant
  *  9. CAS false → sem fechamento (idempotência)
  * 10. Posição expirada → fechamento independente de P&L
  * 11. tradeType propagado intacto
- * 12. inverse() é involução
+ * 12. PERP fecha de emergência quando funding loss excede limite
+ * 13. SPOT não é afetado pelo guard de funding PERP
+ * 14. inverse() é involução
  *
  * Nota: HedgeRepository usa fake manual em vez de MockK para evitar problemas
  * com @JvmInline value class HedgeEntryId nos matchers.
@@ -103,6 +106,7 @@ class ExitEngineInvariantTest {
     private val cexRegistry  = mockk<CexClientRegistry>(relaxed = true)
     private val pairProvider = mockk<PairConfigProvider>(relaxed = true)
     private val telegram     = mockk<TelegramNotifier>(relaxed = true)
+    private val gasPriceOracle = mockk<GasPriceOracle>(relaxed = true)
 
     private val fakeRepo = FakeHedgeRepository()
 
@@ -174,6 +178,11 @@ class ExitEngineInvariantTest {
             maxPositionAgeMs      = 3_600_000L,
             staleClosingTimeoutMs = 60_000L,
         )
+        every { gasPriceOracle.fetchEip1559Params() } returns GasPriceOracle.Eip1559Params(
+            maxPriorityFeePerGas = java.math.BigInteger.valueOf(100_000_000L),
+            maxFeePerGas         = java.math.BigInteger.valueOf(200_000_000L),
+            baseFee              = java.math.BigInteger.valueOf(100_000_000L),
+        )
         exitEngine = ExitEngineService(
             hedgeRepo          = fakeRepo,
             pairConfigProvider = pairProvider,
@@ -182,6 +191,7 @@ class ExitEngineInvariantTest {
             hedgedExecution    = hedgedService,
             props              = props,
             telegram           = telegram,
+            gasPriceOracle     = gasPriceOracle,
         )
         every { cex.exchangeId() } returns "OKX"
         every { pairProvider.activePairs() } returns listOf(mockPair)
@@ -257,7 +267,7 @@ class ExitEngineInvariantTest {
         val tradeTypeSlot = slot<CexTradeType>()
         every { dex.executePairTrade(any(), any(), any(), any(), any()) } returns
             ExecutionService.PairTradeResult(success = true, txHash = "0x123")
-        every { cex.placeMarketOrder(any(), any(), any(), any(), any(), capture(tradeTypeSlot)) } returns mockCexResult
+        every { cex.placeMarketOrder(any(), any(), any(), any(), any(), capture(tradeTypeSlot), any()) } returns mockCexResult
 
         hedgedService.closeHedgePosition(
             entry                = entry,
@@ -279,7 +289,7 @@ class ExitEngineInvariantTest {
         val tradeTypeSlot = slot<CexTradeType>()
         every { dex.executePairTrade(any(), any(), any(), any(), any()) } returns
             ExecutionService.PairTradeResult(success = true, txHash = "0x456")
-        every { cex.placeMarketOrder(any(), any(), any(), any(), any(), capture(tradeTypeSlot)) } returns mockCexResult
+        every { cex.placeMarketOrder(any(), any(), any(), any(), any(), capture(tradeTypeSlot), any()) } returns mockCexResult
 
         hedgedService.closeHedgePosition(
             entry                = entry,
@@ -310,7 +320,7 @@ class ExitEngineInvariantTest {
 
         assertThat(result.success).isFalse()
         assertThat(result.revertToOpen).isTrue()
-        verify(exactly = 0) { cex.placeMarketOrder(any(), any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { cex.placeMarketOrder(any(), any(), any(), any(), any(), any(), any()) }
     }
 
     // ─── Invariante 7: P&L abaixo do mínimo → sem fechamento ─────────────────
@@ -349,7 +359,7 @@ class ExitEngineInvariantTest {
         )
         every { dex.executePairTrade(any(), any(), any(), any(), any()) } returns
             ExecutionService.PairTradeResult(success = true, txHash = "0xexit")
-        every { cex.placeMarketOrder(any(), any(), any(), any(), any(), any()) } returns mockCexResult
+        every { cex.placeMarketOrder(any(), any(), any(), any(), any(), any(), any()) } returns mockCexResult
 
         exitEngine.evaluate()
 
@@ -392,7 +402,7 @@ class ExitEngineInvariantTest {
         every { cexRegistry.getBook("OKX", any()) } returns null
         every { dex.executePairTrade(any(), any(), any(), any(), any()) } returns
             ExecutionService.PairTradeResult(success = true, txHash = "0xexpiry")
-        every { cex.placeMarketOrder(any(), any(), any(), any(), any(), any()) } returns mockCexResult
+        every { cex.placeMarketOrder(any(), any(), any(), any(), any(), any(), any()) } returns mockCexResult
 
         exitEngine.evaluate()
 
@@ -406,7 +416,7 @@ class ExitEngineInvariantTest {
     fun `Invariante 11 - tradeType PERP persistido no HedgeEntry ao criar posicao`() {
         every { dex.executePairTrade(any(), any(), any(), any(), any()) } returns
             ExecutionService.PairTradeResult(success = true, txHash = "0xnew")
-        every { cex.placeMarketOrder(any(), any(), any(), any(), any(), any()) } returns mockCexResult
+        every { cex.placeMarketOrder(any(), any(), any(), any(), any(), any(), any()) } returns mockCexResult
         every { cex.getBestBidAsk(any()) } returns Pair(BigDecimal("3000.0"), BigDecimal("3005.0"))
         every { priceFeed.getLatestPriceFor(any()) } returns BigDecimal("3000.0")
 
@@ -427,10 +437,57 @@ class ExitEngineInvariantTest {
         assertThat(firstSaved.status).isEqualTo(HedgeStatus.OPEN)
     }
 
-    // ─── Invariante 12: inverse() é involução ────────────────────────────────
+    // ─── Invariante 12: PERP com funding loss excessivo fecha de emergência ──
 
     @Test
-    fun `Invariante 12 - inverse() e involucao DEX_BUY e DEX_SELL`() {
+    fun `Invariante 12 - PERP fecha de emergencia quando funding loss excede limite`() {
+        val entry = openEntry(
+            direction = TradeDirection.DEX_BUY,
+            tradeType = CexTradeType.PERP,
+        ).copy(accumulatedFundingFees = BigDecimal("60.00")) // > $50 default
+        fakeRepo.openEntries = listOf(entry)
+        fakeRepo.casResult = true
+        every { poolReader.fetchDexPrice(any()) } returns BigDecimal("2900.0") // spread ruim
+        every { cexRegistry.getClient("OKX") } returns cex
+        every { cexRegistry.getBook("OKX", any()) } returns null
+        every { dex.executePairTrade(any(), any(), any(), any(), any()) } returns
+            ExecutionService.PairTradeResult(success = true, txHash = "0xemergency")
+        every { cex.placeMarketOrder(any(), any(), any(), any(), any(), any(), any()) } returns mockCexResult
+
+        exitEngine.evaluate()
+
+        // Deve ter tentado fechar via CAS, independente de spread/P&L
+        assertThat(fakeRepo.casCallCount).isEqualTo(1)
+        verify(exactly = 1) { dex.executePairTrade(any(), any(), any(), any(), any()) }
+    }
+
+    // ─── Invariante 13: SPOT não é afetado pelo guard de funding PERP ───────
+
+    @Test
+    fun `Invariante 13 - SPOT nao e afetado pelo guard de funding PERP`() {
+        val entry = openEntry(
+            direction = TradeDirection.DEX_BUY,
+            tradeType = CexTradeType.SPOT,
+        ).copy(accumulatedFundingFees = BigDecimal("100.00")) // > threshold mas é SPOT
+        fakeRepo.openEntries = listOf(entry)
+        // DEX_SELL: exitDexPrice=2900 < exitCexPrice(bestBid)=2898 → spread negativo → sem close
+        every { poolReader.fetchDexPrice(any()) } returns BigDecimal("2900.0")
+        every { cexRegistry.getClient("OKX") } returns cex
+        every { cexRegistry.getBook("OKX", any()) } returns OrderBookDepth(
+            bids = listOf(BookLevel(BigDecimal("2898.0"), BigDecimal("1.0"))),
+            asks = listOf(BookLevel(BigDecimal("2902.0"), BigDecimal("1.0"))),
+        )
+
+        exitEngine.evaluate()
+
+        // SPOT ignora funding guard → avalia P&L normal → spread negativo → sem close
+        assertThat(fakeRepo.casCallCount).isEqualTo(0)
+    }
+
+    // ─── Invariante 14: inverse() é involução ────────────────────────────────
+
+    @Test
+    fun `Invariante 14 - inverse() e involucao DEX_BUY e DEX_SELL`() {
         assertThat(TradeDirection.DEX_BUY.inverse()).isEqualTo(TradeDirection.DEX_SELL)
         assertThat(TradeDirection.DEX_SELL.inverse()).isEqualTo(TradeDirection.DEX_BUY)
         assertThat(TradeDirection.DEX_BUY.inverse().inverse()).isEqualTo(TradeDirection.DEX_BUY)

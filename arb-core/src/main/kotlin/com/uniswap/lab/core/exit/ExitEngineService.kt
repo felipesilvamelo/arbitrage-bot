@@ -2,6 +2,7 @@ package com.uniswap.lab.core.exit
 
 import com.uniswap.lab.cex.CexClientRegistry
 import com.uniswap.lab.cex.OrderBookDepth
+import com.uniswap.lab.core.blockchain.GasPriceOracle
 import com.uniswap.lab.core.config.ExitEngineProperties
 import com.uniswap.lab.core.config.PairConfigProvider
 import com.uniswap.lab.core.execution.HedgeCloseResult
@@ -50,6 +51,7 @@ class ExitEngineService(
     private val hedgedExecution:    HedgedExecutionService,
     private val props:              ExitEngineProperties,
     private val telegram:           TelegramNotifier,
+    private val gasPriceOracle:     GasPriceOracle,
     @Value("\${blockchain.gas-price-gwei:0.1}")
     private val gasPriceGwei: Double = 0.1,
 ) {
@@ -60,9 +62,14 @@ class ExitEngineService(
         private val GAS_UNITS   = BigDecimal("200000")
     }
 
-    /** Gas price em wei derivado da config YAML (mesmo valor usado por ArbEngine e HedgedExecutionService). */
-    private val gasPriceWei: BigDecimal by lazy {
-        BigDecimal(gasPriceGwei.toString()).multiply(BigDecimal("1000000000"))
+    /** Gas price em wei — prioriza leitura dinâmica do GasPriceOracle, fallback para config YAML. */
+    private fun currentGasPriceWei(): BigDecimal {
+        return try {
+            gasPriceOracle.fetchEip1559Params().effectiveGasPriceWei.toBigDecimal()
+        } catch (e: Exception) {
+            log.debug("[EXIT-ENGINE] GasPriceOracle fallback — usando config YAML: {}", e.message)
+            BigDecimal(gasPriceGwei.toString()).multiply(BigDecimal("1000000000"))
+        }
     }
 
     @Scheduled(fixedDelayString = "\${arbitrage.exit.check-interval-ms:5000}")
@@ -136,6 +143,23 @@ class ExitEngineService(
             return
         }
 
+        // ── Guard de perda não-realizada para PERP ──────────────────────────────
+        // Se a posição PERP acumulou funding fees + spread adverso > threshold,
+        // fecha de emergência para evitar liquidação pela exchange.
+        if (entry.tradeType == CexTradeType.PERP) {
+            val fundingLoss = entry.accumulatedFundingFees ?: BigDecimal.ZERO
+            if (fundingLoss >= props.perpMaxUnrealizedLossUsd) {
+                log.error(
+                    "[EXIT-ENGINE][{}] PERP EMERGENCY CLOSE — funding fees acumuladas=\${} " +
+                    "excedem limite de \${}. Fechando para proteger capital.",
+                    entry.pair, fundingLoss.setScale(2, RoundingMode.HALF_UP),
+                    props.perpMaxUnrealizedLossUsd,
+                )
+                attemptClose(entry, pair, reason = "PERP_MAX_LOSS_EXCEEDED")
+                return
+            }
+        }
+
         val viability = calcExitViability(entry, pair) ?: return
 
         if (viability.estimatedExitPnl >= props.minExitProfitUsd) {
@@ -195,8 +219,8 @@ class ExitEngineService(
         )
 
         val exitSpreadUsd = exitSpreadPct.multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
-        val gasCostUsd    = GAS_UNITS.multiply(gasPriceWei)
-            .divide(WEI_PER_ETH.multiply(BigDecimal("1000000000")), 8, RoundingMode.HALF_UP)
+        val gasCostUsd    = GAS_UNITS.multiply(currentGasPriceWei())
+            .divide(WEI_PER_ETH, 18, RoundingMode.HALF_UP)
             .multiply(exitDexPrice).setScale(4, RoundingMode.HALF_UP)
         val poolFeePct    = BigDecimal(pair.poolFee).divide(BigDecimal("1000000"), 8, RoundingMode.HALF_UP)
         val poolFeeUsd    = poolFeePct.multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)

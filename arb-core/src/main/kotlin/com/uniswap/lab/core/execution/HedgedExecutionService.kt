@@ -153,7 +153,9 @@ class HedgedExecutionService(
             status        = HedgeStatus.OPEN,
         ))
 
-        // Passo 2+3: Executa DEX de forma síncrona e aguarda confirmação on-chain
+        // Passo 2+3: Executa DEX de forma síncrona e aguarda confirmação on-chain.
+        // Timeout protegido no nível do OkHttp (callTimeout=45s no BlockchainConfig)
+        // + receipt polling com 15 tentativas × 2s = 30s max.
         val dexStart  = System.currentTimeMillis()
         val dexResult = try {
             dex.executePairTrade(

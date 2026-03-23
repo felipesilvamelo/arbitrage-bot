@@ -62,6 +62,7 @@ class BlockchainConfig {
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .writeTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(45, TimeUnit.SECONDS)  // timeout global por chamada RPC — protege contra penduramento
             .build()
         val web3j = Web3j.build(HttpService(rpcUrl, httpClient))
 

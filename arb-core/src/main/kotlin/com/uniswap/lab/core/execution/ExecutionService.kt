@@ -345,8 +345,13 @@ class ExecutionService(
                         var deltaRaw = baseBalanceAfter.subtract(baseBalanceBefore)
                         // Para ETH nativo: o gas da tx é deduzido do saldo ETH.
                         // Soma de volta para obter apenas o output do swap (não confundir gas com slippage).
+                        // Usa effectiveGasPrice do recibo EIP-1559 (preço real pago), com fallback
+                        // para GAS_PRICE estático caso o nó não retorne o campo (RPCs antigos).
                         if (pair.baseIsNativeEth) {
-                            val gasWei = receipt.gasUsed?.multiply(GAS_PRICE) ?: BigInteger.ZERO
+                            val effectivePrice = receipt.effectiveGasPrice
+                                ?.let { Numeric.decodeQuantity(it) }
+                                ?: GAS_PRICE
+                            val gasWei = receipt.gasUsed?.multiply(effectivePrice) ?: BigInteger.ZERO
                             deltaRaw = deltaRaw.add(gasWei)
                         }
                         BigDecimal(deltaRaw).divide(baseUnits, pair.baseToken.decimals, RoundingMode.HALF_UP)
