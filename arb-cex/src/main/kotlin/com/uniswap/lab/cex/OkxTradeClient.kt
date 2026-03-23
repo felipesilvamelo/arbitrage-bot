@@ -42,6 +42,8 @@ class OkxTradeClient(
         private const val BASE_URL = "https://www.okx.com"
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         private val TERMINAL_STATUSES = setOf("filled", "cancelled", "mmp_canceled")
+        /** TTL do cache de ctVal (contract value) — 24h para detectar alterações de manutenção. */
+        private const val CT_VAL_TTL_MS = 24L * 60 * 60 * 1_000
 
         /**
          * OkHttpClient público compartilhado para endpoints sem autenticação (funding rate, instruments).
@@ -54,8 +56,10 @@ class OkxTradeClient(
     }
 
     /** Cache de ctVal (valor de 1 contrato em unidades do token base) por productId SWAP.
-     *  Busca lazy via /api/v5/public/instruments — atualizado apenas se não encontrado. */
-    private val contractValueCache = java.util.concurrent.ConcurrentHashMap<String, BigDecimal>()
+     *  Busca lazy via /api/v5/public/instruments — TTL de 24h para detectar alterações de ctVal
+     *  que a OKX pode aplicar em manutenções programadas. */
+    private data class CachedCtVal(val value: BigDecimal, val fetchedAtMs: Long)
+    private val contractValueCache = java.util.concurrent.ConcurrentHashMap<String, CachedCtVal>()
 
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(5, TimeUnit.SECONDS)
@@ -97,7 +101,7 @@ class OkxTradeClient(
             // Sem esta conversão, ordens podem ter 100× o tamanho pretendido ou ser rejeitadas.
             val rawSize = baseSize ?: quoteSize
                 ?: throw IllegalArgumentException("baseSize or quoteSize required for PERP")
-            val ctVal   = contractValueCache.getOrPut(productId) { fetchContractValue(productId) }
+            val ctVal   = getOrRefreshCtVal(productId)
             val contracts = if (ctVal > BigDecimal.ZERO)
                 rawSize.divide(ctVal, 0, RoundingMode.DOWN)
             else
@@ -294,6 +298,18 @@ class OkxTradeClient(
      * Endpoint público — sem autenticação.
      * @return ctVal em BigDecimal, ou BigDecimal.ONE como fallback seguro (assume 1 token/contrato).
      */
+    /** Retorna ctVal do cache se ainda válido (< 24h), ou busca fresh da API. */
+    private fun getOrRefreshCtVal(productId: String): BigDecimal {
+        val now = System.currentTimeMillis()
+        val cached = contractValueCache[productId]
+        if (cached != null && (now - cached.fetchedAtMs) < CT_VAL_TTL_MS) {
+            return cached.value
+        }
+        val fresh = fetchContractValue(productId)
+        contractValueCache[productId] = CachedCtVal(fresh, now)
+        return fresh
+    }
+
     internal fun fetchContractValue(productId: String): BigDecimal {
         return try {
             val request = Request.Builder()
@@ -408,12 +424,34 @@ class OkxTradeClient(
         execute(Request.Builder().url("$BASE_URL$path").post(body.toRequestBody(JSON_MEDIA)).build())
 
     private fun execute(request: Request): String {
-        val response: Response = httpClient.newCall(request).execute()
-        val body = response.body?.string() ?: ""
-        if (!response.isSuccessful) {
+        val maxRetries = 3
+        val retryDelays = longArrayOf(500L, 1_000L, 2_000L)
+        var lastException: RuntimeException? = null
+
+        repeat(maxRetries) { attempt ->
+            val response: Response = httpClient.newCall(request).execute()
+            val body = response.body?.string() ?: ""
+            if (response.isSuccessful) {
+                // Verifica rate limit a nível de aplicação OKX (code=50011/50013)
+                if (body.contains("\"50011\"") || body.contains("\"50013\"")) {
+                    log.warn("[CEX] OKX rate limit (app-level) na tentativa {} para {} — backoff {}ms",
+                        attempt + 1, request.url.encodedPath, retryDelays.getOrElse(attempt) { 2_000L })
+                    Thread.sleep(retryDelays.getOrElse(attempt) { 2_000L })
+                    lastException = RuntimeException("OKX rate limit (app-level) for ${request.url}: $body")
+                    return@repeat
+                }
+                return body
+            }
+            if (response.code == 429) {
+                log.warn("[CEX] OKX HTTP 429 rate limit na tentativa {} para {} — backoff {}ms",
+                    attempt + 1, request.url.encodedPath, retryDelays.getOrElse(attempt) { 2_000L })
+                Thread.sleep(retryDelays.getOrElse(attempt) { 2_000L })
+                lastException = RuntimeException("OKX API HTTP 429 for ${request.url}: $body")
+                return@repeat
+            }
             throw RuntimeException("OKX API HTTP ${response.code} for ${request.url}: $body")
         }
-        return body
+        throw lastException ?: RuntimeException("OKX API rate limit exhausted for ${request.url}")
     }
 
     // ─── HMAC Auth Interceptor ────────────────────────────────────────────────

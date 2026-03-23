@@ -57,4 +57,12 @@ data class ExitEngineProperties(
      * Default: 5 — conservador para início de operação.
      */
     var maxConcurrentPerpPositions: Int = 5,
+
+    /**
+     * Limite máximo de perda não-realizada (funding fees acumuladas) em USD para posições PERP.
+     * Quando atingido, a posição é fechada de emergência independente do P&L estimado de saída.
+     * Protege contra liquidação pela exchange em cenários de funding adverso prolongado.
+     * Default: $50.00
+     */
+    var perpMaxUnrealizedLossUsd: BigDecimal = BigDecimal("50.00"),
 )

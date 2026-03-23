@@ -101,7 +101,7 @@ class HedgedExecutionServiceInvariantTest {
         )
 
         assertThat(result.success).isFalse()
-        verify(exactly = 0) { cex.placeMarketOrder(any(), any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { cex.placeMarketOrder(any(), any(), any(), any(), any(), any(), any()) }
     }
 
     /**
@@ -149,7 +149,7 @@ class HedgedExecutionServiceInvariantTest {
         } returns ExecutionService.PairTradeResult(success = true, txHash = "0xabc")
 
         every {
-            cex.placeMarketOrder(any(), any(), any(), any(), any(), any())
+            cex.placeMarketOrder(any(), any(), any(), any(), any(), any(), any())
         } returns mockCexOrderResult
 
         every { cex.getBestBidAsk(any()) } returns (BigDecimal("4.45") to BigDecimal("4.55"))
@@ -167,7 +167,7 @@ class HedgedExecutionServiceInvariantTest {
         // DEX foi chamada antes da CEX
         verifyOrder {
             dex.executePairTrade(any(), any(), any(), any(), any())
-            cex.placeMarketOrder(any(), any(), any(), any(), any(), any())
+            cex.placeMarketOrder(any(), any(), any(), any(), any(), any(), any())
         }
     }
 
@@ -438,7 +438,7 @@ class HedgedExecutionServiceInvariantTest {
         } returns ExecutionService.PairTradeResult(success = true, txHash = "0xabc")
 
         every {
-            cex.placeMarketOrder(any(), any(), any(), any(), any(), any())
+            cex.placeMarketOrder(any(), any(), any(), any(), any(), any(), any())
         } returns mockCexOrderResult
 
         every { cex.getBestBidAsk(any()) } returns (BigDecimal("4.45") to BigDecimal("4.55"))
@@ -553,7 +553,7 @@ class HedgedExecutionServiceInvariantTest {
             ExecutionService.PairTradeResult(success = true, txHash = "0xdex", actualOutputAmount = BigDecimal("5.0"))
 
         // CEX falha em todas as tentativas (retorna null e lança exceção nos retries)
-        every { cex.placeMarketOrder(any(), any(), any(), any(), any(), any()) } throws RuntimeException("CEX timeout")
+        every { cex.placeMarketOrder(any(), any(), any(), any(), any(), any(), any()) } throws RuntimeException("CEX timeout")
 
         val savedEntries = mutableListOf<com.uniswap.lab.domain.hedge.HedgeEntry>()
         every { hedgeRepo.save(any()) } answers {
@@ -599,19 +599,20 @@ class HedgedExecutionServiceInvariantTest {
         every { dex.executePairTrade(any(), any(), any(), any(), any()) } returns
             ExecutionService.PairTradeResult(success = true, txHash = "0xabc", actualOutputAmount = BigDecimal("5.0"))
 
-        every { cex.placeMarketOrder(any(), any(), any(), any(), any(), any()) } returns
-            CexOrderResult(
-                orderId      = "cex-1",
-                filled       = true,
-                filledSize   = BigDecimal("5.0"),
-                filledValue  = BigDecimal("22.40"),
-                avgFillPrice = BigDecimal("4.48"),
-                fee          = BigDecimal("0.011"),
-            )
+        // DEX_SELL → cexSide="BUY" → baseSize=null, quoteSize preenchido
+        val filledResult = CexOrderResult(
+            orderId      = "cex-1",
+            filled       = true,
+            filledSize   = BigDecimal("5.0"),
+            filledValue  = BigDecimal("22.40"),
+            avgFillPrice = BigDecimal("4.48"),
+            fee          = BigDecimal("0.011"),
+        )
+        every { cex.placeMarketOrder(any(), any(), any(), any(), any(), any()) } returns filledResult
         every { cex.getBestBidAsk(any()) } returns (BigDecimal("4.45") to BigDecimal("4.55"))
 
         val events = mutableListOf<com.uniswap.lab.core.event.TradeResultEvent>()
-        every { publisher.publishEvent(any()) } answers {
+        every { publisher.publishEvent(any<Any>()) } answers {
             val e = firstArg<Any>()
             if (e is com.uniswap.lab.core.event.TradeResultEvent) events.add(e)
         }

@@ -86,9 +86,12 @@ arbitrage:
     # Limite de perda acumulada por sessão em USD (null = desabilitado).
     # Quando atingido, todos os engines entram em cooldown permanente até restart.
     # Recomendação: 2-5% do capital operacional. Ex: $50k TVL → 1000.00
-    daily-loss-limit-usd: ${DAILY_LOSS_LIMIT_USD:}
+    daily-loss-limit-usd: ${DAILY_LOSS_LIMIT_USD:500}
     # Máximo de posições PERP abertas simultaneamente em todos os pares.
     max-concurrent-perp-positions: ${MAX_CONCURRENT_PERP_POSITIONS:5}
+    # Limite de perda não-realizada (funding fees) em USD para fechamento de emergência PERP.
+    # Posições PERP com funding acumulado >= este valor são fechadas imediatamente.
+    perp-max-unrealized-loss-usd: ${PERP_MAX_UNREALIZED_LOSS_USD:50}
 
   exchanges:
     okx:

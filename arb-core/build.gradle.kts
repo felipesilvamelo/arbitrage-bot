@@ -17,4 +17,5 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+    reports.html.required.set(false) // Workaround: Gradle HTML report fails with Portuguese chars in test names
 }
