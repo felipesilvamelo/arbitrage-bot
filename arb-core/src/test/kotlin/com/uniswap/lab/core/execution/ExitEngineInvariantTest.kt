@@ -69,6 +69,7 @@ class ExitEngineInvariantTest {
         ): HedgeEntry? = null
         override fun deleteById(id: HedgeEntryId) {}
         override fun findAllOpen(): List<HedgeEntry> = openEntries
+        override fun findStaleClosing(before: Instant): List<HedgeEntry> = emptyList()
         override fun compareAndSetClosing(id: HedgeEntryId): Boolean {
             casCallCount++
             return casResult

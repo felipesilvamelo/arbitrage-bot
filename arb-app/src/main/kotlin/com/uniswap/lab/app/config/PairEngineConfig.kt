@@ -11,6 +11,7 @@ import com.uniswap.lab.cex.OrderBookDepth
 import com.uniswap.lab.core.blockchain.WalletManager
 import com.uniswap.lab.core.config.ArbitrageDefaults
 import com.uniswap.lab.core.config.ArbitrageLoggingConfig
+import com.uniswap.lab.core.config.ExitEngineProperties
 import com.uniswap.lab.core.config.PairConfigProvider
 import com.uniswap.lab.core.execution.ExecutionService
 import com.uniswap.lab.core.execution.HedgedExecutionService
@@ -82,6 +83,7 @@ class PairEngineConfig(
     private val okxTradeClient: OkxTradeClient,
     private val exchangeProperties: ExchangeProperties,
     private val fundingRateService: CexFundingRateService,
+    private val exitProps: ExitEngineProperties,
     @Value("\${arbitrage.max-consecutive-reverts:5}")
     private val maxReverts: Int,
     @Value("\${arbitrage.cooldown-minutes:5}")
@@ -148,6 +150,17 @@ class PairEngineConfig(
         // Aprovações para os tokens dos pares ativos (incluindo desabilitados
         // para que a carteira já esteja aprovada quando ativados)
         ensureApprovalsForConfiguredPairs(sharedUsdc)
+
+        // Sincroniza SharedUsdcReserve com saldo real on-chain no startup.
+        // Evita que o pool compartilhado inicie em zero e bloqueie o primeiro DEX_BUY
+        // de cada par até o próximo refresh interno (que ocorreria apenas após o 1º trade).
+        try {
+            val freshUsdc = sharedUsdc.fetchFreshBalance(wallet)
+            log.info("[MULTI-PAR] SharedUsdcReserve sincronizado no startup: \${}", freshUsdc.setScale(2, java.math.RoundingMode.HALF_UP))
+        } catch (e: Exception) {
+            log.warn("[MULTI-PAR] Falha ao sincronizar SharedUsdcReserve no startup: {}. " +
+                "O saldo será populado após o primeiro refresh interno.", e.message)
+        }
 
         // Valida que tradeSizeUsd (quando definido) é ≥ minQuoteToBuy do par
         activePairs.forEach { pair ->
@@ -222,45 +235,49 @@ class PairEngineConfig(
             //  - ArbEngine    → ETH nativo (baseIsNativeEth = true)
             //  - AltArbEngine → ERC-20 exótico (LINK, UNI, etc.)
             val engine = if (pair.baseIsNativeEth) ArbEngine(
-                pair                    = pair,
-                execution               = execution,
-                poolReader              = poolReader,
-                hedged                  = hedged,
-                pairInventory           = pairInventory,
-                cexInventory            = cexInventory,
-                priceFeed               = priceFeed,
-                dexFeed                 = dexFeed,
-                metrics                 = metrics,
-                telegram                = telegram,
-                objectMapper            = objectMapper,
-                maxReverts              = maxReverts,
-                cooldownMin             = cooldownMin,
-                cexFeeProvider          = cexFeeProvider,
-                cooldownBetweenTradesMs = cooldownBetweenTradesMs,
-                gasPriceGwei            = gasPriceGwei,
-                loggingConfig           = loggingConfig,
-                cexRegistry             = cexRegistry,
-                fundingRateService      = fundingRateService,
+                pair                       = pair,
+                execution                  = execution,
+                poolReader                 = poolReader,
+                hedged                     = hedged,
+                pairInventory              = pairInventory,
+                cexInventory               = cexInventory,
+                priceFeed                  = priceFeed,
+                dexFeed                    = dexFeed,
+                metrics                    = metrics,
+                telegram                   = telegram,
+                objectMapper               = objectMapper,
+                maxReverts                 = maxReverts,
+                cooldownMin                = cooldownMin,
+                cexFeeProvider             = cexFeeProvider,
+                cooldownBetweenTradesMs    = cooldownBetweenTradesMs,
+                gasPriceGwei               = gasPriceGwei,
+                loggingConfig              = loggingConfig,
+                cexRegistry                = cexRegistry,
+                fundingRateService         = fundingRateService,
+                dailyLossLimitUsd          = exitProps.dailyLossLimitUsd,
+                maxConcurrentPerpPositions = exitProps.maxConcurrentPerpPositions,
             ) else AltArbEngine(
-                pair                    = pair,
-                execution               = execution,
-                poolReader              = poolReader,
-                hedged                  = hedged,
-                pairInventory           = pairInventory,
-                cexInventory            = cexInventory,
-                priceFeed               = priceFeed,
-                dexFeed                 = dexFeed,
-                metrics                 = metrics,
-                telegram                = telegram,
-                objectMapper            = objectMapper,
-                maxReverts              = maxReverts,
-                cooldownMin             = cooldownMin,
-                cexFeeProvider          = cexFeeProvider,
-                cooldownBetweenTradesMs = cooldownBetweenTradesMs,
-                gasPriceGwei            = gasPriceGwei,
-                loggingConfig           = loggingConfig,
-                cexRegistry             = cexRegistry,
-                fundingRateService      = fundingRateService,
+                pair                       = pair,
+                execution                  = execution,
+                poolReader                 = poolReader,
+                hedged                     = hedged,
+                pairInventory              = pairInventory,
+                cexInventory               = cexInventory,
+                priceFeed                  = priceFeed,
+                dexFeed                    = dexFeed,
+                metrics                    = metrics,
+                telegram                   = telegram,
+                objectMapper               = objectMapper,
+                maxReverts                 = maxReverts,
+                cooldownMin                = cooldownMin,
+                cexFeeProvider             = cexFeeProvider,
+                cooldownBetweenTradesMs    = cooldownBetweenTradesMs,
+                gasPriceGwei               = gasPriceGwei,
+                loggingConfig              = loggingConfig,
+                cexRegistry                = cexRegistry,
+                fundingRateService         = fundingRateService,
+                dailyLossLimitUsd          = exitProps.dailyLossLimitUsd,
+                maxConcurrentPerpPositions = exitProps.maxConcurrentPerpPositions,
             )
 
             // Thread dedicada por par: garante que o nome do thread nos logs

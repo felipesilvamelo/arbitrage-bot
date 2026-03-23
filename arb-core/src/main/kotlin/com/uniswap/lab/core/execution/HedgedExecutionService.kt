@@ -18,11 +18,13 @@ import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.context.ApplicationEventPublisher
 import org.springframework.stereotype.Service
+import jakarta.annotation.PostConstruct
 import java.math.BigDecimal
 import java.math.BigInteger
 import java.math.RoundingMode
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Coordena o hedge dual-leg: swap DEX (bloqueante) + ordem CEX sequencial.
@@ -55,6 +57,25 @@ class HedgedExecutionService(
     private val gasPriceGwei: Double = 0.1,
 ) {
     private val log = LoggerFactory.getLogger(HedgedExecutionService::class.java)
+
+    /**
+     * Contador em memória de posições PERP abertas.
+     * Inicializado no startup via [initPerpCounter] a partir do banco.
+     * Incrementado ao confirmar fill PERP; decrementado ao fechar posição PERP.
+     * Exposto via [openPerpCount] para guard no ArbEngine (sem I/O no hot-path).
+     */
+    private val openPerpPositions = AtomicInteger(0)
+
+    @PostConstruct
+    fun initPerpCounter() {
+        val count = hedgeRepo.findAllOpen()
+            .count { it.tradeType == com.uniswap.lab.domain.models.CexTradeType.PERP }
+        openPerpPositions.set(count)
+        if (count > 0) log.info("[HEDGE] {} posição(ões) PERP abertas restauradas no contador.", count)
+    }
+
+    /** Retorna o número de posições PERP abertas (sem acesso a BD — O(1)). */
+    fun openPerpCount(): Int = openPerpPositions.get()
 
     companion object {
         private val WEI_PER_ETH           = BigDecimal("1e18")
@@ -236,12 +257,24 @@ class HedgedExecutionService(
                 filledSize   = cexResult.filledSize,
                 avgFillPrice = cexResult.avgFillPrice,
             )
+            // Incrementa contador PERP ao confirmar fill — sem I/O, O(1)
+            if (tradeType == com.uniswap.lab.domain.models.CexTradeType.PERP) {
+                openPerpPositions.incrementAndGet()
+            }
         }
 
-        // ── Split fill: DEX confirmado, CEX não preenchida ────────────────────
+        // ── Split fill: DEX confirmado, CEX esgotou todos os retries sem fill ────
+        // Marca a posição como ORPHAN: leg DEX está on-chain mas sem hedge na CEX.
+        // ExitEngine ignora entradas ORPHAN; requer intervenção manual do operador.
         if (cexResult == null || !cexResult.filled) {
             val orderId = cexResult?.orderId ?: "N/A"
-            log.error("[HEDGE][{}] SPLIT FILL — DEX confirmado, CEX {} não preenchido.", pair.id, orderId)
+            log.error(
+                "[HEDGE][{}] SPLIT FILL → ORPHAN — DEX tx={} confirmado on-chain, " +
+                "CEX {} esgotou retries sem fill. Posição marcada ORPHAN — intervenção manual necessária.",
+                pair.id, dexTxHash, orderId,
+            )
+            // Persiste ORPHAN para rastreabilidade e alerta de reconciliação
+            hedgeRepo.save(pendingEntry.copy(status = com.uniswap.lab.domain.hedge.HedgeStatus.ORPHAN))
             publisher.publishEvent(TradeResultEvent(
                 status       = TradeStatus.SPLIT_FILL,
                 pairId       = pair.id,
@@ -280,18 +313,36 @@ class HedgedExecutionService(
             .multiply(ethPriceUsd).setScale(4, RoundingMode.HALF_UP)
 
         val pairPoolFeePct = BigDecimal(pair.poolFee).divide(BigDecimal("1000000"), 8, RoundingMode.HALF_UP)
-        val poolFeeUsd     = pairPoolFeePct.multiply(confirmedAmount.multiply(cexMidPrice)).setScale(4, RoundingMode.HALF_UP)
 
-        val netProfitUsd: BigDecimal = if (direction == TradeDirection.DEX_SELL) {
-            val dexReceivedUsd = confirmedAmount.multiply(dexPrice)
-                .multiply(BigDecimal.ONE.subtract(pairPoolFeePct)).setScale(4, RoundingMode.HALF_UP)
-            val cexPaidUsd = cexResult.filledValue.add(cexResult.fee).setScale(4, RoundingMode.HALF_UP)
-            dexReceivedUsd.subtract(cexPaidUsd).subtract(gasCostUsd).setScale(4, RoundingMode.HALF_UP)
+        // FIX: pool fee calculado explicitamente e subtraído do netProfitUsd.
+        // Antes, pairPoolFeePct era multiplicado diretamente no dexReceivedUsd/dexPaidUsd,
+        // fazendo com que o poolFeeUsd reportado no evento fosse uma duplicação do custo
+        // já embutido no netProfitUsd — inconsistência no breakdown financeiro.
+        // Agora: netProfitUsd = spread_bruto - poolFeeUsd - gasCostUsd - cexFeeUsd,
+        // onde cada custo é contabilizado exatamente uma vez.
+        val netProfitUsd: BigDecimal
+        val poolFeeUsd: BigDecimal
+
+        if (direction == TradeDirection.DEX_SELL) {
+            // DEX_SELL: exactIn de base tokens. confirmedAmount = input (base).
+            // Receita DEX bruta = input * dexPrice (antes da taxa de pool).
+            // Taxa de pool = pairPoolFeePct * dexReceivedGross.
+            val dexReceivedGross = confirmedAmount.multiply(dexPrice).setScale(4, RoundingMode.HALF_UP)
+            poolFeeUsd           = pairPoolFeePct.multiply(dexReceivedGross).setScale(4, RoundingMode.HALF_UP)
+            val cexPaidUsd       = cexResult.filledValue.add(cexResult.fee).setScale(4, RoundingMode.HALF_UP)
+            netProfitUsd         = dexReceivedGross
+                .subtract(poolFeeUsd).subtract(cexPaidUsd).subtract(gasCostUsd)
+                .setScale(4, RoundingMode.HALF_UP)
         } else {
-            val dexPaidUsd = confirmedAmount.multiply(dexPrice)
-                .multiply(BigDecimal.ONE.add(pairPoolFeePct)).setScale(4, RoundingMode.HALF_UP)
+            // DEX_BUY: exactIn de USDC. confirmedAmount = output (base tokens recebidos).
+            // Custo DEX bruto = output * dexPrice (valor nominal dos tokens recebidos).
+            // Taxa de pool = pairPoolFeePct * dexPaidGross (custo adicional sobre o valor trocado).
+            val dexPaidGross   = confirmedAmount.multiply(dexPrice).setScale(4, RoundingMode.HALF_UP)
+            poolFeeUsd         = pairPoolFeePct.multiply(dexPaidGross).setScale(4, RoundingMode.HALF_UP)
             val cexReceivedUsd = cexResult.filledValue.subtract(cexResult.fee).setScale(4, RoundingMode.HALF_UP)
-            cexReceivedUsd.subtract(dexPaidUsd).subtract(gasCostUsd).setScale(4, RoundingMode.HALF_UP)
+            netProfitUsd       = cexReceivedUsd
+                .subtract(dexPaidGross).subtract(poolFeeUsd).subtract(gasCostUsd)
+                .setScale(4, RoundingMode.HALF_UP)
         }
 
         // Verifica self-arbitrage após confirmação — threshold configurável por par (default 2%)
@@ -513,6 +564,10 @@ class HedgedExecutionService(
             exitDexPrice = exitDexPrice,
             exitCexPrice = exitCexFillPrice,
         )
+        // Decrementa contador PERP ao fechar posição — O(1), sem I/O
+        if (entry.tradeType == com.uniswap.lab.domain.models.CexTradeType.PERP) {
+            if (openPerpPositions.get() > 0) openPerpPositions.decrementAndGet()
+        }
 
         log.info(
             "[HEDGE-EXIT][{}] POSITION_CLOSED  exitDir={}  dexExit={}  cexExit={}  " +

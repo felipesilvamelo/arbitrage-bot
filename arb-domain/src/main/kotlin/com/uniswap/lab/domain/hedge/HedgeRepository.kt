@@ -1,6 +1,7 @@
 package com.uniswap.lab.domain.hedge
 
 import java.math.BigDecimal
+import java.time.Instant
 
 interface HedgeRepository {
     fun save(entry: HedgeEntry): HedgeEntry
@@ -16,6 +17,12 @@ interface HedgeRepository {
 
     /** Busca todas as posições com status OPEN. Usado pelo ExitEngineService a cada 5s. */
     fun findAllOpen(): List<HedgeEntry>
+
+    /**
+     * Busca posições presas em CLOSING criadas antes de [before].
+     * Usadas pelo ExitEngineService para revert de CLOSING travados (stale timeout).
+     */
+    fun findStaleClosing(before: Instant): List<HedgeEntry>
 
     /**
      * CAS atômico OPEN → CLOSING.

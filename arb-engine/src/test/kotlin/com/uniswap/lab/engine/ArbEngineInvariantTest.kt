@@ -856,6 +856,126 @@ class ArbEngineInvariantTest {
         }
     }
 
+    // ─────────────────────────────────────────────────────────────────────────
+    // Invariante 16 — Daily loss limit: engine para quando sessionNetPnl < -limit
+    //
+    // Após acumular prejuízo igual ao dailyLossLimitUsd, o engine deve entrar em
+    // cooldown permanente e não executar mais nenhum trade até restart.
+    // ─────────────────────────────────────────────────────────────────────────
+    @Test
+    fun `engine para permanentemente quando daily loss limit atingido`() {
+        val lossLimitEngine = ArbEngine(
+            pair                       = pair,
+            execution                  = execution,
+            poolReader                 = poolReader,
+            hedged                     = hedged,
+            pairInventory              = pairInventory,
+            cexInventory               = cexInventory,
+            priceFeed                  = priceFeed,
+            dexFeed                    = dexFeed,
+            metrics                    = metrics,
+            telegram                   = telegram,
+            objectMapper               = objectMapper,
+            cexFeeProvider             = cexFeeProvider,
+            cexRegistry                = cexRegistry,
+            cooldownBetweenTradesMs    = 0L,
+            gasPriceGwei               = 0.1,
+            loggingConfig              = ArbitrageLoggingConfig(skipLogsEnabled = false),
+            dailyLossLimitUsd          = BigDecimal("5.00"),   // limite de $5 de perda
+            maxConcurrentPerpPositions = 5,
+        )
+
+        val goodBook = OrderBookDepth(
+            bids = listOf(BookLevel(BigDecimal("3.90"), BigDecimal("1000"))),
+            asks = listOf(BookLevel(BigDecimal("4.40"), BigDecimal("100"))),
+        )
+        every { cexRegistry.getBook(any(), any()) } returns goodBook
+        every { dexFeed.latestPriceFor(any()) } returns BigDecimal("4.60")
+        sharedUsdc.update(BigDecimal("500"))
+        every { execution.checkPairTradeBalance(any(), any(), any(), any(), any(), any(), any()) } returns true
+        every { cexInventory.snapshot() } returns CexSnapshot(ethBalance = BigDecimal("10.0"), usdBalance = BigDecimal("500.0"))
+        every { cexInventory.refreshBalances() } returns CexSnapshot(ethBalance = BigDecimal("10.0"), usdBalance = BigDecimal("500.0"))
+        every { execution.withRetry(any(), any(), any<() -> Any>()) } answers { thirdArg<() -> Any>()() }
+        every { poolReader.fetchDexPrice(any()) } returns BigDecimal("4.60")
+
+        // 1º trade: retorna prejuízo de $6 (acima do limite de $5)
+        every {
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+        } returns HedgeResult(success = true, dexTxHash = "0x", cexOrderId = "c1", netProfitUsd = BigDecimal("-6.00"))
+        every { hedged.openPerpCount() } returns 0
+
+        lossLimitEngine.evaluate()
+        verify(exactly = 1) { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
+
+        // 2º evaluate: engine deve estar em cooldown permanente — nenhum trade adicional
+        clearMocks(hedged, answers = false, recordedCalls = true)
+        every { hedged.openPerpCount() } returns 0
+        lossLimitEngine.evaluate()
+        verify(exactly = 0) { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Invariante 17 — Max PERP positions: bloqueia novo trade PERP quando limite atingido
+    //
+    // Quando openPerpCount() >= maxConcurrentPerpPositions, nenhum novo trade
+    // PERP deve ser executado. Trades SPOT não são afetados por este guard.
+    // ─────────────────────────────────────────────────────────────────────────
+    @Test
+    fun `engine bloqueia novo trade PERP quando maxConcurrentPerpPositions atingido`() {
+        val perpPair = pair.copy(
+            cexCandidates = listOf(
+                com.uniswap.lab.domain.models.CexExchangeConfig("OKX", "ETH-USDC", tradeType = CexTradeType.PERP),
+            ),
+        )
+        val perpEngine = ArbEngine(
+            pair                       = perpPair,
+            execution                  = execution,
+            poolReader                 = poolReader,
+            hedged                     = hedged,
+            pairInventory              = PairInventoryService(
+                pair       = perpPair,
+                wallet     = wallet,
+                priceFeed  = mockk(relaxed = true),
+                defaults   = defaults,
+                sharedUsdc = sharedUsdc,
+            ),
+            cexInventory               = cexInventory,
+            priceFeed                  = priceFeed,
+            dexFeed                    = dexFeed,
+            metrics                    = metrics,
+            telegram                   = telegram,
+            objectMapper               = objectMapper,
+            cexFeeProvider             = cexFeeProvider,
+            cexRegistry                = cexRegistry,
+            cooldownBetweenTradesMs    = 0L,
+            gasPriceGwei               = 0.1,
+            loggingConfig              = ArbitrageLoggingConfig(skipLogsEnabled = false),
+            dailyLossLimitUsd          = null,
+            maxConcurrentPerpPositions = 2,  // limite de 2 posições PERP
+        )
+
+        val goodBook = OrderBookDepth(
+            bids = listOf(BookLevel(BigDecimal("3.90"), BigDecimal("1000"))),
+            asks = listOf(BookLevel(BigDecimal("4.40"), BigDecimal("100"))),
+        )
+        every { cexRegistry.getBook(any(), any()) } returns goodBook
+        every { dexFeed.latestPriceFor(any()) } returns BigDecimal("4.60")
+        sharedUsdc.update(BigDecimal("500"))
+        every { execution.checkPairTradeBalance(any(), any(), any(), any(), any(), any(), any()) } returns true
+        every { cexInventory.hasAdequateBalance(any(), any(), any(), any(), any(), any(), any(), any()) } returns true
+        every { cexInventory.snapshot() } returns CexSnapshot(ethBalance = BigDecimal("10.0"), usdBalance = BigDecimal("500.0"))
+        every { execution.withRetry(any(), any(), any<() -> Any>()) } answers { thirdArg<() -> Any>()() }
+        every { poolReader.fetchDexPrice(any()) } returns BigDecimal("4.60")
+
+        // Simula 2 posições PERP já abertas (limite atingido)
+        every { hedged.openPerpCount() } returns 2
+
+        perpEngine.evaluate()
+
+        // Trade NÃO deve ser executado — limite de PERP atingido
+        verify(exactly = 0) { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
+    }
+
     /**
      * Invariante 3 — Sem CEX_BUY_BUFFER no sizing (5.0 × 4.50 = 22.50 exato).
      *

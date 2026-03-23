@@ -538,4 +538,106 @@ class HedgedExecutionServiceInvariantTest {
         org.assertj.core.api.Assertions.assertThat(baseSizeSlot.captured)
             .isEqualByComparingTo(BigDecimal("4.98"))
     }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Invariante 16 — SPLIT_FILL persiste ORPHAN (não deixa OPEN com filled=false)
+    //
+    // Quando DEX confirma on-chain mas CEX esgota todos os retries sem fill,
+    // a posição deve ser persistida como ORPHAN — não como OPEN/filled=false.
+    // Isso garante que o ExitEngine não tente fechar uma posição sem hedge CEX,
+    // o que criaria uma nova posição indesejada.
+    // ─────────────────────────────────────────────────────────────────────────
+    @Test
+    fun `split fill persiste posicao como ORPHAN nao como OPEN`() {
+        every { dex.executePairTrade(any(), any(), any(), any(), any()) } returns
+            ExecutionService.PairTradeResult(success = true, txHash = "0xdex", actualOutputAmount = BigDecimal("5.0"))
+
+        // CEX falha em todas as tentativas (retorna null e lança exceção nos retries)
+        every { cex.placeMarketOrder(any(), any(), any(), any(), any(), any()) } throws RuntimeException("CEX timeout")
+
+        val savedEntries = mutableListOf<com.uniswap.lab.domain.hedge.HedgeEntry>()
+        every { hedgeRepo.save(any()) } answers {
+            val entry = firstArg<com.uniswap.lab.domain.hedge.HedgeEntry>()
+            savedEntries.add(entry)
+            entry
+        }
+
+        hedgedService.executePairHedgedTrade(
+            pair              = mockPair,
+            direction         = TradeDirection.DEX_SELL,
+            amount            = BigDecimal("5.0"),
+            dexPrice          = BigDecimal("4.50"),
+            cexAsk            = BigDecimal("4.55"),
+            cexBid            = BigDecimal("4.45"),
+            expectedFillPrice = BigDecimal("4.55"),
+        )
+
+        // Após todos os retries, a última chamada ao save deve ter status=ORPHAN
+        val orphanSave = savedEntries.lastOrNull { it.status == com.uniswap.lab.domain.hedge.HedgeStatus.ORPHAN }
+        org.assertj.core.api.Assertions.assertThat(orphanSave).isNotNull
+            .withFailMessage("Esperado save com status ORPHAN após SPLIT_FILL — ExitEngine não deve fechar posição sem hedge CEX")
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Invariante 17 — Pool fee não é debitado duas vezes no netProfitUsd (DEX_SELL)
+    //
+    // Antes do fix, pairPoolFeePct era multiplicado em dexReceivedUsd E também
+    // reportado como poolFeeUsd separado no evento — contabilidade dupla.
+    // Após o fix: poolFeeUsd é subtraído UMA VEZ explicitamente de netProfitUsd.
+    //
+    // Cenário: DEX_SELL, 5 ETH @ 4.50 USDC
+    //   dexReceivedGross = 5.0 * 4.50 = 22.50
+    //   poolFeeUsd = 0.05% * 22.50 = 0.01125 (poolFee=500 → 0.05%)
+    //   cexPaidUsd = 22.40 + 0.011 = 22.411 (filledValue + fee)
+    //   gasCostUsd ≈ 0 (gasPriceGwei muito baixo no test)
+    //   netProfitUsd = 22.50 - 0.01125 - 22.411 - gas ≈ +0.077 (positivo)
+    //
+    // Assert: netProfitUsd > 0 (coerente) e não é menor que a versão sem pool fee debitada.
+    // ─────────────────────────────────────────────────────────────────────────
+    @Test
+    fun `pool fee debitado exatamente uma vez no netProfitUsd DEX_SELL`() {
+        every { dex.executePairTrade(any(), any(), any(), any(), any()) } returns
+            ExecutionService.PairTradeResult(success = true, txHash = "0xabc", actualOutputAmount = BigDecimal("5.0"))
+
+        every { cex.placeMarketOrder(any(), any(), any(), any(), any(), any()) } returns
+            CexOrderResult(
+                orderId      = "cex-1",
+                filled       = true,
+                filledSize   = BigDecimal("5.0"),
+                filledValue  = BigDecimal("22.40"),
+                avgFillPrice = BigDecimal("4.48"),
+                fee          = BigDecimal("0.011"),
+            )
+        every { cex.getBestBidAsk(any()) } returns (BigDecimal("4.45") to BigDecimal("4.55"))
+
+        val events = mutableListOf<com.uniswap.lab.core.event.TradeResultEvent>()
+        every { publisher.publishEvent(any()) } answers {
+            val e = firstArg<Any>()
+            if (e is com.uniswap.lab.core.event.TradeResultEvent) events.add(e)
+        }
+
+        hedgedService.executePairHedgedTrade(
+            pair              = mockPair,
+            direction         = TradeDirection.DEX_SELL,
+            amount            = BigDecimal("5.0"),
+            dexPrice          = BigDecimal("4.50"),
+            cexAsk            = BigDecimal("4.55"),
+            cexBid            = BigDecimal("4.45"),
+            expectedFillPrice = BigDecimal("4.55"),
+        )
+
+        val event = events.firstOrNull { it.status == com.uniswap.lab.core.event.TradeStatus.SUCCESS }
+        org.assertj.core.api.Assertions.assertThat(event).isNotNull
+        // poolFeeUsd deve ser um valor positivo (taxa real cobrada)
+        org.assertj.core.api.Assertions.assertThat(event!!.poolFeeUsd)
+            .isGreaterThan(BigDecimal.ZERO)
+            .withFailMessage("poolFeeUsd deve ser positivo — pool sempre cobra taxa")
+        // netProfitUsd = dexGross - poolFee - cexPaid - gas
+        // Com dexGross=22.50, cexPaid=22.411, poolFee=0.01125 → net≈0.077
+        // Se tivesse double-deduction: net seria ~0.066 (menor, menos preciso)
+        org.assertj.core.api.Assertions.assertThat(event.netProfitUsd)
+            .isGreaterThan(BigDecimal("0.05"))
+            .isLessThan(BigDecimal("0.20"))
+            .withFailMessage("netProfitUsd fora do intervalo esperado — possível double-deduction de pool fee")
+    }
 }

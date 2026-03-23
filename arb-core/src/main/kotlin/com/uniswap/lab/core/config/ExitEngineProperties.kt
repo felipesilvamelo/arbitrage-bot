@@ -33,7 +33,28 @@ data class ExitEngineProperties(
 
     /**
      * Timeout para posições presas em CLOSING (ms).
-     * Reverte para OPEN para nova tentativa.
+     * Reverte para OPEN para nova tentativa de fechamento.
+     * Default: 60s — uma posição que ficou em CLOSING sem resolver em 60s
+     * provavelmente teve o processo reiniciado no meio da execução.
      */
     var staleClosingTimeoutMs: Long = 60_000L,
+
+    /**
+     * Limite de perda acumulada por sessão (desde o último restart) em USD.
+     * Quando [sessionNetPnl] cair abaixo de -[dailyLossLimitUsd], todos os
+     * ArbEngines entram em cooldown permanente (requer restart manual).
+     * null = desabilitado (sem limite de perda). Default: null (desabilitado).
+     *
+     * Recomendação para produção: 2-5% do capital operacional.
+     * Ex: $50_000 TVL → dailyLossLimitUsd = 1000.0
+     */
+    var dailyLossLimitUsd: BigDecimal? = null,
+
+    /**
+     * Número máximo de posições PERP abertas simultaneamente em todos os pares.
+     * Ao atingir o limite, novos trades PERP são rejeitados até que posições
+     * existentes sejam fechadas pelo ExitEngine.
+     * Default: 5 — conservador para início de operação.
+     */
+    var maxConcurrentPerpPositions: Int = 5,
 )

@@ -6,6 +6,7 @@ import com.uniswap.lab.domain.hedge.HedgeRepository
 import com.uniswap.lab.domain.hedge.HedgeStatus
 import org.springframework.stereotype.Repository
 import java.math.BigDecimal
+import java.time.Instant
 
 @Repository
 class HedgeRepositoryAdapter(private val jpa: HedgeEntryJpaRepository) : HedgeRepository {
@@ -31,6 +32,9 @@ class HedgeRepositoryAdapter(private val jpa: HedgeEntryJpaRepository) : HedgeRe
 
     override fun findAllOpen(): List<HedgeEntry> =
         jpa.findByStatus(HedgeStatus.OPEN.name).map { it.toDomain() }
+
+    override fun findStaleClosing(before: Instant): List<HedgeEntry> =
+        jpa.findByStatusAndCreatedAtBefore(HedgeStatus.CLOSING.name, before).map { it.toDomain() }
 
     override fun compareAndSetClosing(id: HedgeEntryId): Boolean =
         jpa.compareAndSetClosing(id.value) == 1
