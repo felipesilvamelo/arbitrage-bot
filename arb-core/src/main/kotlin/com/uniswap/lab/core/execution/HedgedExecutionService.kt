@@ -191,9 +191,23 @@ class HedgedExecutionService(
 
         // Passo 4: DEX falhou — NÃO entra na CEX
         if (!dexResult.success) {
-            log.warn("[HEDGE][{}] DEX falhou ({}). CEX não executada.",
-                pair.id, dexResult.revertReason)
-            hedgeRepo.deleteById(pendingEntry.id)
+            // GUARD: Se txHash existe mas receipt timeout (tx enviada ao mempool mas sem confirmação),
+            // a tx pode eventualmente ser minerada com sucesso. Neste caso, deletar o HedgeEntry
+            // criaria uma posição DEX on-chain sem rastreabilidade nem hedge.
+            // Marca como ORPHAN para alerta do operador + reconciliação manual via txHash.
+            if (dexResult.txHash != null) {
+                log.error(
+                    "[HEDGE][{}] DEX RECEIPT TIMEOUT — tx={} enviada mas sem recibo após polling. " +
+                    "Tx pode ter sido minerada com sucesso. HedgeEntry mantido como ORPHAN " +
+                    "para reconciliação manual. NÃO chamar CEX (estado on-chain incerto).",
+                    pair.id, dexResult.txHash,
+                )
+                hedgeRepo.save(pendingEntry.copy(status = com.uniswap.lab.domain.hedge.HedgeStatus.ORPHAN))
+            } else {
+                log.warn("[HEDGE][{}] DEX falhou ({}). CEX não executada.",
+                    pair.id, dexResult.revertReason)
+                hedgeRepo.deleteById(pendingEntry.id)
+            }
             publisher.publishEvent(TradeResultEvent(
                 status       = TradeStatus.FAILED,
                 pairId       = pair.id,
@@ -542,19 +556,29 @@ class HedgedExecutionService(
         val cexExitLatencyMs = System.currentTimeMillis() - cexStart
 
         if (cexExitResult == null || !cexExitResult.filled) {
-            log.error("[HEDGE-EXIT][{}] CEX de saída não preenchida após retries — SPLIT EXIT.", entry.pair)
+            // CRITICAL: DEX exit já foi confirmado on-chain mas CEX exit falhou.
+            // NÃO deixar em CLOSING — o stale recovery reverteria para OPEN e o ExitEngine
+            // tentaria fechar de novo, executando OUTRO DEX trade (loop destrutivo).
+            // Marca como ORPHAN para bloquear re-execução automática.
+            log.error(
+                "[HEDGE-EXIT][{}] EXIT SPLIT FILL → ORPHAN — DEX exit tx={} confirmado on-chain, " +
+                "CEX exit esgotou retries. Posição marcada ORPHAN — intervenção manual necessária. " +
+                "NÃO reverter para OPEN (previne loop de re-execução DEX).",
+                entry.pair, exitDexTxHash,
+            )
+            hedgeRepo.save(entry.copy(status = com.uniswap.lab.domain.hedge.HedgeStatus.ORPHAN))
             publisher.publishEvent(HedgeClosedEvent(
                 entryId         = entry.id,
                 pairId          = entry.pair,
                 success         = false,
-                error           = "CEX exit not filled after retries",
+                error           = "CEX exit not filled after retries — marked ORPHAN",
                 realizedPnlUsd  = BigDecimal.ZERO,
                 fundingFeesPaid = entry.accumulatedFundingFees ?: BigDecimal.ZERO,
                 exitDexTxHash   = exitDexTxHash,
                 exitCexOrderId  = cexExitResult?.orderId,
                 latencyMs       = System.currentTimeMillis() - closeStart,
             ))
-            return HedgeCloseResult(success = false, error = "CEX exit split fill")
+            return HedgeCloseResult(success = false, error = "CEX exit split fill — ORPHAN")
         }
 
         val exitCexFillPrice  = cexExitResult.avgFillPrice

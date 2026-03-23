@@ -192,6 +192,7 @@ class ExitEngineInvariantTest {
             props              = props,
             telegram           = telegram,
             gasPriceOracle     = gasPriceOracle,
+            priceFeed          = priceFeed,
         )
         every { cex.exchangeId() } returns "OKX"
         every { pairProvider.activePairs() } returns listOf(mockPair)
