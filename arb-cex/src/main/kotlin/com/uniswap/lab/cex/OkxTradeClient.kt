@@ -89,11 +89,23 @@ class OkxTradeClient(
 
         if (tradeType == CexTradeType.PERP) {
             // Contrato perpétuo (SWAP): cross-margin.
-            // posSide: "long" para abrir posição longa (DEX_SELL), "short" para curta (DEX_BUY).
-            // Ao fechar: posSide oposto ao side → OKX fecha a posição existente.
-            // reduceOnly=true garante que não abre nova posição caso o estado divirja.
+            //
+            // OKX hedge mode exige posSide alinhado com a POSIÇÃO, não com o side da ordem:
+            //   Abrir LONG:  side=buy,  posSide=long
+            //   Fechar LONG: side=sell, posSide=long   (reduceOnly=true)
+            //   Abrir SHORT: side=sell, posSide=short
+            //   Fechar SHORT: side=buy, posSide=short  (reduceOnly=true)
+            //
+            // Quando reduceOnly=true (fechamento), o posSide deve indicar a posição existente
+            // que se quer reduzir — ou seja, o oposto do mapping de abertura.
             bodyMap["tdMode"]     = "cross"
-            bodyMap["posSide"]    = if (sideLower == "sell") "short" else "long"
+            bodyMap["posSide"]    = if (reduceOnly) {
+                // Fechando: sell fecha LONG, buy fecha SHORT
+                if (sideLower == "sell") "long" else "short"
+            } else {
+                // Abrindo: sell abre SHORT, buy abre LONG
+                if (sideLower == "sell") "short" else "long"
+            }
             bodyMap["reduceOnly"] = reduceOnly.toString()
 
             // sz deve ser em número de contratos, não em unidades do token.
@@ -320,15 +332,21 @@ class OkxTradeClient(
             val root = objectMapper.readValue(body, OkxInstrumentsResponse::class.java)
             val ctVal = root.data?.firstOrNull()?.ctVal?.toBigDecimalOrNull()
             if (ctVal == null || ctVal <= BigDecimal.ZERO) {
-                log.warn("[CEX] ctVal não encontrado para {} — usando fallback 1.0", productId)
-                BigDecimal.ONE
+                throw IllegalStateException(
+                    "ctVal indisponível ou inválido para $productId — " +
+                    "ordem PERP bloqueada para evitar sizing incorreto"
+                )
             } else {
                 log.info("[CEX] ctVal para {}: {} unidades/contrato", productId, ctVal.stripTrailingZeros().toPlainString())
                 ctVal
             }
+        } catch (e: IllegalStateException) {
+            throw e  // propaga sem mascarar
         } catch (e: Exception) {
-            log.warn("[CEX] Falha ao buscar ctVal para {}: {} — usando fallback 1.0", productId, e.message)
-            BigDecimal.ONE
+            throw IllegalStateException(
+                "Falha ao buscar ctVal para $productId: ${e.message} — " +
+                "ordem PERP bloqueada para evitar sizing incorreto", e
+            )
         }
     }
 

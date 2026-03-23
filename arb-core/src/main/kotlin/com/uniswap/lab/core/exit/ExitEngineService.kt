@@ -8,6 +8,7 @@ import com.uniswap.lab.core.config.PairConfigProvider
 import com.uniswap.lab.core.execution.HedgeCloseResult
 import com.uniswap.lab.core.execution.HedgedExecutionService
 import com.uniswap.lab.core.execution.PoolStateReader
+import com.uniswap.lab.core.monitor.PriceFeed
 import com.uniswap.lab.core.service.TelegramNotifier
 import com.uniswap.lab.domain.hedge.HedgeEntry
 import com.uniswap.lab.domain.hedge.HedgeRepository
@@ -52,6 +53,7 @@ class ExitEngineService(
     private val props:              ExitEngineProperties,
     private val telegram:           TelegramNotifier,
     private val gasPriceOracle:     GasPriceOracle,
+    private val priceFeed:          PriceFeed,
     @Value("\${blockchain.gas-price-gwei:0.1}")
     private val gasPriceGwei: Double = 0.1,
 ) {
@@ -219,9 +221,12 @@ class ExitEngineService(
         )
 
         val exitSpreadUsd = exitSpreadPct.multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
+        // Gas é pago em ETH na Base L2 — usar preço ETH, não preço do token base do par.
+        // Para pares não-ETH (LINK, cbETH), usar exitDexPrice daria custo incorreto.
+        val ethPriceUsd   = priceFeed.getLatestPriceFor("ETH-USDT") ?: exitDexPrice
         val gasCostUsd    = GAS_UNITS.multiply(currentGasPriceWei())
             .divide(WEI_PER_ETH, 18, RoundingMode.HALF_UP)
-            .multiply(exitDexPrice).setScale(4, RoundingMode.HALF_UP)
+            .multiply(ethPriceUsd).setScale(4, RoundingMode.HALF_UP)
         val poolFeePct    = BigDecimal(pair.poolFee).divide(BigDecimal("1000000"), 8, RoundingMode.HALF_UP)
         val poolFeeUsd    = poolFeePct.multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
         val fundingCost   = entry.accumulatedFundingFees ?: BigDecimal.ZERO
