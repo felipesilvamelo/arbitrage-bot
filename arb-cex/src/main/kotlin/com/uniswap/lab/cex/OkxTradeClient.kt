@@ -42,7 +42,20 @@ class OkxTradeClient(
         private const val BASE_URL = "https://www.okx.com"
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         private val TERMINAL_STATUSES = setOf("filled", "cancelled", "mmp_canceled")
+
+        /**
+         * OkHttpClient público compartilhado para endpoints sem autenticação (funding rate, instruments).
+         * Estático para evitar resource leak — criação por chamada gerava pool de threads sem controle.
+         */
+        private val PUBLIC_HTTP_CLIENT: OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .build()
     }
+
+    /** Cache de ctVal (valor de 1 contrato em unidades do token base) por productId SWAP.
+     *  Busca lazy via /api/v5/public/instruments — atualizado apenas se não encontrado. */
+    private val contractValueCache = java.util.concurrent.ConcurrentHashMap<String, BigDecimal>()
 
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(5, TimeUnit.SECONDS)
@@ -60,6 +73,7 @@ class OkxTradeClient(
         quoteSize: BigDecimal?,
         clientOrderId: String,
         tradeType: CexTradeType,
+        reduceOnly: Boolean,
     ): CexOrderResult {
         val sideLower = side.lowercase()
         val bodyMap = mutableMapOf<String, Any>(
@@ -70,14 +84,25 @@ class OkxTradeClient(
         )
 
         if (tradeType == CexTradeType.PERP) {
-            // Contrato perpétuo (SWAP): cross-margin, 1x leverage.
+            // Contrato perpétuo (SWAP): cross-margin.
             // posSide: "long" para abrir posição longa (DEX_SELL), "short" para curta (DEX_BUY).
-            bodyMap["tdMode"]  = "cross"
-            bodyMap["posSide"] = if (sideLower == "sell") "short" else "long"
-            // sz em contratos (unidade base do SWAP — equivale a 1 unidade do token na maioria)
-            bodyMap["sz"] = (baseSize ?: quoteSize
-                ?: throw IllegalArgumentException("baseSize or quoteSize required for PERP"))
-                .stripTrailingZeros().toPlainString()
+            // Ao fechar: posSide oposto ao side → OKX fecha a posição existente.
+            // reduceOnly=true garante que não abre nova posição caso o estado divirja.
+            bodyMap["tdMode"]     = "cross"
+            bodyMap["posSide"]    = if (sideLower == "sell") "short" else "long"
+            bodyMap["reduceOnly"] = reduceOnly.toString()
+
+            // sz deve ser em número de contratos, não em unidades do token.
+            // ctVal = valor de 1 contrato em unidades do token base (ex: 0.01 ETH para ETH-USDT-SWAP).
+            // Sem esta conversão, ordens podem ter 100× o tamanho pretendido ou ser rejeitadas.
+            val rawSize = baseSize ?: quoteSize
+                ?: throw IllegalArgumentException("baseSize or quoteSize required for PERP")
+            val ctVal   = contractValueCache.getOrPut(productId) { fetchContractValue(productId) }
+            val contracts = if (ctVal > BigDecimal.ZERO)
+                rawSize.divide(ctVal, 0, RoundingMode.DOWN)
+            else
+                rawSize.setScale(0, RoundingMode.DOWN)
+            bodyMap["sz"] = contracts.toPlainString()
         } else {
             // SPOT: execução física
             bodyMap["tdMode"] = "cash"
@@ -184,19 +209,24 @@ class OkxTradeClient(
         }
     }
 
-    override fun getTakerFeeRate(): BigDecimal? {
+    /**
+     * Consulta taxa taker real da OKX para o instType e instId especificados.
+     * Para SPOT usa instType=SPOT; para PERP usa instType=SWAP.
+     * Isso evita usar taxa SPOT incorretamente para contratos SWAP (que geralmente têm fee menor).
+     */
+    override fun getTakerFeeRate(instType: String, instId: String): BigDecimal? {
         return try {
-            val response = get("/api/v5/account/trade-fee?instType=SPOT&instId=ETH-USDT")
+            val response = get("/api/v5/account/trade-fee?instType=$instType&instId=$instId")
             val root = objectMapper.readValue(response, OkxFeeRateResponse::class.java)
             if (root.code != "0") {
                 log.warn("[CEX] trade-fee retornou code={} msg={}", root.code, root.msg)
                 return null
             }
             val taker = root.data?.firstOrNull()?.taker?.toBigDecimalOrNull()?.abs()
-            if (taker == null) log.warn("[CEX] trade-fee: campo taker ausente na resposta — data={}", root.data)
+            if (taker == null) log.warn("[CEX] trade-fee: campo taker ausente — instType={} instId={}", instType, instId)
             taker
         } catch (e: Exception) {
-            log.warn("[CEX] Falha ao consultar trade-fee: {}", e.message)
+            log.warn("[CEX] Falha ao consultar trade-fee instType={}: {}", instType, e.message)
             null
         }
     }
@@ -234,20 +264,15 @@ class OkxTradeClient(
      *
      * GET /api/v5/public/funding-rate?instId={productId}
      * Retorna a taxa por período de 8h (ex: 0.0001050 = 0.0105% a cada 8h).
-     * Endpoint público — sem autenticação HMAC.
+     * Endpoint público — usa [PUBLIC_HTTP_CLIENT] estático (sem leak de connection pool).
      */
     override fun getFundingRate(productId: String): BigDecimal? {
         return try {
-            // Endpoint público: não usa httpClient autenticado
-            val publicClient = OkHttpClient.Builder()
-                .connectTimeout(5, TimeUnit.SECONDS)
-                .readTimeout(10, TimeUnit.SECONDS)
-                .build()
             val request = Request.Builder()
                 .url("$BASE_URL/api/v5/public/funding-rate?instId=$productId")
                 .get()
                 .build()
-            val body = publicClient.newCall(request).execute().use { it.body?.string() ?: "" }
+            val body = PUBLIC_HTTP_CLIENT.newCall(request).execute().use { it.body?.string() ?: "" }
             val root = objectMapper.readValue(body, OkxFundingRateResponse::class.java)
             if (root.code != "0") {
                 log.warn("[CEX] funding-rate OKX retornou code={} para {}", root.code, productId)
@@ -257,6 +282,68 @@ class OkxTradeClient(
         } catch (e: Exception) {
             log.warn("[CEX] Falha ao ler funding rate OKX para {}: {}", productId, e.message)
             null
+        }
+    }
+
+    /**
+     * Busca o valor de 1 contrato (ctVal) em unidades do token base para um instrumento SWAP.
+     *
+     * Ex: ETH-USDT-SWAP → ctVal = 0.01 (cada contrato vale 0.01 ETH).
+     * Necessário para converter [baseSize] (em tokens) para número de contratos que a OKX espera no campo `sz`.
+     *
+     * Endpoint público — sem autenticação.
+     * @return ctVal em BigDecimal, ou BigDecimal.ONE como fallback seguro (assume 1 token/contrato).
+     */
+    internal fun fetchContractValue(productId: String): BigDecimal {
+        return try {
+            val request = Request.Builder()
+                .url("$BASE_URL/api/v5/public/instruments?instType=SWAP&instId=$productId")
+                .get()
+                .build()
+            val body = PUBLIC_HTTP_CLIENT.newCall(request).execute().use { it.body?.string() ?: "" }
+            val root = objectMapper.readValue(body, OkxInstrumentsResponse::class.java)
+            val ctVal = root.data?.firstOrNull()?.ctVal?.toBigDecimalOrNull()
+            if (ctVal == null || ctVal <= BigDecimal.ZERO) {
+                log.warn("[CEX] ctVal não encontrado para {} — usando fallback 1.0", productId)
+                BigDecimal.ONE
+            } else {
+                log.info("[CEX] ctVal para {}: {} unidades/contrato", productId, ctVal.stripTrailingZeros().toPlainString())
+                ctVal
+            }
+        } catch (e: Exception) {
+            log.warn("[CEX] Falha ao buscar ctVal para {}: {} — usando fallback 1.0", productId, e.message)
+            BigDecimal.ONE
+        }
+    }
+
+    /**
+     * Busca o total de funding fees pagas para um instrumento SWAP desde [sinceMs] (epoch ms).
+     *
+     * OKX bills API: GET /api/v5/account/bills?instType=SWAP&instId={instId}&type=8&after={before}
+     * type=8 = Funding fee.
+     * Retorna a soma absoluta das fees pagas (valores negativos = pagamento; abs = custo).
+     *
+     * @param productId Instrumento SWAP (ex: "ETH-USDT-SWAP")
+     * @param sinceMs   Timestamp epoch em ms do início da janela de busca
+     * @return Total de funding fees em USDT (sempre positivo), ou ZERO se nenhuma fee encontrada.
+     */
+    internal fun fetchFundingBillsSince(productId: String, sinceMs: Long): BigDecimal {
+        return try {
+            // OKX bills "before" param = orderId do registro mais antigo a excluir (não timestamp).
+            // Usamos begin/end params (Unix timestamp em ms) disponíveis na v5 bills endpoint.
+            val path = "/api/v5/account/bills?instType=SWAP&instId=$productId&type=8&begin=$sinceMs"
+            val response = get(path)
+            val root = objectMapper.readValue(response, OkxBillsResponse::class.java)
+            if (root.code != "0") {
+                log.debug("[CEX] bills funding rate code={} para {}", root.code, productId)
+                return BigDecimal.ZERO
+            }
+            root.data?.sumOf { bill ->
+                bill.pnl?.toBigDecimalOrNull()?.abs() ?: BigDecimal.ZERO
+            } ?: BigDecimal.ZERO
+        } catch (e: Exception) {
+            log.warn("[CEX] Falha ao buscar funding bills para {}: {}", productId, e.message)
+            BigDecimal.ZERO
         }
     }
 
@@ -436,6 +523,36 @@ class OkxTradeClient(
         data class FundingRateData(
             /** Taxa de financiamento atual por período de 8h (ex: "0.0001050"). */
             val fundingRate: String? = null,
+        )
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private data class OkxInstrumentsResponse(
+        val code: String = "",
+        val data: List<InstrumentData>? = null,
+    ) {
+        @JsonIgnoreProperties(ignoreUnknown = true)
+        data class InstrumentData(
+            val instId:  String? = null,
+            /** Valor de 1 contrato em unidades do token base (ex: "0.01" para ETH). */
+            val ctVal:   String? = null,
+            val ctMult:  String? = null,
+            val lotSz:   String? = null,
+            val minSz:   String? = null,
+        )
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private data class OkxBillsResponse(
+        val code: String = "",
+        val data: List<BillData>? = null,
+    ) {
+        @JsonIgnoreProperties(ignoreUnknown = true)
+        data class BillData(
+            val instId: String? = null,
+            val type:   String? = null,
+            /** P&L do bill (negativo = pagamento feito, positivo = recebido). */
+            val pnl:    String? = null,
         )
     }
 }

@@ -17,6 +17,8 @@ interface CexTradeClient {
      * @param clientOrderId UUID para idempotência
      * @param tradeType     [CexTradeType.SPOT] (default) ou [CexTradeType.PERP].
      *                      PERP roteia para a API de derivativos da exchange.
+     * @param reduceOnly    true ao fechar posição PERP — impede abertura de nova posição
+     *                      caso estado divirja do esperado. Ignorado para SPOT.
      */
     fun placeMarketOrder(
         productId: String,
@@ -25,6 +27,7 @@ interface CexTradeClient {
         quoteSize: BigDecimal?,
         clientOrderId: String,
         tradeType: CexTradeType = CexTradeType.SPOT,
+        reduceOnly: Boolean = false,
     ): CexOrderResult
 
     fun getAccountBalance(currency: String): BigDecimal
@@ -44,7 +47,13 @@ interface CexTradeClient {
 
     fun getBestBidAsk(productId: String): Pair<BigDecimal, BigDecimal>
 
-    fun getTakerFeeRate(): BigDecimal?
+    /**
+     * Retorna taxa taker real para o instType especificado.
+     * Para SPOT: instType="SPOT", instId="ETH-USDT".
+     * Para PERP: instType="SWAP", instId="ETH-USDT-SWAP".
+     * Evita usar taxa SPOT incorretamente para contratos derivativos (fees distintos).
+     */
+    fun getTakerFeeRate(instType: String = "SPOT", instId: String = "ETH-USDT"): BigDecimal?
 
     fun cancelOrder(orderId: String): Boolean
 

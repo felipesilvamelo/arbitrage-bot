@@ -90,6 +90,19 @@ class ExitEngineService(
     }
 
     private fun evaluateEntry(entry: HedgeEntry, pair: PairConfig) {
+        // Guard Split Fill: posição com filled=false significa que a leg CEX não foi executada
+        // (split fill ou orphan não processado). O ExitEngine não pode fechar via ordem inversa
+        // CEX pois não há posição aberta na exchange — isso criaria uma posição indesejada.
+        // O HedgeReconciliationService resolverá no próximo restart, ou o operador deve intervir.
+        if (!entry.filled) {
+            log.warn(
+                "[EXIT-ENGINE][{}] Posição {} tem filled=false (split fill ou órfã sem CEX). " +
+                "ExitEngine não pode fechar — aguardando reconciliação.",
+                entry.pair, entry.id.value,
+            )
+            return
+        }
+
         val ageMs    = Duration.between(entry.createdAt, Instant.now()).toMillis()
         val maxAge   = props.maxPositionAgeMs
         val isExpired = maxAge != null && ageMs >= maxAge

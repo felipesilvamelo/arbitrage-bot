@@ -153,8 +153,36 @@ O Exit Engine monitora posições abertas e as fecha automaticamente quando o sp
 - **Reversão segura PERP**: `closeHedgePosition()` propaga `tradeType=PERP` para fechar o contrato existente com `posSide` oposto (OKX SWAP), não abrindo nova posição
 - **Máquina de estados**: `OPEN → CLOSING → CLOSED` — `CLOSING` é o "lock" do CAS; posições presas em CLOSING por mais de 60s são revertidas para `OPEN`
 - **Stop de segurança**: posições `OPEN` por mais de 1h são fechadas independente do P&L (`max-position-age-ms`)
+- **Guard split fill**: posições com `filled=false` (perna CEX não executada) são ignoradas — evita fechar uma posição que nunca foi aberta
 
 Configuração em `application.yml` sob `arbitrage.exit.*`.
+
+### Gestão de Gas e Nonce (EIP-1559)
+
+A execução on-chain utiliza infraestrutura dedicada para gas e nonce, evitando overpayment e race conditions em execução multi-par concorrente.
+
+- **`GasPriceOracle`**: calcula `maxFeePerGas = baseFee × 2 + priorityFee` com teto de 10 gwei — acompanha spikes sem overpayment em blocos normais
+- **`NonceManager`**: gerencia nonce atômico via `ReentrantLock` — elimina race condition onde duas threads obtinham o mesmo nonce via `eth_getTransactionCount`, causando descarte de tx pela rede
+- **Re-sincronização automática**: se uma tx for rejeitada por nonce inválido, o `NonceManager` re-sincroniza com a chain antes de retentar
+- **Inicialização no startup**: o `StartupHealthCheck` inicializa o `NonceManager` após o check de RPC — garante que o nonce inicial é lido com RPC já validado
+
+### OKX PERP — Sizing por Contrato (`ctVal`)
+
+Ordens PERP na OKX requerem que o tamanho (`sz`) seja expresso em **contratos**, não em tokens.
+
+- **`contractValueCache`**: cache lazy (`ConcurrentHashMap`) que busca o `ctVal` (valor em token por contrato) via `/api/v5/public/instruments` na primeira ordem de cada instrumento
+- **Conversão**: `sz = floor(tokenAmount / ctVal)` — ex: `ctVal=0.01 ETH/contrato` para ETH-USDT-SWAP → 0,5 ETH resulta em `sz=50`
+- **`reduceOnly=true`**: todas as ordens de fechamento PERP usam `reduceOnly` — impede abertura de nova posição caso o estado da conta divirja do estado do bot
+- **`getTakerFeeRate(instType, instId)`**: fee SWAP obtida separadamente da fee SPOT — evita subestimativa do custo em 50% (SWAP ~0,05% vs SPOT pode diferir)
+
+### FundingFeeAccumulatorService
+
+Serviço background que mantém o campo `accumulated_funding_fees` atualizado no `hedge_journal`.
+
+- **`@Scheduled` a cada 30min**: consulta `/api/v5/account/bills?type=8` (funding fees) na OKX
+- **Acumulação por posição**: soma as fees pagas desde a abertura de cada hedge e persiste no banco
+- **Impacto no Exit Engine**: o `calcExitViability` desconta as funding fees acumuladas do P&L de saída — sem este serviço, o bot calculava P&L incorreto para posições longas abertas
+- **Hot-path safe**: corre exclusivamente em background via `@Scheduled`, não bloqueia `ArbEngine` nem `HedgedExecutionService`
 
 ### Monitoramento
 - **Notificações Telegram**: alerta em cada trade executado com lucro, spread capturado, hash da tx e patrimônio atualizado
@@ -286,8 +314,8 @@ Portanto, neste exemplo o spread observado precisa ser **≥ 0,19%** para que o 
 | Módulo            | Responsabilidade                                                                                           |
 |-------------------|------------------------------------------------------------------------------------------------------------|
 | `arb-domain`      | Modelos de domínio puros: `TradeEvent`, `TradeMetrics`, `TradeContext`, `TradeError`, `TradeDirection`     |
-| `arb-cex`         | Clientes CEX: `OkxTradeClient` (HMAC-SHA256), `CexInventoryService`, interface `CexTradeClient`           |
-| `arb-core`        | Infraestrutura: `WalletManager`, `ExecutionService`, `HedgedExecutionService`, `InventoryService`, `DashboardTUI`, `TelegramService`, preflight checks |
+| `arb-cex`         | Clientes CEX: `OkxTradeClient` (HMAC-SHA256, ctVal PERP), `BinanceTradeClient`, `CexInventoryService`, `FundingFeeAccumulatorService`, interface `CexTradeClient` |
+| `arb-core`        | Infraestrutura: `WalletManager`, `ExecutionService`, `HedgedExecutionService`, `GasPriceOracle`, `NonceManager`, `InventoryService`, `DashboardTUI`, `TelegramService`, preflight checks |
 | `arb-engine`      | Motor genérico multi-par (`ArbEngine`) — instanciado por par via `PairEngineConfig`                       |
 | `arb-persistence` | PostgreSQL + Flyway: `TradeJpaEntity`, `HedgeEntryJpaEntity`, `TradeRecordingService`                     |
 | `arb-monitor`     | Feeds de mercado: `OkxPriceFeed` (WebSocket CEX), `UniswapDexPriceFeed` (eth_subscribe DEX), `DiagnosticHeartbeat` |
@@ -568,3 +596,5 @@ Quando ativado, o engine para de despachar trades e emite `KILL_SWITCH_ACTIVATED
 ### Reconciliação de hedges órfãos
 
 A cada reinicialização, o `StartupHealthCheck` consulta o PostgreSQL em busca de hedges marcados como pendentes (perna CEX aberta sem confirmação da perna DEX). Cada hedge órfão é resolvido — cancelamento ou compensação — antes que o loop de arbitragem seja iniciado, evitando posições abertas acidentais.
+
+> O `StartupHealthCheck` também inicializa o `NonceManager` nesta fase, garantindo que o nonce on-chain é sincronizado com o RPC já validado antes do primeiro trade.

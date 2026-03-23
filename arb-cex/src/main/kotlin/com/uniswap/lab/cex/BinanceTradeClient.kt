@@ -55,6 +55,7 @@ class BinanceTradeClient(
         quoteSize:     BigDecimal?,
         clientOrderId: String,
         tradeType:     CexTradeType,
+        reduceOnly:    Boolean,
     ): CexOrderResult {
         val sideUpper = side.uppercase()
 
@@ -167,7 +168,7 @@ class BinanceTradeClient(
         }
     }
 
-    override fun getTakerFeeRate(): BigDecimal? {
+    override fun getTakerFeeRate(instType: String, instId: String): BigDecimal? {
         return try {
             val response = signedGet("/api/v3/account", emptyMap())
             val root = objectMapper.readValue(response, BinanceAccountResponse::class.java)

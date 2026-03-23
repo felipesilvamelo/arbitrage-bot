@@ -463,6 +463,9 @@ class HedgedExecutionService(
         // ── Perna CEX (saída) ─────────────────────────────────────────────────
         // Para PERP: tradeType=PERP faz o OkxTradeClient enviar posSide oposto,
         // que fecha o contrato existente sem abrir nova posição.
+        // reduceOnly=true garante que não abre nova posição caso o estado CEX divirja
+        // (ex: posição já foi parcialmente fechada por outro processo).
+        val isPerp        = entry.tradeType == com.uniswap.lab.domain.models.CexTradeType.PERP
         val cexStart: Long = System.currentTimeMillis()
         val cexExitResult: CexOrderResult? = try {
             val baseSize  = if (cexExitSide == "SELL")
@@ -476,11 +479,12 @@ class HedgedExecutionService(
                 quoteSize     = quoteSize,
                 clientOrderId = exitClientOrderId,
                 tradeType     = entry.tradeType,
+                reduceOnly    = isPerp,
             )
         } catch (e: Exception) {
             log.warn("[HEDGE-EXIT][{}] CEX de saída falhou (1ª tentativa): {}", entry.pair, e.message)
             executeCexWithRetry(pair, cexExitSide, confirmedExitAmt,
-                exitCexExpectedPrice, exitClientOrderId, exitCexClient, entry.tradeType)
+                exitCexExpectedPrice, exitClientOrderId, exitCexClient, entry.tradeType, reduceOnly = isPerp)
         }
         val cexExitLatencyMs = System.currentTimeMillis() - cexStart
 
@@ -552,6 +556,7 @@ class HedgedExecutionService(
     /**
      * Executa a ordem CEX com retry automático (até [CEX_RETRY_COUNT] tentativas).
      * Usa [expectedFillPrice] como referência de preço para sizing da ordem BUY.
+     * [reduceOnly] é passado para PERP close orders — impede abertura de nova posição em retry.
      */
     private fun executeCexWithRetry(
         pair:              PairConfig,
@@ -561,6 +566,7 @@ class HedgedExecutionService(
         clientOrderId:     String,
         activeCex:         CexTradeClient = cex,
         tradeType:         CexTradeType   = CexTradeType.SPOT,
+        reduceOnly:        Boolean        = false,
     ): CexOrderResult? {
         for (i in 0 until CEX_RETRY_COUNT) {
             Thread.sleep(CEX_RETRY_DELAYS_MS[i])
@@ -571,7 +577,7 @@ class HedgedExecutionService(
                     amount.setScale(pair.cexBaseDecimals, RoundingMode.DOWN) else null
                 val quoteSize = if (cexSide == "BUY")
                     amount.multiply(expectedFillPrice).setScale(2, RoundingMode.HALF_UP) else null
-                return activeCex.placeMarketOrder(pair.cexTradingProductId, cexSide, baseSize, quoteSize, retryId, tradeType)
+                return activeCex.placeMarketOrder(pair.cexTradingProductId, cexSide, baseSize, quoteSize, retryId, tradeType, reduceOnly)
             } catch (e: Exception) {
                 log.warn("[HEDGE][{}] CEX retry {} falhou: {}", pair.id, i + 1, e.message)
             }
