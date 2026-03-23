@@ -6,6 +6,7 @@ import org.springframework.data.jpa.repository.Query
 import org.springframework.data.repository.query.Param
 import org.springframework.transaction.annotation.Transactional
 import java.math.BigDecimal
+import java.time.Instant
 import java.util.UUID
 
 interface HedgeEntryJpaRepository : JpaRepository<HedgeEntryJpaEntity, UUID> {
@@ -14,6 +15,12 @@ interface HedgeEntryJpaRepository : JpaRepository<HedgeEntryJpaEntity, UUID> {
 
     /** Busca posições por status. Usa índice parcial em status='OPEN'. */
     fun findByStatus(status: String): List<HedgeEntryJpaEntity>
+
+    /**
+     * Busca posições em CLOSING com createdAt anterior a [before].
+     * Usadas pelo ExitEngineService para recuperar CLOSING travados (stale timeout).
+     */
+    fun findByStatusAndCreatedAtBefore(status: String, before: Instant): List<HedgeEntryJpaEntity>
 
     /**
      * CAS atômico OPEN → CLOSING.

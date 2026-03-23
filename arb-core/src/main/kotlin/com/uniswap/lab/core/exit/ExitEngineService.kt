@@ -11,9 +11,11 @@ import com.uniswap.lab.core.service.TelegramNotifier
 import com.uniswap.lab.domain.hedge.HedgeEntry
 import com.uniswap.lab.domain.hedge.HedgeRepository
 import com.uniswap.lab.domain.hedge.HedgeStatus
+import com.uniswap.lab.domain.models.CexTradeType
 import com.uniswap.lab.domain.models.PairConfig
 import com.uniswap.lab.domain.models.TradeDirection
 import org.slf4j.LoggerFactory
+import org.springframework.beans.factory.annotation.Value
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Service
@@ -48,13 +50,19 @@ class ExitEngineService(
     private val hedgedExecution:    HedgedExecutionService,
     private val props:              ExitEngineProperties,
     private val telegram:           TelegramNotifier,
+    @Value("\${blockchain.gas-price-gwei:0.1}")
+    private val gasPriceGwei: Double = 0.1,
 ) {
     private val log = LoggerFactory.getLogger(ExitEngineService::class.java)
 
     companion object {
-        private val WEI_PER_ETH   = BigDecimal("1e18")
-        private val GAS_UNITS     = BigDecimal("200000")
-        private val GAS_PRICE_WEI = BigDecimal("100000000") // 0.1 gwei
+        private val WEI_PER_ETH = BigDecimal("1e18")
+        private val GAS_UNITS   = BigDecimal("200000")
+    }
+
+    /** Gas price em wei derivado da config YAML (mesmo valor usado por ArbEngine e HedgedExecutionService). */
+    private val gasPriceWei: BigDecimal by lazy {
+        BigDecimal(gasPriceGwei.toString()).multiply(BigDecimal("1000000000"))
     }
 
     @Scheduled(fixedDelayString = "\${arbitrage.exit.check-interval-ms:5000}")
@@ -67,6 +75,20 @@ class ExitEngineService(
     }
 
     private fun evaluateOpenPositions() {
+        // ── Recuperação de CLOSING travados (stale timeout) ────────────────────
+        // Uma posição em CLOSING por mais de staleClosingTimeoutMs provavelmente
+        // teve o processo reiniciado durante a execução. Reverte para OPEN para
+        // nova tentativa de fechamento no próximo ciclo.
+        val staleBefore = Instant.now().minusMillis(props.staleClosingTimeoutMs)
+        val staleClosing = hedgeRepo.findStaleClosing(staleBefore)
+        for (stale in staleClosing) {
+            log.warn(
+                "[EXIT-ENGINE][{}] Posição {} presa em CLOSING há mais de {}ms — revertendo para OPEN.",
+                stale.pair, stale.id.value, props.staleClosingTimeoutMs,
+            )
+            hedgeRepo.save(stale.copy(status = HedgeStatus.OPEN))
+        }
+
         val openEntries = hedgeRepo.findAllOpen()
         if (openEntries.isEmpty()) return
 
@@ -173,7 +195,7 @@ class ExitEngineService(
         )
 
         val exitSpreadUsd = exitSpreadPct.multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
-        val gasCostUsd    = GAS_UNITS.multiply(GAS_PRICE_WEI)
+        val gasCostUsd    = GAS_UNITS.multiply(gasPriceWei)
             .divide(WEI_PER_ETH.multiply(BigDecimal("1000000000")), 8, RoundingMode.HALF_UP)
             .multiply(exitDexPrice).setScale(4, RoundingMode.HALF_UP)
         val poolFeePct    = BigDecimal(pair.poolFee).divide(BigDecimal("1000000"), 8, RoundingMode.HALF_UP)

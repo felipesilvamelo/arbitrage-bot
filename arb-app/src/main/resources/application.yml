@@ -8,6 +8,12 @@ spring:
     username: ${DB_USER:arbbot}
     password: ${DB_PASSWORD:arbbot}
     driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: 20         # conexões simultâneas ao PostgreSQL
+      minimum-idle: 5               # pool mínimo em idle
+      connection-timeout: 3000      # ms antes de desistir de obter conexão
+      idle-timeout: 600000          # 10 min antes de fechar conexão idle
+      max-lifetime: 1800000         # 30 min — rotação de conexões longas
   jpa:
     hibernate:
       ddl-auto: validate
@@ -18,6 +24,17 @@ spring:
     enabled: true
     locations: classpath:db/migration
     baseline-on-migrate: true
+  task:
+    execution:
+      pool:
+        core-size: 10               # threads mínimas para @Async (listeners de eventos)
+        max-size: 50                # teto: evita criação ilimitada em picos de trades
+        queue-capacity: 200         # buffer de eventos antes de bloquear (CallerRunsPolicy)
+        keep-alive: 60s             # tempo até fechar threads ociosas acima do core
+      thread-name-prefix: "async-"
+    scheduling:
+      pool:
+        size: 5                     # threads para @Scheduled (exit engine, rebalance, heartbeat)
 
 blockchain:
   rpc-url:     ${BASE_RPC_URL:}   # https:// — também usado como wss:// para o feed DEX (scheme derivado)
@@ -66,12 +83,22 @@ arbitrage:
     min-exit-profit-usd: 0.50
     max-position-age-ms: 3600000
     stale-closing-timeout-ms: 60000
+    # Limite de perda acumulada por sessão em USD (null = desabilitado).
+    # Quando atingido, todos os engines entram em cooldown permanente até restart.
+    # Recomendação: 2-5% do capital operacional. Ex: $50k TVL → 1000.00
+    daily-loss-limit-usd: ${DAILY_LOSS_LIMIT_USD:}
+    # Máximo de posições PERP abertas simultaneamente em todos os pares.
+    max-concurrent-perp-positions: ${MAX_CONCURRENT_PERP_POSITIONS:5}
 
   exchanges:
     okx:
       enabled: true   # OKX é sempre a exchange primária; desabilitar remove todos os pares
     binance:
-      enabled: ${BINANCE_ENABLED:false}    # habilitar para usar Binance como CEX secundária
+      # Habilitar para usar Binance Futures (PERP) como CEX alternativa para ETH/USDC.
+      # V16 migration: insere BINANCE/ETHUSDT/PERP em pair_cex_configs para ETH/USDC.
+      # Requer: BINANCE_API_KEY + BINANCE_SECRET_KEY (Futures API Key com permissão de Trade).
+      # Nota: use API Key criada em Binance Futures (não na conta Spot).
+      enabled: ${BINANCE_ENABLED:false}
       api-key:    ${BINANCE_API_KEY:}
       secret-key: ${BINANCE_SECRET_KEY:}
 

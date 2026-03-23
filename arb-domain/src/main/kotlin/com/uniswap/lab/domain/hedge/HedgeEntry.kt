@@ -11,13 +11,18 @@ import java.time.Instant
  * Transições válidas:
  *   OPEN → CLOSING  (ExitEngineService.evaluate() via CAS atômico)
  *   CLOSING → CLOSED (closeHedgePosition() após confirmação de ambas as pernas)
+ *   OPEN → ORPHAN   (HedgedExecutionService: DEX confirmado, CEX nunca preenchida após retries)
  *   OPEN → CLOSED   (reconciliação de órfão no startup — ignora CLOSING)
+ *
+ * ORPHAN: posição onde a leg DEX confirmou on-chain mas a leg CEX falhou completamente
+ * (esgotou todos os retries). Requer intervenção manual ou reconciliação.
+ * O ExitEngineService ignora entradas ORPHAN — não tenta fechar via ordem inversa.
  *
  * A transição OPEN → CLOSING é a trava de idempotência: garante que apenas
  * uma instância do scheduler fecha a posição, mesmo em caso de restart rápido
  * entre o SET CLOSING e a execução das ordens.
  */
-enum class HedgeStatus { OPEN, CLOSING, CLOSED }
+enum class HedgeStatus { OPEN, CLOSING, CLOSED, ORPHAN }
 
 data class HedgeEntry(
     val id: HedgeEntryId,
@@ -82,6 +87,9 @@ data class HedgeEntry(
     )
 
     fun markClosing(): HedgeEntry = copy(status = HedgeStatus.CLOSING)
+
+    /** Marca como órfã: leg DEX confirmou on-chain, mas leg CEX esgotou todos os retries sem fill. */
+    fun markOrphan(): HedgeEntry = copy(status = HedgeStatus.ORPHAN, resolvedAt = Instant.now())
 
     fun close(
         exitDexPrice: BigDecimal,

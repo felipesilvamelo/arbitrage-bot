@@ -73,6 +73,18 @@ open class ArbEngine(
      * Injetado pelo [com.uniswap.lab.app.config.PairEngineConfig] quando há pares PERP ativos.
      */
     private val fundingRateService: CexFundingRateService? = null,
+    /**
+     * Limite de perda acumulada por sessão em USD.
+     * Quando sessionNetPnl < -dailyLossLimitUsd, o engine entra em cooldown permanente.
+     * null = desabilitado. Configurado via arbitrage.exit.daily-loss-limit-usd no YAML.
+     */
+    private val dailyLossLimitUsd: BigDecimal? = null,
+    /**
+     * Número máximo de posições PERP abertas simultaneamente.
+     * Novos trades PERP são rejeitados quando hedged.openPerpCount() >= maxConcurrentPerpPositions.
+     * Leitura sem I/O: O(1). Configurado via arbitrage.exit.max-concurrent-perp-positions no YAML.
+     */
+    private val maxConcurrentPerpPositions: Int = 5,
 ) {
     private val log = LoggerFactory.getLogger(this::class.java)
 
@@ -95,6 +107,11 @@ open class ArbEngine(
     @Volatile private var sessionReportedPnl         = BigDecimal.ZERO
     @Volatile private var sessionRealPnlCheckCount   = 0
     private val REAL_PNL_CHECK_WINDOW                = 10
+
+    // Kill-switch de perda acumulada por sessão.
+    // Acumula netProfitUsd de trades bem-sucedidos. Negativo = prejuízo de sessão.
+    // Nunca reseta (intencionalmente) — requer restart para retomar após kill.
+    @Volatile private var sessionNetPnl = BigDecimal.ZERO
 
     // Timestamps de rate-limit para cada motivo de skip genérico (NO_CEX_PRICE, etc.)
     private val lastSkipLogTimes = ConcurrentHashMap<String, Long>()
@@ -131,6 +148,24 @@ open class ArbEngine(
 
     fun evaluate() {
         val now = System.currentTimeMillis()
+
+        // ── Kill-switch: limite de perda por sessão ────────────────────────────
+        // Verificado antes do cooldown para garantir que permanece inativo mesmo
+        // após o cooldownUntil expirar. Requer restart manual para retomar.
+        if (dailyLossLimitUsd != null && sessionNetPnl < dailyLossLimitUsd.negate()) {
+            if (now >= cooldownUntil) {
+                log.error(
+                    "[KILL-SWITCH][{}] Limite de perda de sessão atingido: acumulado=\${} limite=\${}. " +
+                    "Bot pausado — reinicie para retomar.",
+                    pair.id,
+                    sessionNetPnl.setScale(2, RoundingMode.HALF_UP),
+                    dailyLossLimitUsd.setScale(2, RoundingMode.HALF_UP),
+                )
+                cooldownUntil = Long.MAX_VALUE / 2  // cooldown efetivamente permanente
+            }
+            return
+        }
+
         if (now < cooldownUntil) return
         if (now - lastTradeTime < cooldownBetweenTradesMs) return
 
@@ -393,6 +428,17 @@ open class ArbEngine(
             latencyMs      = latencyMs,
         )
 
+        // ── Guard: limite de posições PERP simultâneas ────────────────────────
+        // Leitura O(1) via contador atômico em HedgedExecutionService — sem I/O.
+        if (winnerTradeType == CexTradeType.PERP && hedged.openPerpCount() >= maxConcurrentPerpPositions) {
+            logSkipIfDue(
+                "MAX_PERP_POSITIONS",
+                "limite de $maxConcurrentPerpPositions posições PERP atingido " +
+                "(abertas: ${hedged.openPerpCount()}) — aguardando ExitEngine fechar posições existentes",
+            )
+            return
+        }
+
         if (!checkCexBalance(direction, effectiveTradeSizeBase, cexAsk, winnerTradeType)) {
             log.warn("[{}] CEX sem saldo suficiente — trade pulado.", pair.id)
             return
@@ -500,6 +546,8 @@ open class ArbEngine(
             when {
                 hedgeResult.success && !hedgeResult.splitFill -> {
                     if (direction == TradeDirection.DEX_SELL) sellReverts = 0 else buyReverts = 0
+                    // Acumula P&L de sessão para o kill-switch de perda
+                    sessionNetPnl = sessionNetPnl.add(hedgeResult.netProfitUsd ?: BigDecimal.ZERO)
                     pairInventory.refreshBalances()
                     log.info("[{}] lockedSpread={}%  net=\${}  cexOrder={}",
                         pair.id, hedgeResult.lockedSpreadPct,
