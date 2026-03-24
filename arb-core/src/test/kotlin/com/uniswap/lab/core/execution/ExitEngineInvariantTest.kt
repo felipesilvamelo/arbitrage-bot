@@ -86,6 +86,7 @@ class ExitEngineInvariantTest {
             return null
         }
         override fun addFundingFee(id: HedgeEntryId, fee: BigDecimal): BigDecimal? = null
+        override fun findAllOrphan(): List<HedgeEntry> = emptyList()
 
         fun reset() {
             savedEntries.clear()
@@ -493,5 +494,21 @@ class ExitEngineInvariantTest {
         assertThat(TradeDirection.DEX_SELL.inverse()).isEqualTo(TradeDirection.DEX_BUY)
         assertThat(TradeDirection.DEX_BUY.inverse().inverse()).isEqualTo(TradeDirection.DEX_BUY)
         assertThat(TradeDirection.DEX_SELL.inverse().inverse()).isEqualTo(TradeDirection.DEX_SELL)
+    }
+
+    // ─── Invariante 15: staleClosingTimeoutMs é >= 300s ──────────────────────
+
+    @Test
+    fun `Invariante 15 - staleClosingTimeoutMs default e 300 segundos`() {
+        val defaultProps = ExitEngineProperties()
+        assertThat(defaultProps.staleClosingTimeoutMs).isGreaterThanOrEqualTo(300_000L)
+    }
+
+    // ─── Invariante 16: self-arb threshold padrão é 0.5% ─────────────────────
+
+    @Test
+    fun `Invariante 16 - DEFAULT_SELF_ARB_THRESHOLD e 0_5 pct`() {
+        assertThat(HedgedExecutionService.DEFAULT_SELF_ARB_THRESHOLD)
+            .isEqualByComparingTo(BigDecimal("0.005"))
     }
 }

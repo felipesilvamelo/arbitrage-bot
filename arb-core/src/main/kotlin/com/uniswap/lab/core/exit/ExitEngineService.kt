@@ -59,6 +59,14 @@ class ExitEngineService(
 ) {
     private val log = LoggerFactory.getLogger(ExitEngineService::class.java)
 
+    /**
+     * Contador de reversões stale CLOSING → OPEN por posição.
+     * Se uma posição já foi revertida 2×, provavelmente a tx DEX foi minerada
+     * mas o receipt polling falhou. Marca como ORPHAN em vez de OPEN para
+     * evitar loop de re-execução DEX (double-close).
+     */
+    private val staleRevertCount = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
     companion object {
         private val WEI_PER_ETH = BigDecimal("1e18")
         private val GAS_UNITS   = BigDecimal("200000")
@@ -87,15 +95,38 @@ class ExitEngineService(
         // ── Recuperação de CLOSING travados (stale timeout) ────────────────────
         // Uma posição em CLOSING por mais de staleClosingTimeoutMs provavelmente
         // teve o processo reiniciado durante a execução. Reverte para OPEN para
-        // nova tentativa de fechamento no próximo ciclo.
+        // nova tentativa de fechamento — MAS limita a 2 reversões por posição.
+        // Após 2 reversões, marca como ORPHAN para evitar double-close:
+        // se a tx DEX de saída foi minerada mas o receipt polling falhou,
+        // reverter para OPEN causaria execução de SEGUNDA tx DEX (loop destrutivo).
         val staleBefore = Instant.now().minusMillis(props.staleClosingTimeoutMs)
         val staleClosing = hedgeRepo.findStaleClosing(staleBefore)
         for (stale in staleClosing) {
-            log.warn(
-                "[EXIT-ENGINE][{}] Posição {} presa em CLOSING há mais de {}ms — revertendo para OPEN.",
-                stale.pair, stale.id.value, props.staleClosingTimeoutMs,
-            )
-            hedgeRepo.save(stale.copy(status = HedgeStatus.OPEN))
+            val key = stale.id.value.toString()
+            val reverts = staleRevertCount.merge(key, 1, Int::plus) ?: 1
+            if (reverts > 2) {
+                log.error(
+                    "[EXIT-ENGINE][{}] Posição {} presa em CLOSING após {} reversões — " +
+                    "provável double-close. Marcando como ORPHAN para intervenção manual.",
+                    stale.pair, stale.id.value, reverts,
+                )
+                hedgeRepo.save(stale.copy(status = HedgeStatus.ORPHAN))
+                telegram.sendTradeNotification(
+                    side     = "STALE_CLOSING_ORPHAN[${stale.pair}]",
+                    amount   = stale.sizeBase,
+                    deltaUsd = BigDecimal.ZERO,
+                    totalUsd = BigDecimal.ZERO,
+                    txHash   = "id=${stale.id.value}",
+                )
+                staleRevertCount.remove(key)
+            } else {
+                log.warn(
+                    "[EXIT-ENGINE][{}] Posição {} presa em CLOSING há mais de {}ms — " +
+                    "revertendo para OPEN (tentativa {}/2).",
+                    stale.pair, stale.id.value, props.staleClosingTimeoutMs, reverts,
+                )
+                hedgeRepo.save(stale.copy(status = HedgeStatus.OPEN))
+            }
         }
 
         val openEntries = hedgeRepo.findAllOpen()

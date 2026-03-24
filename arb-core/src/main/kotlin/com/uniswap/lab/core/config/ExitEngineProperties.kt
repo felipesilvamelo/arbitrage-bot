@@ -34,10 +34,11 @@ data class ExitEngineProperties(
     /**
      * Timeout para posições presas em CLOSING (ms).
      * Reverte para OPEN para nova tentativa de fechamento.
-     * Default: 60s — uma posição que ficou em CLOSING sem resolver em 60s
-     * provavelmente teve o processo reiniciado no meio da execução.
+     * Default: 300s (5 min) — conservador para evitar double-close quando
+     * a tx DEX foi minerada mas o receipt polling falhou (RPC instável).
+     * Uma tx DEX pode levar até 75s (45s call + 30s receipt polling).
      */
-    var staleClosingTimeoutMs: Long = 60_000L,
+    var staleClosingTimeoutMs: Long = 300_000L,
 
     /**
      * Limite de perda acumulada por sessão (desde o último restart) em USD.

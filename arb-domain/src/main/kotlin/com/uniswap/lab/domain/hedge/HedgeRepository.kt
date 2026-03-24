@@ -43,4 +43,7 @@ interface HedgeRepository {
      * @return novo acumulado após adição, ou null se a entrada não existe
      */
     fun addFundingFee(id: HedgeEntryId, fee: BigDecimal): BigDecimal?
+
+    /** Busca todas as posições com status ORPHAN. Usado pelo OrphanWatchdogService. */
+    fun findAllOrphan(): List<HedgeEntry>
 }

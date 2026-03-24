@@ -57,6 +57,7 @@ class AltArbEngine(
     fundingRateService:      CexFundingRateService? = null,
     dailyLossLimitUsd:       BigDecimal?            = null,
     maxConcurrentPerpPositions: Int                 = 5,
+    gasPriceOracle:          com.uniswap.lab.core.blockchain.GasPriceOracle? = null,
 ) : ArbEngine(
     pair                       = pair,
     execution                  = execution,
@@ -79,6 +80,7 @@ class AltArbEngine(
     fundingRateService         = fundingRateService,
     dailyLossLimitUsd          = dailyLossLimitUsd,
     maxConcurrentPerpPositions = maxConcurrentPerpPositions,
+    gasPriceOracle             = gasPriceOracle,
 ) {
 
     /**
