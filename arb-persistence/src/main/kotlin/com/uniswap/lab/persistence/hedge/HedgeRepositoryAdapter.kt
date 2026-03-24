@@ -53,4 +53,7 @@ class HedgeRepositoryAdapter(private val jpa: HedgeEntryJpaRepository) : HedgeRe
         if (updated == 0) return null
         return jpa.findById(id.value).orElse(null)?.accumulatedFundingFees
     }
+
+    override fun findAllOrphan(): List<HedgeEntry> =
+        jpa.findByStatus(HedgeStatus.ORPHAN.name).map { it.toDomain() }
 }

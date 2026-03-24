@@ -8,6 +8,7 @@ import com.uniswap.lab.cex.CexFundingRateService
 import com.uniswap.lab.cex.CexInventoryService
 import com.uniswap.lab.cex.CexTradeClient
 import com.uniswap.lab.cex.OrderBookDepth
+import com.uniswap.lab.core.blockchain.GasPriceOracle
 import com.uniswap.lab.core.blockchain.WalletManager
 import com.uniswap.lab.core.config.ArbitrageDefaults
 import com.uniswap.lab.core.config.ArbitrageLoggingConfig
@@ -84,6 +85,7 @@ class PairEngineConfig(
     private val exchangeProperties: ExchangeProperties,
     private val fundingRateService: CexFundingRateService,
     private val exitProps: ExitEngineProperties,
+    private val gasPriceOracle: GasPriceOracle,
     @Value("\${arbitrage.max-consecutive-reverts:5}")
     private val maxReverts: Int,
     @Value("\${arbitrage.cooldown-minutes:5}")
@@ -256,6 +258,7 @@ class PairEngineConfig(
                 fundingRateService         = fundingRateService,
                 dailyLossLimitUsd          = exitProps.dailyLossLimitUsd,
                 maxConcurrentPerpPositions = exitProps.maxConcurrentPerpPositions,
+                gasPriceOracle             = gasPriceOracle,
             ) else AltArbEngine(
                 pair                       = pair,
                 execution                  = execution,
@@ -278,6 +281,7 @@ class PairEngineConfig(
                 fundingRateService         = fundingRateService,
                 dailyLossLimitUsd          = exitProps.dailyLossLimitUsd,
                 maxConcurrentPerpPositions = exitProps.maxConcurrentPerpPositions,
+                gasPriceOracle             = gasPriceOracle,
             )
 
             // Thread dedicada por par: garante que o nome do thread nos logs

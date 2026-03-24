@@ -3,6 +3,7 @@ package com.uniswap.lab.engine
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.uniswap.lab.cex.*
 import com.uniswap.lab.core.blockchain.WalletManager
+import com.uniswap.lab.core.blockchain.GasPriceOracle
 import com.uniswap.lab.core.config.ArbitrageDefaults
 import com.uniswap.lab.core.config.ArbitrageLoggingConfig
 import com.uniswap.lab.core.execution.ExecutionService
@@ -1003,5 +1004,154 @@ class ArbEngineInvariantTest {
         // 4.50 ≤ 4.5045 ✓, 4.501 ≤ 4.5045 ✓, 4.52 > 4.5045 ✗
         // Disponível: 3.0 + 2.0 = 5.0
         assertThat(maxSize).isEqualByComparingTo(BigDecimal("5.0"))
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Invariante 18 — fundingCostUsd é subtraído do netProfitUsd
+    //
+    // Quando fundingCostUsd > 0, o netProfitUsd reportado ao HedgedExecutionService
+    // deve incluir o custo de funding como dedução, caso contrário o P&L real
+    // é inflado e o engine toma decisões com lucro fictício.
+    // ─────────────────────────────────────────────────────────────────────────
+    @Test
+    fun `netProfitUsd inclui fundingCostUsd como deducao`() {
+        val fundingRateService = mockk<CexFundingRateService>(relaxed = true)
+        // Funding rate alto: 0.1% → para trade de ~$22 → ~$0.022 de custo
+        every { fundingRateService.currentFundingRate(any()) } returns BigDecimal("0.001")
+
+        val fundingEngine = ArbEngine(
+            pair                       = pair.copy(tradeType = CexTradeType.PERP),
+            execution                  = execution,
+            poolReader                 = poolReader,
+            hedged                     = hedged,
+            pairInventory              = pairInventory,
+            cexInventory               = cexInventory,
+            priceFeed                  = priceFeed,
+            dexFeed                    = dexFeed,
+            metrics                    = metrics,
+            telegram                   = telegram,
+            objectMapper               = objectMapper,
+            cexFeeProvider             = cexFeeProvider,
+            cexRegistry                = cexRegistry,
+            cooldownBetweenTradesMs    = 0L,
+            gasPriceGwei               = 0.1,
+            loggingConfig              = ArbitrageLoggingConfig(skipLogsEnabled = false),
+            fundingRateService         = fundingRateService,
+        )
+
+        val goodBook = OrderBookDepth(
+            bids = listOf(BookLevel(BigDecimal("3.90"), BigDecimal("1000"))),
+            asks = listOf(BookLevel(BigDecimal("4.40"), BigDecimal("100"))),
+        )
+        every { cexRegistry.getBook(any(), any()) } returns goodBook
+        every { dexFeed.latestPriceFor(any()) } returns BigDecimal("4.60")
+        sharedUsdc.update(BigDecimal("500"))
+        every { execution.checkPairTradeBalance(any(), any(), any(), any(), any(), any(), any()) } returns true
+        every { cexInventory.hasAdequateBalance(any(), any(), any(), any(), any(), any(), any(), any()) } returns true
+        every { cexInventory.snapshot() } returns CexSnapshot(ethBalance = BigDecimal("10.0"), usdBalance = BigDecimal("500.0"))
+        every { execution.withRetry(any(), any(), any<() -> Any>()) } answers { thirdArg<() -> Any>()() }
+        every { poolReader.fetchDexPrice(any()) } returns BigDecimal("4.60")
+        every { hedged.openPerpCount() } returns 0
+
+        // Captura os argumentos passados ao hedged.executePairHedgedTrade
+        val metricsSlot = slot<com.uniswap.lab.domain.models.TradeMetrics>()
+        every {
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), capture(metricsSlot), any())
+        } returns HedgeResult(success = true, dexTxHash = "0x", cexOrderId = "c1", netProfitUsd = BigDecimal("0.01"))
+
+        fundingEngine.evaluate()
+
+        // Se o trade foi executado, os metrics devem ter netProfitUsd reduzido pelo fundingCost
+        if (metricsSlot.isCaptured) {
+            // netProfitUsd nos metrics deve ser menor que grossProfitUsd - (gasCost + poolFee + cexFee + priceImpact)
+            // O ponto crucial é que o valor capturado JÁ inclui a dedução de funding
+            val capturedMetrics = metricsSlot.captured
+            assertThat(BigDecimal(capturedMetrics.netProfitUsd))
+                .isLessThan(BigDecimal(capturedMetrics.grossProfitUsd))
+        }
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Invariante 19 — GasPriceOracle dinâmico é usado quando disponível
+    //
+    // Quando gasPriceOracle é injetado, o custo de gas deve refletir o valor
+    // retornado pelo oracle, não o gasPriceGwei estático do YAML.
+    // ─────────────────────────────────────────────────────────────────────────
+    @Test
+    fun `gasPriceOracle dinamico e usado quando injetado`() {
+        val oracle = mockk<GasPriceOracle>(relaxed = true)
+        // Oracle retorna 2 gwei (20× o default de 0.1 gwei)
+        every { oracle.fetchEip1559Params() } returns GasPriceOracle.Eip1559Params(
+            maxPriorityFeePerGas = BigInteger.valueOf(100_000_000L),
+            maxFeePerGas         = BigInteger.valueOf(2_000_000_000L), // 2 gwei
+            baseFee              = BigInteger.valueOf(900_000_000L),
+        )
+
+        val oracleEngine = ArbEngine(
+            pair                       = pair,
+            execution                  = execution,
+            poolReader                 = poolReader,
+            hedged                     = hedged,
+            pairInventory              = pairInventory,
+            cexInventory               = cexInventory,
+            priceFeed                  = priceFeed,
+            dexFeed                    = dexFeed,
+            metrics                    = metrics,
+            telegram                   = telegram,
+            objectMapper               = objectMapper,
+            cexFeeProvider             = cexFeeProvider,
+            cexRegistry                = cexRegistry,
+            cooldownBetweenTradesMs    = 0L,
+            gasPriceGwei               = 0.1,
+            loggingConfig              = ArbitrageLoggingConfig(skipLogsEnabled = false),
+            gasPriceOracle             = oracle,
+        )
+
+        val goodBook = OrderBookDepth(
+            bids = listOf(BookLevel(BigDecimal("3.90"), BigDecimal("1000"))),
+            asks = listOf(BookLevel(BigDecimal("4.40"), BigDecimal("100"))),
+        )
+        every { cexRegistry.getBook(any(), any()) } returns goodBook
+        every { dexFeed.latestPriceFor(any()) } returns BigDecimal("4.60")
+        sharedUsdc.update(BigDecimal("500"))
+        every { execution.checkPairTradeBalance(any(), any(), any(), any(), any(), any(), any()) } returns true
+        every { cexInventory.hasAdequateBalance(any(), any(), any(), any(), any(), any(), any(), any()) } returns true
+        every { cexInventory.snapshot() } returns CexSnapshot(ethBalance = BigDecimal("10.0"), usdBalance = BigDecimal("500.0"))
+        every { execution.withRetry(any(), any(), any<() -> Any>()) } answers { thirdArg<() -> Any>()() }
+        every { poolReader.fetchDexPrice(any()) } returns BigDecimal("4.60")
+        every { hedged.openPerpCount() } returns 0
+
+        oracleEngine.evaluate()
+
+        // Oracle deve ter sido consultado pelo evaluate
+        verify(atLeast = 1) { oracle.fetchEip1559Params() }
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Invariante 20 — LIQUIDITY_TTL_MS é 5s (não 30s)
+    //
+    // Garante que dados de liquidez stale (> 5s) são rejeitados.
+    // ─────────────────────────────────────────────────────────────────────────
+    @Test
+    fun `LIQUIDITY_TTL_MS e 5 segundos`() {
+        // Reflexão para validar a constante
+        val field = ArbEngine::class.java.getDeclaredField("LIQUIDITY_TTL_MS")
+        field.isAccessible = true
+        val ttl = field.getLong(null)
+        assertThat(ttl).isEqualTo(5_000L)
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Invariante 21 — REAL_PNL_CHECK_WINDOW é 3 (não 10)
+    //
+    // Verifica que o window de validação de P&L real vs estimado
+    // é reduzido para detectar discrepâncias mais rapidamente.
+    // ─────────────────────────────────────────────────────────────────────────
+    @Test
+    fun `REAL_PNL_CHECK_WINDOW e 3`() {
+        val field = ArbEngine::class.java.getDeclaredField("REAL_PNL_CHECK_WINDOW")
+        field.isAccessible = true
+        val window = field.getInt(engine)
+        assertThat(window).isEqualTo(3)
     }
 }

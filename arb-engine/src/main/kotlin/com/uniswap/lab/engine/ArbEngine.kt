@@ -85,6 +85,12 @@ open class ArbEngine(
      * Leitura sem I/O: O(1). Configurado via arbitrage.exit.max-concurrent-perp-positions no YAML.
      */
     private val maxConcurrentPerpPositions: Int = 5,
+    /**
+     * Oracle dinâmico de gas price (EIP-1559) para cálculo preciso de custo de gas.
+     * Quando presente, sobrepõe o [gasPriceGwei] estático do YAML.
+     * null = usa [gasPriceGwei] como fallback (retrocompatível).
+     */
+    private val gasPriceOracle: com.uniswap.lab.core.blockchain.GasPriceOracle? = null,
 ) {
     private val log = LoggerFactory.getLogger(this::class.java)
 
@@ -106,12 +112,12 @@ open class ArbEngine(
     // Circuit breaker de P&L real — detecta lucros fictícios acumulados
     @Volatile private var sessionReportedPnl         = BigDecimal.ZERO
     @Volatile private var sessionRealPnlCheckCount   = 0
-    private val REAL_PNL_CHECK_WINDOW                = 10
+    private val REAL_PNL_CHECK_WINDOW                = 3
 
     // Kill-switch de perda acumulada por sessão.
     // Acumula netProfitUsd de trades bem-sucedidos. Negativo = prejuízo de sessão.
     // Nunca reseta (intencionalmente) — requer restart para retomar após kill.
-    @Volatile private var sessionNetPnl = BigDecimal.ZERO
+    private val sessionNetPnl = java.util.concurrent.atomic.AtomicReference(BigDecimal.ZERO)
 
     // Timestamps de rate-limit para cada motivo de skip genérico (NO_CEX_PRICE, etc.)
     private val lastSkipLogTimes = ConcurrentHashMap<String, Long>()
@@ -119,15 +125,22 @@ open class ArbEngine(
     @Volatile private var cachedLiquidity:      BigInteger? = null
     @Volatile private var liquidityFetchedAtMs: Long        = 0L
 
-    private val gasPrice: BigInteger =
+    private val fallbackGasPrice: BigInteger =
         BigDecimal(gasPriceGwei.toString()).multiply(BigDecimal("1000000000")).toBigInteger()
+
+    /** Gas price dinâmico: prioriza oracle, fallback para config YAML. */
+    private fun currentGasPriceWei(): BigInteger = try {
+        gasPriceOracle?.fetchEip1559Params()?.effectiveGasPriceWei ?: fallbackGasPrice
+    } catch (e: Exception) {
+        fallbackGasPrice
+    }
 
     companion object {
         private val GAS_ESTIMATE = ExecutionService.GAS_ESTIMATE
         private val WEI_PER_ETH = BigDecimal("1e18")
         private val HUNDRED     = BigDecimal("100")
 
-        private const val LIQUIDITY_TTL_MS = 30_000L
+        private const val LIQUIDITY_TTL_MS = 5_000L
 
         /** Buffer padrão de saldo CEX quando o par não define cexBalanceBufferPct. */
         val DEFAULT_CEX_BALANCE_BUFFER = BigDecimal("1.005")
@@ -152,13 +165,13 @@ open class ArbEngine(
         // ── Kill-switch: limite de perda por sessão ────────────────────────────
         // Verificado antes do cooldown para garantir que permanece inativo mesmo
         // após o cooldownUntil expirar. Requer restart manual para retomar.
-        if (dailyLossLimitUsd != null && sessionNetPnl < dailyLossLimitUsd.negate()) {
+        if (dailyLossLimitUsd != null && sessionNetPnl.get() < dailyLossLimitUsd.negate()) {
             if (now >= cooldownUntil) {
                 log.error(
                     "[KILL-SWITCH][{}] Limite de perda de sessão atingido: acumulado=\${} limite=\${}. " +
                     "Bot pausado — reinicie para retomar.",
                     pair.id,
-                    sessionNetPnl.setScale(2, RoundingMode.HALF_UP),
+                    sessionNetPnl.get().setScale(2, RoundingMode.HALF_UP),
                     dailyLossLimitUsd.setScale(2, RoundingMode.HALF_UP),
                 )
                 cooldownUntil = Long.MAX_VALUE / 2  // cooldown efetivamente permanente
@@ -361,7 +374,7 @@ open class ArbEngine(
 
         // Gas é pago em ETH na Base L2 — usar preço ETH, não preço do token base
         val ethPriceUsd = resolveEthPriceForGas(cexMidPrice) ?: return
-        val gasCostUsd = BigDecimal(GAS_ESTIMATE.multiply(gasPrice))
+        val gasCostUsd = BigDecimal(GAS_ESTIMATE.multiply(currentGasPriceWei()))
             .divide(WEI_PER_ETH, 18, RoundingMode.HALF_UP)
             .multiply(ethPriceUsd).setScale(4, RoundingMode.HALF_UP)
 
@@ -412,6 +425,7 @@ open class ArbEngine(
             .multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
         val netProfitUsd   = profitUsd
             .subtract(poolFeeUsd).subtract(gasCostUsd).subtract(cexFeeUsd).subtract(priceImpactUsd)
+            .subtract(fundingCostUsd)
             .setScale(4, RoundingMode.HALF_UP)
 
         if (netProfitUsd < minNetProfit) {
@@ -546,8 +560,8 @@ open class ArbEngine(
             when {
                 hedgeResult.success && !hedgeResult.splitFill -> {
                     if (direction == TradeDirection.DEX_SELL) sellReverts = 0 else buyReverts = 0
-                    // Acumula P&L de sessão para o kill-switch de perda
-                    sessionNetPnl = sessionNetPnl.add(hedgeResult.netProfitUsd ?: BigDecimal.ZERO)
+                    // Acumula P&L de sessão para o kill-switch de perda (atomic para thread-safety)
+                    sessionNetPnl.updateAndGet { it.add(hedgeResult.netProfitUsd ?: BigDecimal.ZERO) }
                     pairInventory.refreshBalances()
                     log.info("[{}] lockedSpread={}%  net=\${}  cexOrder={}",
                         pair.id, hedgeResult.lockedSpreadPct,

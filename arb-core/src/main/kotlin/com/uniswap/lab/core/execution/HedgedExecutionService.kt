@@ -84,7 +84,7 @@ class HedgedExecutionService(
         private const val CEX_RETRY_COUNT = 3
         private val CEX_RETRY_DELAYS_MS   = longArrayOf(100L, 300L, 900L)
         /** Threshold padrão de self-arb quando o par não define selfArbThresholdPct. */
-        val DEFAULT_SELF_ARB_THRESHOLD    = BigDecimal("0.02")
+        val DEFAULT_SELF_ARB_THRESHOLD    = BigDecimal("0.005")
     }
 
     private val GAS_PRICE: BigInteger by lazy {
@@ -429,6 +429,8 @@ class HedgedExecutionService(
         val (bid, ask) = try {
             activeCex.getBestBidAsk(pair.cexTradingProductId)
         } catch (e: Exception) {
+            log.warn("[HEDGE][{}] Self-arb check falhou (getBestBidAsk): {} — assumindo não-detectado",
+                pair.id, e.message)
             return false
         }
 

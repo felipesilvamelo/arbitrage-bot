@@ -19,10 +19,10 @@ import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 
 /**
- * Feed de order book (profundidade 5 níveis) via WebSocket público da Binance.
+ * Feed de order book (profundidade 20 níveis) via WebSocket público da Binance.
  *
- * - Stream: `<symbol>@depth5@100ms` — 5 melhores Bids e 5 melhores Asks, atualizado a 100ms.
- * - Protocolo Binance: cada frame é snapshot completo (sem updates incrementais no depth5).
+ * - Stream: `<symbol>@depth20@100ms` — 20 melhores Bids e 20 melhores Asks, atualizado a 100ms.
+ * - Protocolo Binance: cada frame é snapshot completo (sem updates incrementais no depth20).
  * - Stale guard: [getOrderBook] retorna null se o último update tiver > [STALE_TIMEOUT_MS].
  * - Reconexão automática com backoff exponencial (5s → 60s).
  *
@@ -67,10 +67,10 @@ class BinanceOrderBookFeed(
     fun connect() {
         if (symbols.isEmpty() || shuttingDown) return
 
-        // Binance combined stream: /stream?streams=uni@depth5@100ms/link@depth5@100ms
-        val streamParam = symbols.joinToString("/") { "${it.lowercase()}@depth5@100ms" }
+        // Binance combined stream: /stream?streams=uni@depth20@100ms/link@depth20@100ms
+        val streamParam = symbols.joinToString("/") { "${it.lowercase()}@depth20@100ms" }
         val url = if (symbols.size == 1)
-            "$BASE_WS_URL/${symbols[0].lowercase()}@depth5@100ms"
+            "$BASE_WS_URL/${symbols[0].lowercase()}@depth20@100ms"
         else
             "wss://stream.binance.com:9443/stream?streams=$streamParam"
 
@@ -94,7 +94,7 @@ class BinanceOrderBookFeed(
                     // Extrair symbol do stream name ou do campo "s" no payload
                     val streamName = node["stream"]?.asText()
                     val symbol = if (streamName != null) {
-                        // "uniusdt@depth5@100ms" → "UNIUSDT"
+                        // "uniusdt@depth20@100ms" → "UNIUSDT"
                         streamName.substringBefore("@").uppercase()
                     } else {
                         // Single stream: usar o único symbol registrado

@@ -21,9 +21,9 @@ import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 
 /**
- * Feed de order book (profundidade 5 níveis) via WebSocket público da OKX.
+ * Feed de order book (profundidade completa) via WebSocket público da OKX.
  *
- * - Canal "books5": 5 melhores Bids e 5 melhores Asks por instrumento.
+ * - Canal "books": até 400 níveis de Bids e Asks por instrumento.
  * - Protocolo OKX: primeiro frame = snapshot completo (action="snapshot");
  *   frames seguintes = updates incrementais (action="update") aplicados ao cache.
  * - Keep-alive: ping a cada 25s (padrão OKX — timeout em ~30s sem ping).
@@ -86,7 +86,7 @@ class OkxOrderBookFeed(
 
             override fun onOpen(ws: WebSocket, response: Response) {
                 reconnectAttempt = 0
-                val args = subscribedProducts.map { mapOf("channel" to "books5", "instId" to it) }
+                val args = subscribedProducts.map { mapOf("channel" to "books", "instId" to it) }
                 val subscribeMsg = mapper.writeValueAsString(mapOf("op" to "subscribe", "args" to args))
                 ws.send(subscribeMsg)
                 log.info("[ORDER BOOK FEED] OKX WebSocket conectado — inscrito em {}", subscribedProducts)
@@ -109,7 +109,7 @@ class OkxOrderBookFeed(
                     val bids = parseBookLevels(dataNode["bids"])
                     val asks = parseBookLevels(dataNode["asks"])
 
-                    // OKX books5 não envia updates incrementais — cada frame é snapshot completo
+                    // OKX books: canal full-depth com updates incrementais
                     books[instId]     = OrderBookDepth(bids = bids, asks = asks)
                     lastUpdateMs[instId] = System.currentTimeMillis()
                 } catch (ex: Exception) {
