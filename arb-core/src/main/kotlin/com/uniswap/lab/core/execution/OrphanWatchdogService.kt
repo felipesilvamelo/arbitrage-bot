@@ -146,8 +146,27 @@ class OrphanWatchdogService(
         return try {
             val cexResult = client.getOrderByClientId(cexOrderId, entry.pair)
             if (cexResult != null && cexResult.filled) {
-                // Late fill detectado! A CEX preencheu a ordem após o timeout de polling.
-                // Marca como RESOLVED — a posição está de facto hedgeada.
+                // Late fill detectado! Verifica se fill size cobre a posição.
+                if (cexResult.filledSize < entry.sizeBase) {
+                    log.error(
+                        "[ORPHAN-WATCHDOG] PARTIAL FILL — ORPHAN {} CEX order {} preencheu apenas " +
+                        "{}/{} ({}%). Posição NÃO totalmente hedgeada — mantendo como ORPHAN para intervenção manual.",
+                        entry.id.value, cexResult.orderId,
+                        cexResult.filledSize.setScale(6, RoundingMode.HALF_UP),
+                        entry.sizeBase.setScale(6, RoundingMode.HALF_UP),
+                        cexResult.filledSize.divide(entry.sizeBase, 4, RoundingMode.HALF_UP)
+                            .multiply(BigDecimal("100")).setScale(1, RoundingMode.HALF_UP),
+                    )
+                    telegram.sendTradeNotification(
+                        side     = "ORPHAN_PARTIAL_FILL[${entry.pair}]",
+                        amount   = cexResult.filledSize.setScale(6, RoundingMode.HALF_UP),
+                        deltaUsd = BigDecimal.ZERO,
+                        totalUsd = entry.sizeBase.setScale(6, RoundingMode.HALF_UP),
+                        txHash   = "fill=${cexResult.filledSize}/${entry.sizeBase}",
+                    )
+                    return false
+                }
+                // Full fill — marca como RESOLVED.
                 hedgeRepo.markResolved(
                     id           = entry.id,
                     cexOrderId   = cexResult.orderId,

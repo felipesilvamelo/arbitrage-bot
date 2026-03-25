@@ -623,7 +623,7 @@ class HedgedExecutionService(
         )
         // Decrementa contador PERP ao fechar posição — O(1), sem I/O
         if (entry.tradeType == com.uniswap.lab.domain.models.CexTradeType.PERP) {
-            if (openPerpPositions.get() > 0) openPerpPositions.decrementAndGet()
+            openPerpPositions.updateAndGet { maxOf(0, it - 1) }
         }
 
         log.info(
