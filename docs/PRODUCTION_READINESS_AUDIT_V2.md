@@ -177,8 +177,8 @@ representam riscos de edge-case que devem ser corrigidos antes de escalar para c
 ### Ações Recomendadas Antes de Deploy
 
 **Imediato (pré-deploy):**
-1. Fix V2-1: Substituir `if (get() > 0) decrementAndGet()` por `updateAndGet { maxOf(0, it - 1) }`
-2. Fix V2-2: Verificar `filledSize >= entry.sizeBase` antes de marcar RESOLVED
+1. ~~Fix V2-1: Substituir `if (get() > 0) decrementAndGet()` por `updateAndGet { maxOf(0, it - 1) }`~~ ✅ FEITO
+2. ~~Fix V2-2: Verificar `filledSize >= entry.sizeBase` antes de marcar RESOLVED~~ ✅ FEITO
 3. Testar em Base Sepolia + OKX/Binance sandbox com capital mínimo
 4. Verificar logs de startup: `[NONCE] Initialized`, `[GAS] EIP-1559`, `[ORPHAN-WATCHDOG]`
 
@@ -191,3 +191,50 @@ representam riscos de edge-case que devem ser corrigidos antes de escalar para c
 8. Avaliar MEV protection (V2-4) com volume de trading observado
 9. Implementar circuit breaker global para CEX (V2-11)
 10. Dashboard de P&L consolidado (V2-14)
+
+---
+
+## Apêndice: Análise de Infraestrutura e Operações
+
+### Observabilidade (Risco ALTO)
+
+| # | Problema | Impacto |
+|---|----------|---------|
+| INF-1 | **Sem health check endpoint** — Nenhum `/health` ou Spring Actuator configurado. Orquestradores (K8s/Docker) não conseguem detectar app travada. | App pendurada passa despercebida |
+| INF-2 | **Sem exportação de métricas** — ArbitrageMetrics apenas em memória. Sem integração Prometheus/Micrometer. | P&L e latência não monitorizáveis |
+| INF-3 | **Heartbeat desabilitado por defeito** — `arbitrage.monitor.heartbeat.enabled: false`. Operador só sabe que bot está offline quando trades param. | Downtime silencioso |
+| INF-4 | **Sem log persistente** — Nenhum `logging.file.name` configurado. Logs só em stdout. | Perda de contexto pós-crash |
+
+### Wallet & Balance Management (Risco ALTO)
+
+| # | Problema | Impacto |
+|---|----------|---------|
+| INF-5 | **SharedUsdcReserve não re-sincroniza pós-startup** — Inicializado uma vez via `fetchFreshBalance()`. Se USDC movido manualmente ou gasto on-chain entre ciclos, reserve diverge da realidade. | Engines podem overdraw USDC |
+| INF-6 | **Gas price hardcoded em WalletManager** — `GAS_PRICE = 0.1 gwei` estático (linha 46), apesar de `GasPriceOracle` estar disponível. Approval/rescue txs podem não ser incluídas se gas spikar. | Txs de manutenção falham |
+| INF-7 | **Emergency withdraw fire-and-forget** — `requestEmergencyWithdraw()` envia tx mas não aguarda confirmação. | Fundos presos sem alerta |
+
+### Base de Dados (Risco MÉDIO)
+
+| # | Problema | Impacto |
+|---|----------|---------|
+| INF-8 | **Índices ausentes em `hedge_journal`** — Sem índice em `(pair, status)` ou `(created_at)`. ExitEngine faz full scan. | Degradação com volume |
+| INF-9 | **`trade_executions` sem TTL/partição** — Tabela cresce sem limite. ~360k rows/ano. | Queries lentas após 6 meses |
+| INF-10 | **Stale revert counter não persistido** — `staleRevertCount` em `ConcurrentHashMap` in-memory. Restart zera contador → entry em CLOSING pode reverter indefinidamente. | ORPHAN detection bypassada |
+
+### Deploy & Segurança (Risco MÉDIO)
+
+| # | Problema | Impacto |
+|---|----------|---------|
+| INF-11 | **Sem Dockerfile para aplicação** — Apenas PostgreSQL no docker-compose. | Deploy manual |
+| INF-12 | **Sem resource limits** — JVM heap e PostgreSQL sem limites de memória/CPU. | OOM em produção |
+| INF-13 | **Sem scanning de vulnerabilidades** — Nenhum OWASP Dependency Check ou Snyk configurado. | CVEs não detectadas |
+| INF-14 | **CEX timeout faltante** — `executeCexWithRetry` sem timeout wrapper. Se OKX API travar, hot-path bloqueia indefinidamente. | Thread starvation |
+
+### O que Está BEM na Infra
+
+- HikariCP pool: 20 max connections, 5 min idle, 30min rotation
+- Async executor: 10-50 threads, queue=200, CallerRunsPolicy
+- Flyway migrations com checksum protection
+- `.gitignore` exclui `.env` e `application-*.yml`
+- Credenciais nunca logadas em full (apenas prefixo do API key)
+- Network validation no startup (chain ID check)
