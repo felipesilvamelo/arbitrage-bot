@@ -56,6 +56,8 @@ class ExitEngineService(
     private val priceFeed:          PriceFeed,
     @Value("\${blockchain.gas-price-gwei:0.1}")
     private val gasPriceGwei: Double = 0.1,
+    /** Kill-switch global de P&L — quando dispara, força close de PERPs. Nullable para compatibilidade. */
+    private val globalKillSwitch: com.uniswap.lab.core.risk.GlobalKillSwitch? = null,
 ) {
     private val log = LoggerFactory.getLogger(ExitEngineService::class.java)
 
@@ -92,6 +94,31 @@ class ExitEngineService(
     }
 
     private fun evaluateOpenPositions() {
+        // ── Kill-switch: fecha emergencialmente TODAS as posições PERP abertas ──
+        // Quando o kill-switch global dispara, o bot para de abrir novas posições
+        // mas as PERPs existentes continuam acumulando funding fees.
+        // Este bloco força o fechamento imediato para proteger capital.
+        if (globalKillSwitch?.isKillSwitchTriggered() == true) {
+            val openPerps = hedgeRepo.findAllOpen().filter { it.tradeType == CexTradeType.PERP }
+            if (openPerps.isNotEmpty()) {
+                val pairConfigMap = pairConfigProvider.activePairs().associateBy { it.id }
+                log.error(
+                    "[EXIT-ENGINE] KILL-SWITCH ATIVO — forçando close de {} posição(ões) PERP abertas.",
+                    openPerps.size,
+                )
+                for (entry in openPerps) {
+                    val pair = pairConfigMap[entry.pair] ?: continue
+                    try {
+                        attemptClose(entry, pair, reason = "KILL_SWITCH_EMERGENCY")
+                    } catch (e: Exception) {
+                        log.error("[EXIT-ENGINE][{}] Falha no emergency close PERP {}: {}",
+                            entry.pair, entry.id.value, e.message, e)
+                    }
+                }
+            }
+            return // Não avalia novas saídas enquanto kill-switch ativo
+        }
+
         // ── Recuperação de CLOSING travados (stale timeout) ────────────────────
         // Uma posição em CLOSING por mais de staleClosingTimeoutMs provavelmente
         // teve o processo reiniciado durante a execução. Reverte para OPEN para

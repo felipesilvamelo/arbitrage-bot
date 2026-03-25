@@ -24,6 +24,8 @@ import com.uniswap.lab.core.service.TelegramNotifier
 import com.uniswap.lab.domain.models.PairConfig
 import com.uniswap.lab.engine.AltArbEngine
 import com.uniswap.lab.engine.ArbEngine
+import com.uniswap.lab.engine.SessionPnlAggregator
+import com.uniswap.lab.domain.models.CexTradeType
 import com.uniswap.lab.monitor.BinanceOrderBookFeed
 import com.uniswap.lab.monitor.OkxOrderBookFeed
 import com.uniswap.lab.monitor.OkxPriceFeed
@@ -108,6 +110,22 @@ class PairEngineConfig(
     fun sharedUsdcReserve(): SharedUsdcReserve = SharedUsdcReserve()
 
     /**
+     * Agregador GLOBAL de P&L por sessão — compartilhado entre todos os ArbEngines.
+     * Singleton: um único bean garante que o daily loss limit se aplica ao portfólio inteiro,
+     * não por engine individual (resolvendo o bug onde 5 engines × $500 = $2.500 de drawdown).
+     */
+    @Bean
+    fun sessionPnlAggregator(): SessionPnlAggregator =
+        SessionPnlAggregator(exitProps.dailyLossLimitUsd)
+
+    /**
+     * Expõe o SessionPnlAggregator como GlobalKillSwitch para injeção no ExitEngineService (arb-core).
+     * O módulo arb-core não depende de arb-engine, mas depende de arb-core onde a interface vive.
+     */
+    @Bean
+    fun globalKillSwitch(aggregator: SessionPnlAggregator): com.uniswap.lab.core.risk.GlobalKillSwitch = aggregator
+
+    /**
      * Binance trade client — criado apenas quando [ExchangeProperties.binance.enabled] = true.
      * Instância única compartilhada por todos os pares que usam Binance como CEX secundária.
      */
@@ -132,6 +150,7 @@ class PairEngineConfig(
     fun altArbEngines(
         sharedUsdc: SharedUsdcReserve,
         binanceClient: BinanceTradeClient? = null,
+        pnlAggregator: SessionPnlAggregator,
     ): List<ArbEngine> {
         val activePairs = pairProps.activePairs()
 
@@ -203,6 +222,16 @@ class PairEngineConfig(
         if (binanceClient != null) {
             cexClientMap["BINANCE"]    = binanceClient
             bookProviderMap["BINANCE"] = { productId -> binanceBookFeed?.getOrderBook(productId) }
+            // Registra símbolos PERP como Futures para roteamento correto de depth/ticker
+            activePairs
+                .flatMap { it.cexCandidates }
+                .filter { it.exchangeId.uppercase() == "BINANCE" && it.tradeType == CexTradeType.PERP }
+                .map { it.productId }
+                .distinct()
+                .forEach { symbol ->
+                    binanceClient.registerFuturesSymbol(symbol)
+                    log.info("[MULTI-PAR] Binance símbolo {} registrado como Futures", symbol)
+                }
         }
 
         val cexRegistry = CexClientRegistry(cexClientMap, bookProviderMap)
@@ -259,6 +288,7 @@ class PairEngineConfig(
                 dailyLossLimitUsd          = exitProps.dailyLossLimitUsd,
                 maxConcurrentPerpPositions = exitProps.maxConcurrentPerpPositions,
                 gasPriceOracle             = gasPriceOracle,
+                sessionPnlAggregator       = pnlAggregator,
             ) else AltArbEngine(
                 pair                       = pair,
                 execution                  = execution,
@@ -282,6 +312,7 @@ class PairEngineConfig(
                 dailyLossLimitUsd          = exitProps.dailyLossLimitUsd,
                 maxConcurrentPerpPositions = exitProps.maxConcurrentPerpPositions,
                 gasPriceOracle             = gasPriceOracle,
+                sessionPnlAggregator       = pnlAggregator,
             )
 
             // Thread dedicada por par: garante que o nome do thread nos logs

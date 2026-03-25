@@ -90,6 +90,12 @@ open class ArbEngine(
      * Sobrepõe o [gasPriceGwei] estático do YAML com leitura dinâmica do nó RPC.
      */
     private val gasPriceOracle: com.uniswap.lab.core.blockchain.GasPriceOracle,
+    /**
+     * Agregador GLOBAL de P&L por sessão — compartilhado entre todos os engines.
+     * Resolve o problema do kill-switch per-engine: agora o daily loss limit é global.
+     * Se null, usa o sessionNetPnl local como fallback (compatibilidade).
+     */
+    private val sessionPnlAggregator: SessionPnlAggregator? = null,
 ) {
     private val log = LoggerFactory.getLogger(this::class.java)
 
@@ -167,14 +173,21 @@ open class ArbEngine(
         // ── Kill-switch: limite de perda por sessão ────────────────────────────
         // Verificado antes do cooldown para garantir que permanece inativo mesmo
         // após o cooldownUntil expirar. Requer restart manual para retomar.
-        if (dailyLossLimitUsd != null && sessionNetPnl.get() < dailyLossLimitUsd.negate()) {
+        // Prioriza agregador global (soma todos os engines) quando disponível.
+        val globalKillTriggered = sessionPnlAggregator?.isKillSwitchTriggered() ?: false
+        val localKillTriggered = dailyLossLimitUsd != null && sessionNetPnl.get() < dailyLossLimitUsd.negate()
+        if (globalKillTriggered || localKillTriggered) {
             if (now >= cooldownUntil) {
+                val source = if (globalKillTriggered) "GLOBAL" else "LOCAL"
+                val pnlValue = if (globalKillTriggered)
+                    sessionPnlAggregator?.currentPnl() ?: sessionNetPnl.get()
+                else sessionNetPnl.get()
                 log.error(
-                    "[KILL-SWITCH][{}] Limite de perda de sessão atingido: acumulado=\${} limite=\${}. " +
+                    "[KILL-SWITCH-{}][{}] Limite de perda de sessão atingido: acumulado=\${} limite=\${}. " +
                     "Bot pausado — reinicie para retomar.",
-                    pair.id,
-                    sessionNetPnl.get().setScale(2, RoundingMode.HALF_UP),
-                    dailyLossLimitUsd.setScale(2, RoundingMode.HALF_UP),
+                    source, pair.id,
+                    pnlValue.setScale(2, RoundingMode.HALF_UP),
+                    (dailyLossLimitUsd ?: BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP),
                 )
                 cooldownUntil = Long.MAX_VALUE / 2  // cooldown efetivamente permanente
             }
@@ -578,7 +591,9 @@ open class ArbEngine(
                 hedgeResult.success && !hedgeResult.splitFill -> {
                     if (direction == TradeDirection.DEX_SELL) sellReverts = 0 else buyReverts = 0
                     // Acumula P&L de sessão para o kill-switch de perda (atomic para thread-safety)
-                    sessionNetPnl.updateAndGet { it.add(hedgeResult.netProfitUsd ?: BigDecimal.ZERO) }
+                    val tradePnl = hedgeResult.netProfitUsd ?: BigDecimal.ZERO
+                    sessionNetPnl.updateAndGet { it.add(tradePnl) }
+                    sessionPnlAggregator?.addPnl(tradePnl)
                     pairInventory.refreshBalances()
                     log.info("[{}] lockedSpread={}%  net=\${}  cexOrder={}",
                         pair.id, hedgeResult.lockedSpreadPct,

@@ -58,6 +58,7 @@ class AltArbEngine(
     dailyLossLimitUsd:       BigDecimal?            = null,
     maxConcurrentPerpPositions: Int                 = 5,
     gasPriceOracle:          com.uniswap.lab.core.blockchain.GasPriceOracle,
+    sessionPnlAggregator:    SessionPnlAggregator?  = null,
 ) : ArbEngine(
     pair                       = pair,
     execution                  = execution,
@@ -81,6 +82,7 @@ class AltArbEngine(
     dailyLossLimitUsd          = dailyLossLimitUsd,
     maxConcurrentPerpPositions = maxConcurrentPerpPositions,
     gasPriceOracle             = gasPriceOracle,
+    sessionPnlAggregator       = sessionPnlAggregator,
 ) {
 
     /**
