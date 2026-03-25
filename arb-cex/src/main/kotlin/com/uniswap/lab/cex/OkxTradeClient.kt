@@ -389,6 +389,79 @@ class OkxTradeClient(
         }
     }
 
+    // ─── Leverage & Margin Configuration ─────────────────────────────────────
+
+    /**
+     * Configura leverage para 1x em um instrumento SWAP na OKX.
+     * Obrigatório para delta-neutra — leverage > 1x expõe a liquidação.
+     * Aplica tanto para posições LONG quanto SHORT (mgnMode=cross).
+     */
+    fun setLeverage(instId: String, leverage: Int = 1): Boolean {
+        return try {
+            val body = objectMapper.writeValueAsString(mapOf(
+                "instId" to instId,
+                "lever" to leverage.toString(),
+                "mgnMode" to "cross",
+            ))
+            val response = post("/api/v5/account/set-leverage", body)
+            val root = objectMapper.readValue(response, OkxBaseResponse::class.java)
+            if (root.code == "0") {
+                log.info("[CEX-OKX] Leverage {}x configurado para {}", leverage, instId)
+                true
+            } else {
+                log.error("[CEX-OKX] Falha ao configurar leverage para {}: code={} msg={}", instId, root.code, root.msg)
+                false
+            }
+        } catch (e: Exception) {
+            log.error("[CEX-OKX] Exceção ao configurar leverage para {}: {}", instId, e.message)
+            false
+        }
+    }
+
+    /**
+     * Lê o leverage atual de um instrumento SWAP na OKX.
+     * Retorna o leverage inteiro ou null se indisponível.
+     */
+    fun getLeverage(instId: String): Int? {
+        return try {
+            val response = get("/api/v5/account/leverage-info?instId=$instId&mgnMode=cross")
+            val root = objectMapper.readTree(response)
+            if (root.get("code")?.asText() != "0") return null
+            root.get("data")?.firstOrNull()?.get("lever")?.asText()?.toIntOrNull()
+        } catch (e: Exception) {
+            log.warn("[CEX-OKX] Falha ao ler leverage para {}: {}", instId, e.message)
+            null
+        }
+    }
+
+    /**
+     * Configura a conta OKX para position mode "long_short_mode" (hedge mode).
+     * Necessário para delta-neutra — permite LONG e SHORT simultâneos no mesmo instrumento.
+     * Idempotente: se já configurado, OKX retorna code=0.
+     */
+    fun ensureHedgeMode(): Boolean {
+        return try {
+            val body = objectMapper.writeValueAsString(mapOf("posMode" to "long_short_mode"))
+            val response = post("/api/v5/account/set-position-mode", body)
+            val root = objectMapper.readValue(response, OkxBaseResponse::class.java)
+            if (root.code == "0") {
+                log.info("[CEX-OKX] Position mode long_short_mode (hedge) confirmado")
+                true
+            } else {
+                // Code 59000 = already in long_short_mode
+                if (root.msg.contains("already") || root.code == "59000") {
+                    log.info("[CEX-OKX] Position mode long_short_mode já ativo")
+                    return true
+                }
+                log.error("[CEX-OKX] Falha ao configurar hedge mode: code={} msg={}", root.code, root.msg)
+                false
+            }
+        } catch (e: Exception) {
+            log.error("[CEX-OKX] Exceção ao configurar hedge mode: {}", e.message)
+            false
+        }
+    }
+
     fun cancelOrderWithInst(orderId: String, instId: String): Boolean {
         val bodyJson = objectMapper.writeValueAsString(mapOf("instId" to instId, "ordId" to orderId))
         return try {

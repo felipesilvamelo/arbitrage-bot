@@ -52,6 +52,9 @@ class BinanceTradeClient(
     @Volatile private var cachedTakerRate: BigDecimal? = null
     @Volatile private var takerRateFetchedAtMs: Long = 0L
 
+    /** Símbolos registrados como Futures — usado para rotear depth/ticker para /fapi/. */
+    private val futuresSymbols = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
     override fun placeMarketOrder(
         productId:     String,
         side:          String,
@@ -77,6 +80,21 @@ class BinanceTradeClient(
                 "quantity"         to quantity,
                 "newClientOrderId" to clientOrderId.take(36),
             )
+            // Hedge mode (dualSidePosition=true) exige positionSide alinhado com a POSIÇÃO:
+            //   Abrir LONG:   side=BUY,  positionSide=LONG
+            //   Fechar LONG:  side=SELL, positionSide=LONG   (reduceOnly=true)
+            //   Abrir SHORT:  side=SELL, positionSide=SHORT
+            //   Fechar SHORT: side=BUY,  positionSide=SHORT  (reduceOnly=true)
+            params["positionSide"] = if (reduceOnly) {
+                // Fechando: SELL fecha LONG, BUY fecha SHORT
+                if (sideUpper == "SELL") "LONG" else "SHORT"
+            } else {
+                // Abrindo: BUY abre LONG, SELL abre SHORT
+                if (sideUpper == "BUY") "LONG" else "SHORT"
+            }
+            if (reduceOnly) {
+                params["reduceOnly"] = "true"
+            }
             if (priceLimit != null) {
                 params["price"]       = priceLimit.setScale(8, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
                 params["timeInForce"] = "IOC"
@@ -85,7 +103,7 @@ class BinanceTradeClient(
             val root = objectMapper.readValue(response, BinanceOrderResponse::class.java)
             val orderId = root.orderId?.toString()
                 ?: throw RuntimeException("Binance Futures order response missing orderId")
-            return if (root.status in TERMINAL_STATUSES) parseOrderResponse(root)
+            return if (root.status in TERMINAL_STATUSES) parseOrderResponse(root, isFutures = true)
             else pollOrderFill(orderId, productId, maxAttempts = 10, delayMs = 500, baseUrl = FUTURES_BASE_URL)
         }
 
@@ -179,10 +197,18 @@ class BinanceTradeClient(
 
     override fun getBestBidAsk(productId: String): Pair<BigDecimal, BigDecimal> {
         return try {
-            val response = get("/api/v3/ticker/bookTicker?symbol=$productId")
+            val isFutures = futuresSymbols.contains(productId.uppercase())
+            val baseUrl = if (isFutures) FUTURES_BASE_URL else BASE_URL
+            val path = if (isFutures) "/fapi/v1/ticker/bookTicker" else "/api/v3/ticker/bookTicker"
+            val response = execute(
+                Request.Builder().url("$baseUrl$path?symbol=$productId").get().build()
+            )
             val root = objectMapper.readValue(response, BinanceBookTickerResponse::class.java)
             val bid = root.bidPrice?.toBigDecimalOrNull() ?: BigDecimal.ZERO
             val ask = root.askPrice?.toBigDecimalOrNull() ?: BigDecimal.ZERO
+            if (bid <= BigDecimal.ZERO || ask <= BigDecimal.ZERO) {
+                log.warn("[CEX-BINANCE] Bid/Ask inválido para {} (bid={} ask={}) — retornando zero", productId, bid, ask)
+            }
             bid to ask
         } catch (e: Exception) {
             log.warn("[CEX-BINANCE] Falha ao obter bid/ask para {}: {}", productId, e.message)
@@ -192,14 +218,23 @@ class BinanceTradeClient(
 
     override fun getTakerFeeRate(instType: String, instId: String): BigDecimal? {
         return try {
-            val response = signedGet("/api/v3/account", emptyMap())
-            val root = objectMapper.readValue(response, BinanceAccountResponse::class.java)
-            // takerCommission está em basis points inteiros (ex: 10 = 0.10%)
-            root.takerCommission?.let {
-                BigDecimal(it).divide(BigDecimal("10000"), 6, RoundingMode.HALF_UP)
+            if (instType.uppercase() == "SWAP" || instType.uppercase() == "FUTURES") {
+                // Futures: usa /fapi/v1/commissionRate para taxa real de derivativos
+                val params = mapOf("symbol" to instId)
+                val response = signedGet("/fapi/v1/commissionRate", params, baseUrl = FUTURES_BASE_URL)
+                val root = objectMapper.readTree(response)
+                root.get("takerCommissionRate")?.asText()?.toBigDecimalOrNull()?.abs()
+            } else {
+                // SPOT: usa /api/v3/account
+                val response = signedGet("/api/v3/account", emptyMap())
+                val root = objectMapper.readValue(response, BinanceAccountResponse::class.java)
+                // takerCommission está em basis points inteiros (ex: 10 = 0.10%)
+                root.takerCommission?.let {
+                    BigDecimal(it).divide(BigDecimal("10000"), 6, RoundingMode.HALF_UP)
+                }
             }
         } catch (e: Exception) {
-            log.warn("[CEX-BINANCE] Falha ao consultar takerFeeRate: {}", e.message)
+            log.warn("[CEX-BINANCE] Falha ao consultar takerFeeRate (instType={}): {}", instType, e.message)
             null
         }
     }
@@ -207,7 +242,13 @@ class BinanceTradeClient(
     override fun getOrderBookDepth(productId: String, levels: Int): OrderBookDepth {
         return try {
             val limit = levels.coerceIn(1, 100)
-            val response = get("/api/v3/depth?symbol=$productId&limit=$limit")
+            // Detecta se é contrato Futures (sufixo PERP-style ou roteamento via instType)
+            val isFutures = futuresSymbols.contains(productId.uppercase())
+            val baseUrl = if (isFutures) FUTURES_BASE_URL else BASE_URL
+            val path = if (isFutures) "/fapi/v1/depth" else "/api/v3/depth"
+            val response = execute(
+                Request.Builder().url("$baseUrl$path?symbol=$productId&limit=$limit").get().build()
+            )
             val root = objectMapper.readValue(response, BinanceDepthResponse::class.java)
             val bids = root.bids?.mapNotNull { row ->
                 val price = row.getOrNull(0)?.toBigDecimalOrNull() ?: return@mapNotNull null
@@ -224,6 +265,14 @@ class BinanceTradeClient(
             log.warn("[CEX-BINANCE] Falha ao obter OrderBookDepth para {}: {}", productId, e.message)
             OrderBookDepth(emptyList(), emptyList())
         }
+    }
+
+    /**
+     * Registra um símbolo como Futures para que [getOrderBookDepth] e [getBestBidAsk]
+     * usem /fapi/ em vez de /api/. Chamado pelo PairEngineConfig ao registrar pares PERP.
+     */
+    fun registerFuturesSymbol(symbol: String) {
+        futuresSymbols.add(symbol.uppercase())
     }
 
     override fun cancelOrder(orderId: String): Boolean {
@@ -254,6 +303,66 @@ class BinanceTradeClient(
         }
     }
 
+    // ─── Leverage & Margin Configuration ─────────────────────────────────────
+
+    /**
+     * Configura hedge mode (dual side position) na conta Binance Futures.
+     * Necessário para delta-neutra — permite LONG e SHORT simultâneos.
+     * Idempotente: retorna true se já configurado ou se configuração teve sucesso.
+     */
+    fun ensureHedgeMode(): Boolean {
+        return try {
+            val response = signedPost("/fapi/v1/positionSide/dual", mapOf("dualSidePosition" to "true"), baseUrl = FUTURES_BASE_URL)
+            log.info("[CEX-BINANCE] Hedge mode (dualSidePosition=true) configurado: {}", response)
+            true
+        } catch (e: Exception) {
+            // Código -4059 = "No need to change position side." (já configurado)
+            if (e.message?.contains("-4059") == true) {
+                log.info("[CEX-BINANCE] Hedge mode já ativo (dualSidePosition=true)")
+                return true
+            }
+            log.error("[CEX-BINANCE] Falha ao configurar hedge mode: {}", e.message)
+            false
+        }
+    }
+
+    /**
+     * Configura leverage para 1x em um símbolo Futures.
+     * Obrigatório para delta-neutra — leverage > 1x expõe a liquidação.
+     */
+    fun setLeverage(symbol: String, leverage: Int = 1): Boolean {
+        return try {
+            val params = mapOf("symbol" to symbol, "leverage" to leverage.toString())
+            val response = signedPost("/fapi/v1/leverage", params, baseUrl = FUTURES_BASE_URL)
+            log.info("[CEX-BINANCE] Leverage {}x configurado para {}: {}", leverage, symbol, response)
+            true
+        } catch (e: Exception) {
+            log.error("[CEX-BINANCE] Falha ao configurar leverage para {}: {}", symbol, e.message)
+            false
+        }
+    }
+
+    /**
+     * Configura margin type para CROSSED em um símbolo Futures.
+     * Cross-margin distribui margem entre posições — alinhado com a estratégia delta-neutra.
+     */
+    fun setMarginType(symbol: String, marginType: String = "CROSSED"): Boolean {
+        return try {
+            val params = mapOf("symbol" to symbol, "marginType" to marginType)
+            val response = signedPost("/fapi/v1/marginType", params, baseUrl = FUTURES_BASE_URL)
+            log.info("[CEX-BINANCE] Margin type {} configurado para {}: {}", marginType, symbol, response)
+            true
+        } catch (e: Exception) {
+            // Código -4046 = "No need to change margin type." (já configurado)
+            if (e.message?.contains("-4046") == true) {
+                log.info("[CEX-BINANCE] Margin type {} já ativo para {}", marginType, symbol)
+                return true
+            }
+            log.error("[CEX-BINANCE] Falha ao configurar margin type para {}: {}", symbol, e.message)
+            false
+        }
+    }
+
     // ─── Internal helpers ─────────────────────────────────────────────────────
 
     private fun pollOrderFill(
@@ -263,7 +372,8 @@ class BinanceTradeClient(
         delayMs: Long,
         baseUrl: String = BASE_URL,
     ): CexOrderResult {
-        val orderPath = if (baseUrl == FUTURES_BASE_URL) "/fapi/v1/order" else "/api/v3/order"
+        val isFutures = baseUrl == FUTURES_BASE_URL
+        val orderPath = if (isFutures) "/fapi/v1/order" else "/api/v3/order"
         repeat(maxAttempts) { attempt ->
             val params = mapOf("symbol" to symbol, "orderId" to orderId)
             val root = objectMapper.readValue(
@@ -282,7 +392,7 @@ class BinanceTradeClient(
                         filledSize   = fillSz,
                         filledValue  = quoteQty,
                         avgFillPrice = avgPx,
-                        fee          = estimateFee(quoteQty),
+                        fee          = estimateFee(quoteQty, isFutures = isFutures),
                     )
                 }
                 throw RuntimeException("Binance order $orderId ended with status ${root.status}")
@@ -300,14 +410,14 @@ class BinanceTradeClient(
         )
     }
 
-    private fun parseOrderResponse(root: BinanceOrderResponse): CexOrderResult {
+    private fun parseOrderResponse(root: BinanceOrderResponse, isFutures: Boolean = false): CexOrderResult {
         val orderId = root.orderId?.toString() ?: ""
         val fillSz  = root.executedQty?.toBigDecimalOrNull() ?: BigDecimal.ZERO
         val quoteQty = root.cummulativeQuoteQty?.toBigDecimalOrNull() ?: BigDecimal.ZERO
         val avgPx = if (fillSz > BigDecimal.ZERO)
             quoteQty.divide(fillSz, 8, RoundingMode.HALF_UP) else BigDecimal.ZERO
         // Binance embute fee no fill qty — estimamos a partir da taxa taker da conta.
-        val estimatedFee = estimateFee(quoteQty)
+        val estimatedFee = estimateFee(quoteQty, isFutures = isFutures)
         return CexOrderResult(
             orderId      = orderId,
             filled       = root.status == "FILLED",
@@ -379,13 +489,34 @@ class BinanceTradeClient(
         throw lastException ?: RuntimeException("Binance API rate limit exhausted for ${request.url}")
     }
 
+    /** Cache separado da taxa taker de Futures (pode diferir significativamente do SPOT). */
+    @Volatile private var cachedFuturesTakerRate: BigDecimal? = null
+    @Volatile private var futuresTakerRateFetchedAtMs: Long = 0L
+
     /**
      * Estima a fee da Binance a partir da taxa taker da conta.
      * Cache de 1h para não fazer API call a cada trade.
      * Fallback: 0.1% (taker fee padrão sem BNB discount).
+     *
+     * @param isFutures true para usar o fee tier de Futures (tipicamente menor que SPOT)
      */
-    private fun estimateFee(filledValueQuote: BigDecimal): BigDecimal {
+    private fun estimateFee(filledValueQuote: BigDecimal, isFutures: Boolean = false): BigDecimal {
         val now = System.currentTimeMillis()
+        if (isFutures) {
+            if (cachedFuturesTakerRate == null || now - futuresTakerRateFetchedAtMs > 3_600_000L) {
+                try {
+                    val response = signedGet("/fapi/v1/commissionRate", mapOf("symbol" to "ETHUSDT"), baseUrl = FUTURES_BASE_URL)
+                    val root = objectMapper.readTree(response)
+                    cachedFuturesTakerRate = root.get("takerCommissionRate")?.asText()
+                        ?.toBigDecimalOrNull()?.abs() ?: BigDecimal("0.0004")
+                    futuresTakerRateFetchedAtMs = now
+                } catch (e: Exception) {
+                    log.debug("[CEX-BINANCE] Falha ao buscar Futures takerCommissionRate — fallback 0.04%: {}", e.message)
+                    if (cachedFuturesTakerRate == null) cachedFuturesTakerRate = BigDecimal("0.0004")
+                }
+            }
+            return filledValueQuote.multiply(cachedFuturesTakerRate).setScale(4, RoundingMode.HALF_UP)
+        }
         if (cachedTakerRate == null || now - takerRateFetchedAtMs > 3_600_000L) {
             try {
                 val response = signedGet("/api/v3/account", emptyMap())
