@@ -48,6 +48,10 @@ class BinanceTradeClient(
 
     // ─── Public API ───────────────────────────────────────────────────────────
 
+    /** Cache da taxa taker da conta (fetched uma vez, TTL 1h). */
+    @Volatile private var cachedTakerRate: BigDecimal? = null
+    @Volatile private var takerRateFetchedAtMs: Long = 0L
+
     override fun placeMarketOrder(
         productId:     String,
         side:          String,
@@ -56,45 +60,63 @@ class BinanceTradeClient(
         clientOrderId: String,
         tradeType:     CexTradeType,
         reduceOnly:    Boolean,
+        priceLimit:    BigDecimal?,
     ): CexOrderResult {
         val sideUpper = side.uppercase()
+        // Se priceLimit fornecido, usa LIMIT + IOC para slippage protection.
+        val orderType = if (priceLimit != null) "LIMIT" else "MARKET"
 
         if (tradeType == CexTradeType.PERP) {
-            // Futuros Perpétuos (USDⓈ-M): roteado para fapi.binance.com em One-Way Mode.
-            // Não requer positionSide (One-Way Mode é o default da conta).
-            // quantity em unidades do token base (ex: 1.5 LINK).
             val quantity = (baseSize ?: throw IllegalArgumentException(
                 "baseSize required for Binance Futures PERP order"
             )).stripTrailingZeros().toPlainString()
             val params = mutableMapOf(
                 "symbol"           to productId,
                 "side"             to sideUpper,
-                "type"             to "MARKET",
+                "type"             to orderType,
                 "quantity"         to quantity,
                 "newClientOrderId" to clientOrderId.take(36),
             )
+            if (priceLimit != null) {
+                params["price"]       = priceLimit.setScale(8, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
+                params["timeInForce"] = "IOC"
+            }
             val response = signedPost("/fapi/v1/order", params, baseUrl = FUTURES_BASE_URL)
             val root = objectMapper.readValue(response, BinanceOrderResponse::class.java)
             val orderId = root.orderId?.toString()
                 ?: throw RuntimeException("Binance Futures order response missing orderId")
             return if (root.status in TERMINAL_STATUSES) parseOrderResponse(root)
-            else pollOrderFill(orderId, productId, maxAttempts = 5, delayMs = 200, baseUrl = FUTURES_BASE_URL)
+            else pollOrderFill(orderId, productId, maxAttempts = 10, delayMs = 500, baseUrl = FUTURES_BASE_URL)
         }
 
         // SPOT
         val params = mutableMapOf<String, String>(
             "symbol"           to productId,
             "side"             to sideUpper,
-            "type"             to "MARKET",
+            "type"             to orderType,
             "newClientOrderId" to clientOrderId.take(36),
         )
+        if (priceLimit != null) {
+            params["price"]       = priceLimit.setScale(8, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
+            params["timeInForce"] = "IOC"
+        }
         when (sideUpper) {
             "SELL" -> params["quantity"] = (baseSize
                 ?: throw IllegalArgumentException("baseSize required for SELL"))
                 .stripTrailingZeros().toPlainString()
-            "BUY"  -> params["quoteOrderQty"] = (quoteSize
-                ?: throw IllegalArgumentException("quoteSize required for BUY"))
-                .setScale(2, RoundingMode.DOWN).toPlainString()
+            "BUY"  -> {
+                if (priceLimit != null) {
+                    // LIMIT orders require quantity, not quoteOrderQty
+                    val price = priceLimit
+                    val qty = (quoteSize ?: throw IllegalArgumentException("quoteSize required for BUY"))
+                        .divide(price, 8, RoundingMode.DOWN)
+                    params["quantity"] = qty.stripTrailingZeros().toPlainString()
+                } else {
+                    params["quoteOrderQty"] = (quoteSize
+                        ?: throw IllegalArgumentException("quoteSize required for BUY"))
+                        .setScale(2, RoundingMode.DOWN).toPlainString()
+                }
+            }
             else   -> throw IllegalArgumentException("side must be BUY or SELL, got: $side")
         }
 
@@ -106,7 +128,7 @@ class BinanceTradeClient(
         return if (root.status in TERMINAL_STATUSES) {
             parseOrderResponse(root)
         } else {
-            pollOrderFill(orderId, productId, maxAttempts = 5, delayMs = 200)
+            pollOrderFill(orderId, productId, maxAttempts = 10, delayMs = 500)
         }
     }
 
@@ -147,7 +169,7 @@ class BinanceTradeClient(
                 filledSize   = fillSz,
                 filledValue  = root.cummulativeQuoteQty?.toBigDecimalOrNull() ?: BigDecimal.ZERO,
                 avgFillPrice = avgPx,
-                fee          = BigDecimal.ZERO, // Binance embute fee no fill — sem campo separado
+                fee          = estimateFee(root.cummulativeQuoteQty?.toBigDecimalOrNull() ?: BigDecimal.ZERO),
             )
         } catch (e: Exception) {
             log.warn("[CEX-BINANCE] getOrderByClientId falhou para {}: {}", clientOrderId, e.message)
@@ -260,7 +282,7 @@ class BinanceTradeClient(
                         filledSize   = fillSz,
                         filledValue  = quoteQty,
                         avgFillPrice = avgPx,
-                        fee          = BigDecimal.ZERO,
+                        fee          = estimateFee(quoteQty),
                     )
                 }
                 throw RuntimeException("Binance order $orderId ended with status ${root.status}")
@@ -284,13 +306,15 @@ class BinanceTradeClient(
         val quoteQty = root.cummulativeQuoteQty?.toBigDecimalOrNull() ?: BigDecimal.ZERO
         val avgPx = if (fillSz > BigDecimal.ZERO)
             quoteQty.divide(fillSz, 8, RoundingMode.HALF_UP) else BigDecimal.ZERO
+        // Binance embute fee no fill qty — estimamos a partir da taxa taker da conta.
+        val estimatedFee = estimateFee(quoteQty)
         return CexOrderResult(
             orderId      = orderId,
             filled       = root.status == "FILLED",
             filledSize   = fillSz,
             filledValue  = quoteQty,
             avgFillPrice = avgPx,
-            fee          = BigDecimal.ZERO,
+            fee          = estimatedFee,
         )
     }
 
@@ -311,24 +335,71 @@ class BinanceTradeClient(
         val queryWithTs = buildQueryString(params + mapOf("timestamp" to timestamp))
         val signature = hmacHex(queryWithTs, secretKey)
         val body = "$queryWithTs&signature=$signature"
+        val isOrderEndpoint = path.contains("/order")
         val request = Request.Builder()
             .url("$baseUrl$path")
             .header("X-MBX-APIKEY", apiKey)
             .post(body.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
             .build()
-        return execute(request)
+        return execute(request, retryOnRateLimit = !isOrderEndpoint)
     }
 
     private fun get(path: String): String =
         execute(Request.Builder().url("$BASE_URL$path").get().build())
 
-    private fun execute(request: Request): String {
-        val response = httpClient.newCall(request).execute()
-        val body = response.body?.string() ?: ""
-        if (!response.isSuccessful) {
+    /**
+     * Executa request HTTP com retry para rate limits (HTTP 429).
+     *
+     * @param retryOnRateLimit false para endpoints de criação de ordem
+     *   onde retry pode causar ordens duplicadas.
+     */
+    private fun execute(request: Request, retryOnRateLimit: Boolean = true): String {
+        val maxRetries = if (retryOnRateLimit) 3 else 1
+        val retryDelays = longArrayOf(500L, 1_000L, 2_000L)
+        var lastException: RuntimeException? = null
+
+        repeat(maxRetries) { attempt ->
+            val response = httpClient.newCall(request).execute()
+            val body = response.body?.string() ?: ""
+            if (response.isSuccessful) return body
+            if (response.code == 429) {
+                val msg = "Binance API HTTP 429 for ${request.url}: $body"
+                if (!retryOnRateLimit) {
+                    log.warn("[CEX-BINANCE] HTTP 429 em order POST — NÃO retenta (risco de duplicata)")
+                    throw RuntimeException(msg)
+                }
+                log.warn("[CEX-BINANCE] HTTP 429 rate limit na tentativa {} — backoff {}ms",
+                    attempt + 1, retryDelays.getOrElse(attempt) { 2_000L })
+                Thread.sleep(retryDelays.getOrElse(attempt) { 2_000L })
+                lastException = RuntimeException(msg)
+                return@repeat
+            }
             throw RuntimeException("Binance API HTTP ${response.code} for ${request.url}: $body")
         }
-        return body
+        throw lastException ?: RuntimeException("Binance API rate limit exhausted for ${request.url}")
+    }
+
+    /**
+     * Estima a fee da Binance a partir da taxa taker da conta.
+     * Cache de 1h para não fazer API call a cada trade.
+     * Fallback: 0.1% (taker fee padrão sem BNB discount).
+     */
+    private fun estimateFee(filledValueQuote: BigDecimal): BigDecimal {
+        val now = System.currentTimeMillis()
+        if (cachedTakerRate == null || now - takerRateFetchedAtMs > 3_600_000L) {
+            try {
+                val response = signedGet("/api/v3/account", emptyMap())
+                val root = objectMapper.readValue(response, BinanceAccountResponse::class.java)
+                cachedTakerRate = root.takerCommission?.let {
+                    BigDecimal(it).divide(BigDecimal("10000"), 6, RoundingMode.HALF_UP)
+                } ?: BigDecimal("0.001")
+                takerRateFetchedAtMs = now
+            } catch (e: Exception) {
+                log.debug("[CEX-BINANCE] Falha ao buscar takerCommission — usando fallback 0.1%: {}", e.message)
+                if (cachedTakerRate == null) cachedTakerRate = BigDecimal("0.001")
+            }
+        }
+        return filledValueQuote.multiply(cachedTakerRate).setScale(4, RoundingMode.HALF_UP)
     }
 
     private fun buildQueryString(params: Map<String, String>): String =

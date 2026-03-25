@@ -50,6 +50,8 @@ class AltArbEngineMultiFeeInvariantTest {
     private val cex            = mockk<CexTradeClient>(relaxed = true)
     private val cexFeeProvider = mockk<CexFeeProvider>(relaxed = true)
     private val wallet         = mockk<WalletManager>(relaxed = true)
+    private val fundingRate    = mockk<CexFundingRateService>(relaxed = true)
+    private val gasOracle      = mockk<com.uniswap.lab.core.blockchain.GasPriceOracle>(relaxed = true)
 
     /** Par UNI/USDC com multi-fee SOR habilitado e poolFee=3000 como fallback. */
     private val uniPair = PairConfig(
@@ -109,6 +111,8 @@ class AltArbEngineMultiFeeInvariantTest {
             cooldownBetweenTradesMs = 0L,
             gasPriceGwei            = 0.1,
             loggingConfig           = ArbitrageLoggingConfig(skipLogsEnabled = false),
+            fundingRateService      = fundingRate,
+            gasPriceOracle          = gasOracle,
         )
         every { cex.exchangeId() } returns "OKX"
         every { cexRegistry.getClient(any()) } returns cex
@@ -242,6 +246,8 @@ class AltArbEngineMultiFeeInvariantTest {
             cooldownBetweenTradesMs = 0L,
             gasPriceGwei            = 0.1,
             loggingConfig           = ArbitrageLoggingConfig(skipLogsEnabled = false),
+            fundingRateService      = fundingRate,
+            gasPriceOracle          = gasOracle,
         )
 
         every { dexFeed.latestPriceFor(any()) } returns BigDecimal("8.80")

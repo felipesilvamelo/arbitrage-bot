@@ -78,14 +78,22 @@ class OkxTradeClient(
         clientOrderId: String,
         tradeType: CexTradeType,
         reduceOnly: Boolean,
+        priceLimit: BigDecimal?,
     ): CexOrderResult {
         val sideLower = side.lowercase()
+        // Se priceLimit fornecido, usa limit IOC (fill imediato ou cancel) em vez de market.
+        // Protege contra slippage quando o book afina entre quote e execução.
+        val ordType = if (priceLimit != null) "limit" else "market"
         val bodyMap = mutableMapOf<String, Any>(
             "instId"  to productId,
             "side"    to sideLower,
-            "ordType" to "market",
+            "ordType" to ordType,
             "clOrdId" to clientOrderId,
         )
+        if (priceLimit != null) {
+            bodyMap["px"]    = priceLimit.setScale(8, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
+            bodyMap["force"] = "ioc"   // Immediate-Or-Cancel: preenche o que puder, cancela o resto
+        }
 
         if (tradeType == CexTradeType.PERP) {
             // Contrato perpétuo (SWAP): cross-margin.
@@ -137,7 +145,7 @@ class OkxTradeClient(
         }
 
         val bodyJson = objectMapper.writeValueAsString(bodyMap)
-        val response = post("/api/v5/trade/order", bodyJson)
+        val response = postOrder("/api/v5/trade/order", bodyJson)
         val root = objectMapper.readValue(response, OkxPlaceOrderResponse::class.java)
 
         if (root.code != "0") {
@@ -150,7 +158,7 @@ class OkxTradeClient(
         }
         val orderId = data.ordId ?: throw RuntimeException("OKX response missing ordId")
 
-        return pollOrderFill(orderId, productId, maxAttempts = 5, delayMs = 200)
+        return pollOrderFill(orderId, productId, maxAttempts = 10, delayMs = 500)
     }
 
     override fun getAccountBalance(currency: String): BigDecimal {
@@ -438,11 +446,24 @@ class OkxTradeClient(
     private fun get(path: String): String =
         execute(Request.Builder().url("$BASE_URL$path").get().build())
 
+    /**
+     * POST para order endpoints — SEM retry de rate limit para evitar ordens duplicadas.
+     * Se rate limit ocorrer após submissão, a ordem pode já ter sido processada.
+     */
+    private fun postOrder(path: String, body: String): String =
+        execute(Request.Builder().url("$BASE_URL$path").post(body.toRequestBody(JSON_MEDIA)).build(), retryOnRateLimit = false)
+
     private fun post(path: String, body: String): String =
         execute(Request.Builder().url("$BASE_URL$path").post(body.toRequestBody(JSON_MEDIA)).build())
 
-    private fun execute(request: Request): String {
-        val maxRetries = 3
+    /**
+     * Executa request HTTP com retry para rate limits.
+     *
+     * @param retryOnRateLimit false para endpoints de criação de ordem (POST /trade/order)
+     *   onde retry pode causar ordens duplicadas. Nesse caso, rate limit resulta em throw imediato.
+     */
+    private fun execute(request: Request, retryOnRateLimit: Boolean = true): String {
+        val maxRetries = if (retryOnRateLimit) 3 else 1
         val retryDelays = longArrayOf(500L, 1_000L, 2_000L)
         var lastException: RuntimeException? = null
 
@@ -452,19 +473,29 @@ class OkxTradeClient(
             if (response.isSuccessful) {
                 // Verifica rate limit a nível de aplicação OKX (code=50011/50013)
                 if (body.contains("\"50011\"") || body.contains("\"50013\"")) {
+                    val msg = "OKX rate limit (app-level) for ${request.url}: $body"
+                    if (!retryOnRateLimit) {
+                        log.warn("[CEX] OKX rate limit (app-level) em order POST — NÃO retenta (risco de duplicata)")
+                        throw RuntimeException(msg)
+                    }
                     log.warn("[CEX] OKX rate limit (app-level) na tentativa {} para {} — backoff {}ms",
                         attempt + 1, request.url.encodedPath, retryDelays.getOrElse(attempt) { 2_000L })
                     Thread.sleep(retryDelays.getOrElse(attempt) { 2_000L })
-                    lastException = RuntimeException("OKX rate limit (app-level) for ${request.url}: $body")
+                    lastException = RuntimeException(msg)
                     return@repeat
                 }
                 return body
             }
             if (response.code == 429) {
+                val msg = "OKX API HTTP 429 for ${request.url}: $body"
+                if (!retryOnRateLimit) {
+                    log.warn("[CEX] OKX HTTP 429 em order POST — NÃO retenta (risco de duplicata)")
+                    throw RuntimeException(msg)
+                }
                 log.warn("[CEX] OKX HTTP 429 rate limit na tentativa {} para {} — backoff {}ms",
                     attempt + 1, request.url.encodedPath, retryDelays.getOrElse(attempt) { 2_000L })
                 Thread.sleep(retryDelays.getOrElse(attempt) { 2_000L })
-                lastException = RuntimeException("OKX API HTTP 429 for ${request.url}: $body")
+                lastException = RuntimeException(msg)
                 return@repeat
             }
             throw RuntimeException("OKX API HTTP ${response.code} for ${request.url}: $body")

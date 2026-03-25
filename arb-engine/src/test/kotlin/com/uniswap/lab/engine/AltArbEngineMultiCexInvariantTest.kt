@@ -51,6 +51,8 @@ class AltArbEngineMultiCexInvariantTest {
     private val binanceClient     = mockk<CexTradeClient>(relaxed = true)
     private val cexFeeProvider    = mockk<CexFeeProvider>(relaxed = true)
     private val wallet            = mockk<WalletManager>(relaxed = true)
+    private val fundingRate       = mockk<CexFundingRateService>(relaxed = true)
+    private val gasOracle         = mockk<com.uniswap.lab.core.blockchain.GasPriceOracle>(relaxed = true)
 
     /** Par UNI/USDC com OKX + Binance como CEX candidatas. */
     private val uniPair = PairConfig(
@@ -112,6 +114,8 @@ class AltArbEngineMultiCexInvariantTest {
             cooldownBetweenTradesMs = 0L,
             gasPriceGwei            = 0.1,
             loggingConfig           = ArbitrageLoggingConfig(skipLogsEnabled = false),
+            fundingRateService      = fundingRate,
+            gasPriceOracle          = gasOracle,
         )
         every { okxClient.exchangeId() } returns "OKX"
         every { binanceClient.exchangeId() } returns "BINANCE"
@@ -305,6 +309,8 @@ class AltArbEngineMultiCexInvariantTest {
             cooldownBetweenTradesMs = 0L,
             gasPriceGwei            = 0.1,
             loggingConfig           = ArbitrageLoggingConfig(skipLogsEnabled = false),
+            fundingRateService      = fundingRate,
+            gasPriceOracle          = gasOracle,
         )
 
         val okxBook = OrderBookDepth(

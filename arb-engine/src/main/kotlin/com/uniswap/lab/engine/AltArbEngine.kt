@@ -54,10 +54,10 @@ class AltArbEngine(
     gasPriceGwei:            Double     = 0.1,
     loggingConfig:           ArbitrageLoggingConfig = ArbitrageLoggingConfig(),
     cexRegistry:             CexClientRegistry,
-    fundingRateService:      CexFundingRateService? = null,
+    fundingRateService:      CexFundingRateService,
     dailyLossLimitUsd:       BigDecimal?            = null,
     maxConcurrentPerpPositions: Int                 = 5,
-    gasPriceOracle:          com.uniswap.lab.core.blockchain.GasPriceOracle? = null,
+    gasPriceOracle:          com.uniswap.lab.core.blockchain.GasPriceOracle,
 ) : ArbEngine(
     pair                       = pair,
     execution                  = execution,

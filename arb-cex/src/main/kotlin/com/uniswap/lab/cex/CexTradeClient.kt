@@ -28,6 +28,8 @@ interface CexTradeClient {
         clientOrderId: String,
         tradeType: CexTradeType = CexTradeType.SPOT,
         reduceOnly: Boolean = false,
+        /** Preço limite opcional — converte market em limit IOC para slippage protection. */
+        priceLimit: BigDecimal? = null,
     ): CexOrderResult
 
     fun getAccountBalance(currency: String): BigDecimal

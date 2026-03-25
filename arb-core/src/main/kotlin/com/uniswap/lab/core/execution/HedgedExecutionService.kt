@@ -53,6 +53,7 @@ class HedgedExecutionService(
     private val hedgeRepo: HedgeRepository,
     private val priceFeed: PriceFeed,
     private val publisher: ApplicationEventPublisher,
+    private val gasPriceOracle: com.uniswap.lab.core.blockchain.GasPriceOracle,
     @Value("\${blockchain.gas-price-gwei:0.1}")
     private val gasPriceGwei: Double = 0.1,
 ) {
@@ -85,11 +86,28 @@ class HedgedExecutionService(
         private val CEX_RETRY_DELAYS_MS   = longArrayOf(100L, 300L, 900L)
         /** Threshold padrão de self-arb quando o par não define selfArbThresholdPct. */
         val DEFAULT_SELF_ARB_THRESHOLD    = BigDecimal("0.005")
+        /** Slippage tolerance para CEX limit IOC (0.5% = 50bps). */
+        private val CEX_SLIPPAGE_PCT      = BigDecimal("0.005")
     }
 
-    private val GAS_PRICE: BigInteger by lazy {
-        BigDecimal(gasPriceGwei.toString()).multiply(BigDecimal("1000000000")).toBigInteger()
+    /** Gas price dinâmico via EIP-1559 oracle, fallback para config YAML. */
+    private fun currentGasPriceWei(): BigInteger {
+        return try {
+            gasPriceOracle.fetchEip1559Params().effectiveGasPriceWei
+        } catch (e: Exception) {
+            log.debug("[HEDGE] GasPriceOracle fallback — usando config YAML: {}", e.message)
+            BigDecimal(gasPriceGwei.toString()).multiply(BigDecimal("1000000000")).toBigInteger()
+        }
     }
+
+    /** Flag de shutdown — impede novas execuções durante drain de posições. */
+    @Volatile private var _shuttingDown = false
+
+    /** Sinaliza início do shutdown. Novas execuções serão rejeitadas. */
+    fun beginShutdown() { _shuttingDown = true }
+
+    /** Verifica se o serviço está em processo de shutdown. */
+    fun isShuttingDown(): Boolean = _shuttingDown
 
     // ─────────────────────────────────────────────────────────────────────────
     // MULTI-PAR: executePairHedgedTrade — fluxo sequencial
@@ -246,6 +264,11 @@ class HedgedExecutionService(
             val quoteSize = if (cexSide == "BUY")
                 confirmedAmount.multiply(expectedFillPrice).setScale(2, RoundingMode.HALF_UP)
             else null
+            // Price limit para slippage protection: BUY com margem acima, SELL com margem abaixo
+            val priceLimit = if (cexSide == "BUY")
+                expectedFillPrice.multiply(BigDecimal.ONE.add(CEX_SLIPPAGE_PCT)).setScale(8, RoundingMode.HALF_UP)
+            else
+                expectedFillPrice.multiply(BigDecimal.ONE.subtract(CEX_SLIPPAGE_PCT)).setScale(8, RoundingMode.HALF_UP)
             activeCex.placeMarketOrder(
                 productId     = pair.cexTradingProductId,
                 side          = cexSide,
@@ -253,6 +276,7 @@ class HedgedExecutionService(
                 quoteSize     = quoteSize,
                 clientOrderId = clientOrderId,
                 tradeType     = tradeType,
+                priceLimit    = priceLimit,
             )
         } catch (e: Exception) {
             log.warn("[HEDGE][{}] CEX leg falhou na primeira tentativa: {}", pair.id, e.message)
@@ -324,7 +348,7 @@ class HedgedExecutionService(
         // Gas é pago em ETH na Base L2 — usar preço ETH, não preço do token base
         val ethPriceUsd = if (pair.baseIsNativeEth) cexMidPrice
             else priceFeed.getLatestPriceFor("ETH-USDT") ?: cexMidPrice
-        val gasCostUsd = BigDecimal(GAS_ESTIMATE.multiply(GAS_PRICE))
+        val gasCostUsd = BigDecimal(GAS_ESTIMATE.multiply(currentGasPriceWei()))
             .divide(WEI_PER_ETH, 18, RoundingMode.HALF_UP)
             .multiply(ethPriceUsd).setScale(4, RoundingMode.HALF_UP)
 
@@ -541,6 +565,10 @@ class HedgedExecutionService(
                 confirmedExitAmt.setScale(pair.cexBaseDecimals, RoundingMode.DOWN) else null
             val quoteSize = if (cexExitSide == "BUY")
                 confirmedExitAmt.multiply(exitCexExpectedPrice).setScale(2, RoundingMode.HALF_UP) else null
+            val exitPriceLimit = if (cexExitSide == "BUY")
+                exitCexExpectedPrice.multiply(BigDecimal.ONE.add(CEX_SLIPPAGE_PCT)).setScale(8, RoundingMode.HALF_UP)
+            else
+                exitCexExpectedPrice.multiply(BigDecimal.ONE.subtract(CEX_SLIPPAGE_PCT)).setScale(8, RoundingMode.HALF_UP)
             exitCexClient.placeMarketOrder(
                 productId     = pair.cexTradingProductId,
                 side          = cexExitSide,
@@ -549,6 +577,7 @@ class HedgedExecutionService(
                 clientOrderId = exitClientOrderId,
                 tradeType     = entry.tradeType,
                 reduceOnly    = isPerp,
+                priceLimit    = exitPriceLimit,
             )
         } catch (e: Exception) {
             log.warn("[HEDGE-EXIT][{}] CEX de saída falhou (1ª tentativa): {}", entry.pair, e.message)
@@ -660,7 +689,11 @@ class HedgedExecutionService(
                     amount.setScale(pair.cexBaseDecimals, RoundingMode.DOWN) else null
                 val quoteSize = if (cexSide == "BUY")
                     amount.multiply(expectedFillPrice).setScale(2, RoundingMode.HALF_UP) else null
-                return activeCex.placeMarketOrder(pair.cexTradingProductId, cexSide, baseSize, quoteSize, retryId, tradeType, reduceOnly)
+                val priceLimit = if (cexSide == "BUY")
+                    expectedFillPrice.multiply(BigDecimal.ONE.add(CEX_SLIPPAGE_PCT)).setScale(8, RoundingMode.HALF_UP)
+                else
+                    expectedFillPrice.multiply(BigDecimal.ONE.subtract(CEX_SLIPPAGE_PCT)).setScale(8, RoundingMode.HALF_UP)
+                return activeCex.placeMarketOrder(pair.cexTradingProductId, cexSide, baseSize, quoteSize, retryId, tradeType, reduceOnly, priceLimit)
             } catch (e: Exception) {
                 log.warn("[HEDGE][{}] CEX retry {} falhou: {}", pair.id, i + 1, e.message)
             }

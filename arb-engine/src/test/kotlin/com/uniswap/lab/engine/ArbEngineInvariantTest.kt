@@ -45,6 +45,8 @@ class ArbEngineInvariantTest {
     private val cex            = mockk<CexTradeClient>(relaxed = true)
     private val cexFeeProvider = mockk<CexFeeProvider>(relaxed = true)
     private val wallet         = mockk<WalletManager>(relaxed = true)
+    private val fundingRate    = mockk<CexFundingRateService>(relaxed = true)
+    private val gasOracle      = mockk<GasPriceOracle>(relaxed = true)
 
     private val pair = PairConfig(
         id                    = "ETH/USDC",
@@ -102,6 +104,8 @@ class ArbEngineInvariantTest {
             cooldownBetweenTradesMs = 0L,
             gasPriceGwei            = 0.1,
             loggingConfig           = ArbitrageLoggingConfig(skipLogsEnabled = false),
+            fundingRateService      = fundingRate,
+            gasPriceOracle          = gasOracle,
         )
         every { cex.exchangeId() } returns "OKX"
         every { cexRegistry.getClient(any()) } returns cex
@@ -185,7 +189,7 @@ class ArbEngineInvariantTest {
 
         engine.evaluate()
 
-        verify { hedged wasNot Called }
+        verify(exactly = 0) { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
     }
 
     /**
@@ -208,7 +212,7 @@ class ArbEngineInvariantTest {
 
         engine.evaluate()
 
-        verify { hedged wasNot Called }
+        verify(exactly = 0) { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
     }
 
     /**
@@ -233,7 +237,7 @@ class ArbEngineInvariantTest {
 
         engine.evaluate()
 
-        verify { hedged wasNot Called }
+        verify(exactly = 0) { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
     }
 
     /**
@@ -425,7 +429,7 @@ class ArbEngineInvariantTest {
         engine.evaluate()
 
         // O 11º trade não deve ter disparado o hedged (cooldown ativo)
-        verify { hedged wasNot Called }
+        verify(exactly = 0) { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
     }
 
     /**
@@ -537,7 +541,7 @@ class ArbEngineInvariantTest {
         // Próximo tick DEX_SELL deve ser bloqueado pelo cooldown direcional
         clearMocks(hedged, answers = false, recordedCalls = true)
         engine.evaluate()
-        verify { hedged wasNot Called }
+        verify(exactly = 0) { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
     }
 
     /**
@@ -594,6 +598,8 @@ class ArbEngineInvariantTest {
             cexRegistry             = cexRegistry,
             cooldownBetweenTradesMs = 0L,
             loggingConfig           = ArbitrageLoggingConfig(skipLogsEnabled = false),
+            fundingRateService      = fundingRate,
+            gasPriceOracle          = gasOracle,
         )
         // Saldo entre "sem buffer" (22.50) e "com buffer 1.05" (23.625) → rejeitado com 1.05.
         // hasAdequateBalance é stubado para false para simular rejeição por USDT insuficiente.
@@ -601,7 +607,7 @@ class ArbEngineInvariantTest {
         every { cexInventory.hasAdequateBalance(any(), any(), any(), any(), any(), any(), any(), any()) } returns false
 
         engineHighBuffer.evaluate()
-        verify { hedged wasNot Called }
+        verify(exactly = 0) { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
     }
 
     /**
@@ -683,6 +689,8 @@ class ArbEngineInvariantTest {
                 cooldownBetweenTradesMs = 0L,
                 gasPriceGwei            = 0.1,
                 loggingConfig           = ArbitrageLoggingConfig(skipLogsEnabled = false),
+                fundingRateService      = fundingRate,
+                gasPriceOracle          = gasOracle,
             )
         }.isSuccess)
             .`as`("ArbEngine deve ser instanciável com priceImpactEstPct=null sem NPE")
@@ -761,6 +769,7 @@ class ArbEngineInvariantTest {
             gasPriceGwei            = 0.1,
             loggingConfig           = ArbitrageLoggingConfig(skipLogsEnabled = false),
             fundingRateService      = fundingRateService,
+            gasPriceOracle          = gasOracle,
         )
     }
 
@@ -780,7 +789,7 @@ class ArbEngineInvariantTest {
         setupPerpBuyScenario()
         buildPerpEngine(fundingRateService).evaluate()
 
-        verify { hedged wasNot Called }
+        verify(exactly = 0) { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
     }
 
     /**
@@ -802,7 +811,7 @@ class ArbEngineInvariantTest {
         setupPerpSellScenario()
         buildPerpEngine(fundingRateService).evaluate()
 
-        verify { hedged wasNot Called }
+        verify(exactly = 0) { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
     }
 
     /**
@@ -882,8 +891,10 @@ class ArbEngineInvariantTest {
             cooldownBetweenTradesMs    = 0L,
             gasPriceGwei               = 0.1,
             loggingConfig              = ArbitrageLoggingConfig(skipLogsEnabled = false),
+            fundingRateService         = fundingRate,
             dailyLossLimitUsd          = BigDecimal("5.00"),   // limite de $5 de perda
             maxConcurrentPerpPositions = 5,
+            gasPriceOracle             = gasOracle,
         )
 
         val goodBook = OrderBookDepth(
@@ -898,6 +909,11 @@ class ArbEngineInvariantTest {
         every { cexInventory.refreshBalances() } returns CexSnapshot(ethBalance = BigDecimal("10.0"), usdBalance = BigDecimal("500.0"))
         every { execution.withRetry(any(), any(), any<() -> Any>()) } answers { thirdArg<() -> Any>()() }
         every { poolReader.fetchDexPrice(any()) } returns BigDecimal("4.60")
+
+        // Saldos suficientes para executar trade
+        every { wallet.getEthBalanceRaw(any()) } returns
+            BigDecimal("1.0").multiply(BigDecimal("1e18")).toBigInteger()
+        every { cexInventory.hasAdequateBalance(any(), any(), any(), any(), any(), any(), any(), any()) } returns true
 
         // 1º trade: retorna prejuízo de $6 (acima do limite de $5)
         every {
@@ -951,8 +967,10 @@ class ArbEngineInvariantTest {
             cooldownBetweenTradesMs    = 0L,
             gasPriceGwei               = 0.1,
             loggingConfig              = ArbitrageLoggingConfig(skipLogsEnabled = false),
+            fundingRateService         = fundingRate,
             dailyLossLimitUsd          = null,
             maxConcurrentPerpPositions = 2,  // limite de 2 posições PERP
+            gasPriceOracle             = gasOracle,
         )
 
         val goodBook = OrderBookDepth(
@@ -1017,10 +1035,20 @@ class ArbEngineInvariantTest {
     fun `netProfitUsd inclui fundingCostUsd como deducao`() {
         val fundingRateService = mockk<CexFundingRateService>(relaxed = true)
         // Funding rate alto: 0.1% → para trade de ~$22 → ~$0.022 de custo
-        every { fundingRateService.currentFundingRate(any()) } returns BigDecimal("0.001")
+        every { fundingRateService.getLatestFundingRate(any(), any()) } returns BigDecimal("0.001")
 
+        val perpPair = pair.copy(
+            cexCandidates = listOf(
+                CexExchangeConfig(
+                    exchangeId        = "OKX",
+                    productId         = "ETH-USDT-SWAP",
+                    tradeType         = CexTradeType.PERP,
+                    maxFundingRatePct = BigDecimal("0.001"),
+                )
+            )
+        )
         val fundingEngine = ArbEngine(
-            pair                       = pair.copy(tradeType = CexTradeType.PERP),
+            pair                       = perpPair,
             execution                  = execution,
             poolReader                 = poolReader,
             hedged                     = hedged,
@@ -1037,6 +1065,7 @@ class ArbEngineInvariantTest {
             gasPriceGwei               = 0.1,
             loggingConfig              = ArbitrageLoggingConfig(skipLogsEnabled = false),
             fundingRateService         = fundingRateService,
+            gasPriceOracle             = gasOracle,
         )
 
         val goodBook = OrderBookDepth(
@@ -1056,7 +1085,7 @@ class ArbEngineInvariantTest {
         // Captura os argumentos passados ao hedged.executePairHedgedTrade
         val metricsSlot = slot<com.uniswap.lab.domain.models.TradeMetrics>()
         every {
-            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), capture(metricsSlot), any())
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), capture(metricsSlot), any())
         } returns HedgeResult(success = true, dexTxHash = "0x", cexOrderId = "c1", netProfitUsd = BigDecimal("0.01"))
 
         fundingEngine.evaluate()
@@ -1104,6 +1133,7 @@ class ArbEngineInvariantTest {
             cooldownBetweenTradesMs    = 0L,
             gasPriceGwei               = 0.1,
             loggingConfig              = ArbitrageLoggingConfig(skipLogsEnabled = false),
+            fundingRateService         = fundingRate,
             gasPriceOracle             = oracle,
         )
 
@@ -1120,6 +1150,11 @@ class ArbEngineInvariantTest {
         every { execution.withRetry(any(), any(), any<() -> Any>()) } answers { thirdArg<() -> Any>()() }
         every { poolReader.fetchDexPrice(any()) } returns BigDecimal("4.60")
         every { hedged.openPerpCount() } returns 0
+        // Simula saldo ETH/base suficiente para não abortar cedo
+        every { wallet.getEthBalanceRaw(any()) } returns
+            BigDecimal("1.0").multiply(BigDecimal("1e18")).toBigInteger()
+        every { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) } returns
+            HedgeResult(success = true, dexTxHash = "0x", cexOrderId = "c1", netProfitUsd = BigDecimal("0.5"))
 
         oracleEngine.evaluate()
 

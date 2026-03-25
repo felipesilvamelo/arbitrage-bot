@@ -305,8 +305,27 @@ class PairEngineConfig(
 
     @PreDestroy
     fun shutdown() {
+        log.warn("[MULTI-PAR] Shutdown iniciado — sinalizando engines para parar novas execuções.")
+        hedged.beginShutdown()
+
+        val openPositions = try { hedged.openPerpCount() } catch (_: Exception) { -1 }
+        if (openPositions > 0) {
+            log.warn("[MULTI-PAR] {} posição(ões) PERP ainda aberta(s) no momento do shutdown. " +
+                "Posições serão reconciliadas no próximo startup.", openPositions)
+        }
+
         scheduledFutures.forEach { it.cancel(false) }
-        schedulers.forEach { it.shutdown() }
+        schedulers.forEach { scheduler ->
+            scheduler.shutdown()
+            try {
+                if (!scheduler.awaitTermination(5, TimeUnit.SECONDS)) {
+                    scheduler.shutdownNow()
+                }
+            } catch (_: InterruptedException) {
+                scheduler.shutdownNow()
+                Thread.currentThread().interrupt()
+            }
+        }
         log.info("[MULTI-PAR] Engines alternativos encerrados.")
     }
 
