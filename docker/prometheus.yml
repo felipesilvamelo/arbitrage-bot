@@ -1,0 +1,19 @@
+global:
+  scrape_interval: 5s       # raspa a cada 5 segundos
+  evaluation_interval: 5s
+
+scrape_configs:
+  - job_name: arb-engine
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets:
+          - host.docker.internal:8080   # bot rodando no host (bootRun local)
+        labels:
+          env: local
+
+  # Descomente e ajuste quando o bot estiver containerizado:
+  # - job_name: arb-engine-docker
+  #   metrics_path: /actuator/prometheus
+  #   static_configs:
+  #     - targets:
+  #         - arb-app:8080

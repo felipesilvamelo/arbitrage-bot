@@ -21,6 +21,7 @@ import com.uniswap.lab.core.inventory.PairInventoryService
 import com.uniswap.lab.core.inventory.SharedUsdcReserve
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
 import com.uniswap.lab.core.service.TelegramNotifier
+import com.uniswap.lab.core.service.TradingModeToggleService
 import com.uniswap.lab.domain.models.PairConfig
 import com.uniswap.lab.engine.AltArbEngine
 import com.uniswap.lab.engine.ArbEngine
@@ -88,6 +89,7 @@ class PairEngineConfig(
     private val fundingRateService: CexFundingRateService,
     private val exitProps: ExitEngineProperties,
     private val gasPriceOracle: GasPriceOracle,
+    private val toggleService: TradingModeToggleService,
     @Value("\${arbitrage.max-consecutive-reverts:5}")
     private val maxReverts: Int,
     @Value("\${arbitrage.cooldown-minutes:5}")
@@ -289,6 +291,7 @@ class PairEngineConfig(
                 maxConcurrentPerpPositions = exitProps.maxConcurrentPerpPositions,
                 gasPriceOracle             = gasPriceOracle,
                 sessionPnlAggregator       = pnlAggregator,
+                toggleService              = toggleService,
             ) else AltArbEngine(
                 pair                       = pair,
                 execution                  = execution,
@@ -313,6 +316,7 @@ class PairEngineConfig(
                 maxConcurrentPerpPositions = exitProps.maxConcurrentPerpPositions,
                 gasPriceOracle             = gasPriceOracle,
                 sessionPnlAggregator       = pnlAggregator,
+                toggleService              = toggleService,
             )
 
             // Thread dedicada por par: garante que o nome do thread nos logs

@@ -191,6 +191,26 @@ arbitrage:
     min-net-profit-usd: 0.25  # lucro líquido mínimo por trade em USD
     slippage-bps: 200         # tolerância de slippage DEX (sqrtPriceLimitX96); < 50 = reverts, > 300 = risco de fill ruim
 
+# ──────────────────────────────────────────────────────────────────────────────
+# ACTUATOR / PROMETHEUS — Observabilidade via Micrometer
+#
+# Acesso: GET http://localhost:8080/actuator/prometheus
+# Prometheus raspa este endpoint a cada 5s (ver docker/prometheus.yml).
+# ──────────────────────────────────────────────────────────────────────────────
+management:
+  endpoints:
+    web:
+      exposure:
+        include: "prometheus,health,info"
+  endpoint:
+    prometheus:
+      enabled: true
+    health:
+      show-details: always
+  metrics:
+    tags:
+      application: arb-engine   # tag global em todas as métricas Prometheus
+
 logging:
   level:
     root:               WARN
