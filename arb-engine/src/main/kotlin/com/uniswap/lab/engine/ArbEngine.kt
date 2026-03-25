@@ -69,10 +69,10 @@ open class ArbEngine(
     private val cexRegistry: CexClientRegistry,
     /**
      * Cache de funding rates para contratos PERP.
-     * null (padrão) = funding rate não monitorado; trades PERP são avaliados sem custo de funding.
-     * Injetado pelo [com.uniswap.lab.app.config.PairEngineConfig] quando há pares PERP ativos.
+     * Obrigatório — trades PERP DEVEM considerar o custo de funding na avaliação P&L.
+     * Injetado pelo [com.uniswap.lab.app.config.PairEngineConfig].
      */
-    private val fundingRateService: CexFundingRateService? = null,
+    private val fundingRateService: CexFundingRateService,
     /**
      * Limite de perda acumulada por sessão em USD.
      * Quando sessionNetPnl < -dailyLossLimitUsd, o engine entra em cooldown permanente.
@@ -87,10 +87,9 @@ open class ArbEngine(
     private val maxConcurrentPerpPositions: Int = 5,
     /**
      * Oracle dinâmico de gas price (EIP-1559) para cálculo preciso de custo de gas.
-     * Quando presente, sobrepõe o [gasPriceGwei] estático do YAML.
-     * null = usa [gasPriceGwei] como fallback (retrocompatível).
+     * Sobrepõe o [gasPriceGwei] estático do YAML com leitura dinâmica do nó RPC.
      */
-    private val gasPriceOracle: com.uniswap.lab.core.blockchain.GasPriceOracle? = null,
+    private val gasPriceOracle: com.uniswap.lab.core.blockchain.GasPriceOracle,
 ) {
     private val log = LoggerFactory.getLogger(this::class.java)
 
@@ -128,9 +127,9 @@ open class ArbEngine(
     private val fallbackGasPrice: BigInteger =
         BigDecimal(gasPriceGwei.toString()).multiply(BigDecimal("1000000000")).toBigInteger()
 
-    /** Gas price dinâmico: prioriza oracle, fallback para config YAML. */
+    /** Gas price dinâmico via EIP-1559 oracle, fallback para config YAML. */
     private fun currentGasPriceWei(): BigInteger = try {
-        gasPriceOracle?.fetchEip1559Params()?.effectiveGasPriceWei ?: fallbackGasPrice
+        gasPriceOracle.fetchEip1559Params().effectiveGasPriceWei
     } catch (e: Exception) {
         fallbackGasPrice
     }
@@ -160,6 +159,9 @@ open class ArbEngine(
     }
 
     fun evaluate() {
+        // ── Graceful shutdown guard ────────────────────────────────────────────
+        if (hedged.isShuttingDown()) return
+
         val now = System.currentTimeMillis()
 
         // ── Kill-switch: limite de perda por sessão ────────────────────────────
@@ -386,7 +388,7 @@ open class ArbEngine(
         // DEX_SELL → posição LONG na CEX → paga funding quando fundingRate > 0
         // DEX_BUY  → posição SHORT na CEX → paga funding quando fundingRate < 0
         val fundingRate: BigDecimal? = if (winnerTradeType == CexTradeType.PERP) {
-            fundingRateService?.getLatestFundingRate(effectiveCexClient.exchangeId(), winner.productId)
+            fundingRateService.getLatestFundingRate(effectiveCexClient.exchangeId(), winner.productId)
         } else null
 
         val isFundingAdverse = when (direction) {
@@ -451,6 +453,21 @@ open class ArbEngine(
                 "(abertas: ${hedged.openPerpCount()}) — aguardando ExitEngine fechar posições existentes",
             )
             return
+        }
+
+        // ── Guard: margin buffer para PERP (proteção contra liquidação) ─────────
+        // 1x cross leverage requer margin = tradeSizeUsd. Exigimos 2x para buffer.
+        if (winnerTradeType == CexTradeType.PERP) {
+            val marginRequired = tradeSizeUsd.multiply(BigDecimal.TWO)
+            val snap = cexInventory.snapshot()
+            if (snap != null && snap.usdBalance < marginRequired) {
+                logSkipIfDue(
+                    "PERP_MARGIN_BUFFER",
+                    "PERP margin buffer insuficiente: USDT=${snap.usdBalance.setScale(2, RoundingMode.HALF_UP)} " +
+                    "< 2× margin=${marginRequired.setScale(2, RoundingMode.HALF_UP)}",
+                )
+                return
+            }
         }
 
         if (!checkCexBalance(direction, effectiveTradeSizeBase, cexAsk, winnerTradeType)) {

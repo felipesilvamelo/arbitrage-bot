@@ -166,11 +166,12 @@ class ExitEngineInvariantTest {
     fun setup() {
         fakeRepo.reset()
         hedgedService = HedgedExecutionService(
-            dex       = dex,
-            cex       = cex,
-            hedgeRepo = fakeRepo,
-            priceFeed = priceFeed,
-            publisher = publisher,
+            dex            = dex,
+            cex            = cex,
+            hedgeRepo      = fakeRepo,
+            priceFeed      = priceFeed,
+            publisher      = publisher,
+            gasPriceOracle = gasPriceOracle,
         )
         val props = ExitEngineProperties(
             enabled               = true,
@@ -225,7 +226,7 @@ class ExitEngineInvariantTest {
         val dexSlot = slot<TradeDirection>()
         every { dex.executePairTrade(any(), capture(dexSlot), any(), any(), any()) } returns
             ExecutionService.PairTradeResult(success = true, txHash = "0xabc")
-        every { cex.placeMarketOrder(any(), any(), any(), any(), any(), any(), any()) } returns mockCexResult
+        every { cex.placeMarketOrder(any(), any(), any(), any(), any(), any(), any(), any()) } returns mockCexResult
 
         hedgedService.closeHedgePosition(
             entry                = entry,
@@ -246,7 +247,7 @@ class ExitEngineInvariantTest {
         val cexSideSlot = slot<String>()
         every { dex.executePairTrade(any(), any(), any(), any(), any()) } returns
             ExecutionService.PairTradeResult(success = true, txHash = "0xdef")
-        every { cex.placeMarketOrder(any(), capture(cexSideSlot), any(), any(), any(), any(), any()) } returns mockCexResult
+        every { cex.placeMarketOrder(any(), capture(cexSideSlot), any(), any(), any(), any(), any(), any()) } returns mockCexResult
 
         hedgedService.closeHedgePosition(
             entry                = entry,
@@ -269,7 +270,7 @@ class ExitEngineInvariantTest {
         val tradeTypeSlot = slot<CexTradeType>()
         every { dex.executePairTrade(any(), any(), any(), any(), any()) } returns
             ExecutionService.PairTradeResult(success = true, txHash = "0x123")
-        every { cex.placeMarketOrder(any(), any(), any(), any(), any(), capture(tradeTypeSlot), any()) } returns mockCexResult
+        every { cex.placeMarketOrder(any(), any(), any(), any(), any(), capture(tradeTypeSlot), any(), any()) } returns mockCexResult
 
         hedgedService.closeHedgePosition(
             entry                = entry,
@@ -291,7 +292,7 @@ class ExitEngineInvariantTest {
         val tradeTypeSlot = slot<CexTradeType>()
         every { dex.executePairTrade(any(), any(), any(), any(), any()) } returns
             ExecutionService.PairTradeResult(success = true, txHash = "0x456")
-        every { cex.placeMarketOrder(any(), any(), any(), any(), any(), capture(tradeTypeSlot), any()) } returns mockCexResult
+        every { cex.placeMarketOrder(any(), any(), any(), any(), any(), capture(tradeTypeSlot), any(), any()) } returns mockCexResult
 
         hedgedService.closeHedgePosition(
             entry                = entry,
@@ -322,7 +323,7 @@ class ExitEngineInvariantTest {
 
         assertThat(result.success).isFalse()
         assertThat(result.revertToOpen).isTrue()
-        verify(exactly = 0) { cex.placeMarketOrder(any(), any(), any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { cex.placeMarketOrder(any(), any(), any(), any(), any(), any(), any(), any()) }
     }
 
     // ─── Invariante 7: P&L abaixo do mínimo → sem fechamento ─────────────────
@@ -361,7 +362,7 @@ class ExitEngineInvariantTest {
         )
         every { dex.executePairTrade(any(), any(), any(), any(), any()) } returns
             ExecutionService.PairTradeResult(success = true, txHash = "0xexit")
-        every { cex.placeMarketOrder(any(), any(), any(), any(), any(), any(), any()) } returns mockCexResult
+        every { cex.placeMarketOrder(any(), any(), any(), any(), any(), any(), any(), any()) } returns mockCexResult
 
         exitEngine.evaluate()
 
@@ -404,7 +405,7 @@ class ExitEngineInvariantTest {
         every { cexRegistry.getBook("OKX", any()) } returns null
         every { dex.executePairTrade(any(), any(), any(), any(), any()) } returns
             ExecutionService.PairTradeResult(success = true, txHash = "0xexpiry")
-        every { cex.placeMarketOrder(any(), any(), any(), any(), any(), any(), any()) } returns mockCexResult
+        every { cex.placeMarketOrder(any(), any(), any(), any(), any(), any(), any(), any()) } returns mockCexResult
 
         exitEngine.evaluate()
 
@@ -418,7 +419,7 @@ class ExitEngineInvariantTest {
     fun `Invariante 11 - tradeType PERP persistido no HedgeEntry ao criar posicao`() {
         every { dex.executePairTrade(any(), any(), any(), any(), any()) } returns
             ExecutionService.PairTradeResult(success = true, txHash = "0xnew")
-        every { cex.placeMarketOrder(any(), any(), any(), any(), any(), any(), any()) } returns mockCexResult
+        every { cex.placeMarketOrder(any(), any(), any(), any(), any(), any(), any(), any()) } returns mockCexResult
         every { cex.getBestBidAsk(any()) } returns Pair(BigDecimal("3000.0"), BigDecimal("3005.0"))
         every { priceFeed.getLatestPriceFor(any()) } returns BigDecimal("3000.0")
 
@@ -454,7 +455,7 @@ class ExitEngineInvariantTest {
         every { cexRegistry.getBook("OKX", any()) } returns null
         every { dex.executePairTrade(any(), any(), any(), any(), any()) } returns
             ExecutionService.PairTradeResult(success = true, txHash = "0xemergency")
-        every { cex.placeMarketOrder(any(), any(), any(), any(), any(), any(), any()) } returns mockCexResult
+        every { cex.placeMarketOrder(any(), any(), any(), any(), any(), any(), any(), any()) } returns mockCexResult
 
         exitEngine.evaluate()
 

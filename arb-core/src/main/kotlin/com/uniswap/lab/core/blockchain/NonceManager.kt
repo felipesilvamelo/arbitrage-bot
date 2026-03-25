@@ -1,11 +1,13 @@
 package com.uniswap.lab.core.blockchain
 
+import jakarta.annotation.PostConstruct
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
 import org.web3j.crypto.Credentials
 import org.web3j.protocol.Web3j
 import org.web3j.protocol.core.DefaultBlockParameterName
 import java.math.BigInteger
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
 
@@ -34,14 +36,17 @@ class NonceManager(
 
     companion object {
         private const val UNINITIALIZED = -1L
+        /** Timeout máximo para adquirir o lock — previne deadlock em caso de thread crash. */
+        private const val LOCK_TIMEOUT_SECONDS = 5L
     }
 
     /**
-     * Inicializa o nonce a partir da chain. Chamado pelo startup antes do loop de arbitragem.
+     * Inicializa o nonce a partir da chain. Executado automaticamente no startup via @PostConstruct.
      * Idempotente — safe para múltiplas chamadas.
      */
+    @PostConstruct
     fun initialize() {
-        lock.lock()
+        acquireLock("initialize")
         try {
             val onChain = fetchOnChainNonce()
             nonce.set(onChain.toLong())
@@ -55,14 +60,13 @@ class NonceManager(
      * Retorna o nonce atual e incrementa o contador interno.
      * Thread-safe: lock garante atomicidade entre leitura e incremento.
      *
-     * @throws IllegalStateException se o NonceManager não foi inicializado
+     * @throws IllegalStateException se o NonceManager não foi inicializado via @PostConstruct
      */
     fun getAndIncrement(): BigInteger {
-        lock.lock()
+        acquireLock("getAndIncrement")
         try {
-            if (nonce.get() == UNINITIALIZED) {
-                log.warn("[NONCE] Não inicializado — buscando da chain (lazy init)")
-                nonce.set(fetchOnChainNonce().toLong())
+            check(nonce.get() != UNINITIALIZED) {
+                "[NONCE] NonceManager não foi inicializado — @PostConstruct falhou ou não executou"
             }
             val current = nonce.getAndIncrement()
             log.debug("[NONCE] Alocado nonce={}", current)
@@ -79,11 +83,11 @@ class NonceManager(
      * a tx é rejeitada por nonce inválido.
      */
     fun syncWithChain() {
-        lock.lock()
+        acquireLock("syncWithChain")
         try {
             val onChain = fetchOnChainNonce()
             val previous = nonce.get()
-            // Só recua se a chain está à frente (não recuar nonces que já avançaram)
+            // Só avança se a chain está à frente (não recuar nonces que já avançaram)
             if (onChain.toLong() > previous) {
                 nonce.set(onChain.toLong())
                 log.warn("[NONCE] Sincronizado com chain: {} → {} (wallet={})",
@@ -93,6 +97,18 @@ class NonceManager(
             }
         } finally {
             lock.unlock()
+        }
+    }
+
+    /**
+     * Adquire o lock com timeout. Previne deadlock caso uma thread crashe durante hold.
+     * @throws IllegalStateException se timeout expirar (indica problema grave de concorrência)
+     */
+    private fun acquireLock(caller: String) {
+        if (!lock.tryLock(LOCK_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+            throw IllegalStateException(
+                "[NONCE] Timeout ao adquirir lock em $caller após ${LOCK_TIMEOUT_SECONDS}s — possível deadlock"
+            )
         }
     }
 

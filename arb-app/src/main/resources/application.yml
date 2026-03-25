@@ -93,6 +93,11 @@ arbitrage:
     # Posições PERP com funding acumulado >= este valor são fechadas imediatamente.
     perp-max-unrealized-loss-usd: ${PERP_MAX_UNREALIZED_LOSS_USD:50}
 
+  orphan-watchdog:
+    check-interval-ms: 60000
+    auto-recovery-enabled: true     # Late fill detection: verifica se CEX preencheu após timeout
+    max-orphan-age-for-recovery-ms: 300000  # 5min — ORPHANs mais antigos só alerta, não tenta recovery
+
   exchanges:
     okx:
       enabled: true   # OKX é sempre a exchange primária; desabilitar remove todos os pares

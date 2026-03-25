@@ -8,6 +8,7 @@ import com.uniswap.lab.domain.hedge.HedgeRepository
 import com.uniswap.lab.domain.hedge.HedgeStatus
 import com.uniswap.lab.domain.models.CexTradeType
 import org.slf4j.LoggerFactory
+import org.springframework.beans.factory.annotation.Value
 import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Service
 import java.math.BigDecimal
@@ -20,25 +21,33 @@ import java.time.Instant
  *
  * O [HedgeReconciliationService] só roda no startup. Este serviço cobre o gap:
  * detecta ORPHANs criados mid-session (ex: CEX exit falhou após 3 retries) e
- * alerta o operador via Telegram com urgência máxima.
+ * tenta recovery automático quando seguro (late fill detection).
+ *
+ * Recovery automático:
+ *   1. **Late CEX fill:** Se a CEX order foi eventualmente preenchida (polling expirou antes
+ *      do fill), detecta e marca como RESOLVED. SEM risco — posição já está hedgeada.
+ *   2. **Alerta:** Se recovery não é possível, alerta o operador via Telegram.
  *
  * Para PERP ORPHANs, a posição CEX fica aberta sem hedge DEX — exposição direcional
  * pura que pode causar perda de capital significativa.
- *
- * Não tenta fechar automaticamente (risco de agir em estado parcialmente observado).
- * O operador deve intervir manualmente via CEX UI ou aguardar o próximo restart
- * para reconciliação completa.
  */
 @Service
 class OrphanWatchdogService(
     private val hedgeRepo:   HedgeRepository,
     private val cexRegistry: CexClientRegistry,
     private val telegram:    TelegramNotifier,
+    @Value("\${arbitrage.orphan-watchdog.auto-recovery-enabled:true}")
+    private val autoRecoveryEnabled: Boolean = true,
+    @Value("\${arbitrage.orphan-watchdog.max-orphan-age-for-recovery-ms:300000}")
+    private val maxOrphanAgeForRecoveryMs: Long = 300_000L,
 ) {
     private val log = LoggerFactory.getLogger(OrphanWatchdogService::class.java)
 
     /** IDs de ORPHANs já alertados nesta sessão — evita spam de Telegram. */
     private val alertedOrphans = mutableSetOf<String>()
+
+    /** IDs de ORPHANs com recovery já tentado — evita retry loops. */
+    private val recoveryAttempted = mutableSetOf<String>()
 
     @Scheduled(fixedDelayString = "\${arbitrage.orphan-watchdog.check-interval-ms:60000}")
     fun evaluate() {
@@ -57,13 +66,21 @@ class OrphanWatchdogService(
 
         for (entry in orphans) {
             val entryKey = entry.id.value.toString()
+
+            // Tenta recovery automático (late fill detection)
+            if (autoRecoveryEnabled && entryKey !in recoveryAttempted) {
+                if (attemptLateFillRecovery(entry)) {
+                    recoveryAttempted.add(entryKey)
+                    continue // Recovery bem-sucedido — não alerta
+                }
+                recoveryAttempted.add(entryKey)
+            }
+
+            // Se já alertado, pula
             if (entryKey in alertedOrphans) continue
 
             val ageMinutes = Duration.between(entry.createdAt, Instant.now()).toMinutes()
             val isPerpExposure = entry.tradeType == CexTradeType.PERP
-
-            // Verifica estado real da posição CEX quando possível
-            val cexStatus = queryCexStatus(entry)
 
             val severity = if (isPerpExposure) "CRITICAL" else "WARNING"
             val message = buildString {
@@ -73,9 +90,12 @@ class OrphanWatchdogService(
                 append(" | size=${entry.sizeBase.setScale(6, RoundingMode.HALF_UP)}")
                 append(" | age=${ageMinutes}min")
                 append(" | filled=${entry.filled}")
-                if (cexStatus != null) append(" | cexStatus=$cexStatus")
+                if (entry.cexOrderId != null) append(" | cexOrderId=${entry.cexOrderId}")
                 if (isPerpExposure) {
                     append(" | AÇÃO URGENTE: posição CEX PERP aberta sem hedge DEX!")
+                }
+                if (!autoRecoveryEnabled) {
+                    append(" | auto-recovery DESABILITADO")
                 }
             }
 
@@ -92,15 +112,72 @@ class OrphanWatchdogService(
         }
     }
 
-    private fun queryCexStatus(entry: HedgeEntry): String? {
-        val client = cexRegistry.getClient(entry.exchangeId) ?: return null
-        val orderId = entry.cexOrderId ?: return "NO_CEX_ORDER"
+    /**
+     * Tenta detectar late fill da CEX (a ordem foi preenchida após o polling expirar).
+     *
+     * Se a ordem CEX foi preenchida, marca a posição como RESOLVED (hedgeada).
+     * Este é o cenário mais comum de ORPHAN: o polling expira antes do fill,
+     * mas a CEX eventualmente preenche a ordem.
+     *
+     * @return true se recovery bem-sucedido (posição resolvida)
+     */
+    private fun attemptLateFillRecovery(entry: HedgeEntry): Boolean {
+        val ageMs = Duration.between(entry.createdAt, Instant.now()).toMillis()
+
+        // Não tenta recovery de ORPHANs muito antigos (preço pode ter movido)
+        if (ageMs > maxOrphanAgeForRecoveryMs) {
+            log.info("[ORPHAN-WATCHDOG] ORPHAN {} muito antigo ({} min) — recovery skipped.",
+                entry.id.value, ageMs / 60_000)
+            return false
+        }
+
+        val cexOrderId = entry.cexOrderId ?: run {
+            // Sem cexOrderId = CEX nunca foi chamada. Nada a recuperar via late fill.
+            log.info("[ORPHAN-WATCHDOG] ORPHAN {} sem cexOrderId — recovery via late fill impossível.",
+                entry.id.value)
+            return false
+        }
+
+        val client = cexRegistry.getClient(entry.exchangeId) ?: run {
+            log.warn("[ORPHAN-WATCHDOG] Exchange {} não encontrada no registry.", entry.exchangeId)
+            return false
+        }
+
         return try {
-            val result = client.getOrder(orderId, entry.pair)
-            result.status
+            val cexResult = client.getOrderByClientId(cexOrderId, entry.pair)
+            if (cexResult != null && cexResult.filled) {
+                // Late fill detectado! A CEX preencheu a ordem após o timeout de polling.
+                // Marca como RESOLVED — a posição está de facto hedgeada.
+                hedgeRepo.markResolved(
+                    id           = entry.id,
+                    cexOrderId   = cexResult.orderId,
+                    filledSize   = cexResult.filledSize,
+                    avgFillPrice = cexResult.avgFillPrice,
+                )
+                log.warn(
+                    "[ORPHAN-WATCHDOG] LATE FILL RECOVERY — ORPHAN {} resolvido! " +
+                    "CEX order {} preenchida: size={} price={}. Posição agora RESOLVED.",
+                    entry.id.value, cexResult.orderId,
+                    cexResult.filledSize.setScale(6, RoundingMode.HALF_UP),
+                    cexResult.avgFillPrice.setScale(4, RoundingMode.HALF_UP),
+                )
+                telegram.sendTradeNotification(
+                    side     = "ORPHAN_RECOVERED",
+                    amount   = cexResult.filledSize.setScale(6, RoundingMode.HALF_UP),
+                    deltaUsd = BigDecimal.ZERO,
+                    totalUsd = BigDecimal.ZERO,
+                    txHash   = "pair=${entry.pair} late_fill=${cexResult.orderId}",
+                )
+                true
+            } else {
+                log.info("[ORPHAN-WATCHDOG] ORPHAN {} — CEX order {} não preenchida (status={}).",
+                    entry.id.value, cexOrderId, cexResult?.orderId ?: "NOT_FOUND")
+                false
+            }
         } catch (e: Exception) {
-            log.debug("[ORPHAN-WATCHDOG] Falha ao consultar CEX para {}: {}", entry.id.value, e.message)
-            "QUERY_FAILED"
+            log.warn("[ORPHAN-WATCHDOG] Falha ao consultar CEX para recovery de {}: {}",
+                entry.id.value, e.message)
+            false
         }
     }
 }
