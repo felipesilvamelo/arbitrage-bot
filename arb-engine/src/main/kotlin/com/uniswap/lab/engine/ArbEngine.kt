@@ -24,6 +24,7 @@ import com.uniswap.lab.domain.models.TradeDirection
 import com.uniswap.lab.domain.models.TradeError
 import com.uniswap.lab.domain.models.TradeEvent
 import com.uniswap.lab.domain.models.TradeMetrics
+import com.uniswap.lab.core.service.TradingModeToggleService
 import com.uniswap.lab.monitor.OkxPriceFeed
 import com.uniswap.lab.monitor.UniswapDexPriceFeed
 import org.slf4j.LoggerFactory
@@ -96,6 +97,12 @@ open class ArbEngine(
      * Se null, usa o sessionNetPnl local como fallback (compatibilidade).
      */
     private val sessionPnlAggregator: SessionPnlAggregator? = null,
+    /**
+     * Kill-switch dinâmico SPOT/PERP.
+     * null (padrão) = flags desativadas — todos os candidatos são aceitos.
+     * Leitura O(1) via AtomicBoolean; zero I/O no hot-path.
+     */
+    private val toggleService: TradingModeToggleService? = null,
 ) {
     private val log = LoggerFactory.getLogger(this::class.java)
 
@@ -200,6 +207,9 @@ open class ArbEngine(
         // ── Candidatos CEX: todas as exchanges configuradas para este par ────────
         // Sem exchange "primária": todas são iguais. CexRouter seleciona a melhor por bid/ask.
         val cexCandidates = pair.cexCandidates.mapNotNull { cexConfig ->
+            // Feature flags: O(1) sem I/O — verificado antes de qualquer chamada de rede
+            if (cexConfig.tradeType == CexTradeType.PERP && toggleService?.isPerpEnabled == false) return@mapNotNull null
+            if (cexConfig.tradeType == CexTradeType.SPOT && toggleService?.isSpotEnabled == false) return@mapNotNull null
             val client = cexRegistry.getClient(cexConfig.exchangeId) ?: return@mapNotNull null
             val book = cexRegistry.getBook(cexConfig.exchangeId, cexConfig.productId)
                 ?: runCatching { client.getOrderBookDepth(cexConfig.productId, levels = 10) }.getOrNull()
@@ -208,7 +218,13 @@ open class ArbEngine(
             CexRouter.CexCandidate(client, cexConfig.productId, book, cexConfig.tradeType)
         }
         if (cexCandidates.isEmpty()) {
-            logSkipIfDue("NO_CEX_BOOK", "nenhuma exchange ativa com book válido para ${pair.id}")
+            val allModeDisabled = toggleService != null && pair.cexCandidates.isNotEmpty() &&
+                pair.cexCandidates.all { c ->
+                    (c.tradeType == CexTradeType.PERP && !toggleService.isPerpEnabled) ||
+                    (c.tradeType == CexTradeType.SPOT && !toggleService.isSpotEnabled)
+                }
+            if (allModeDisabled) logSkipIfDue("DISABLED_MODE", "Modo de negociação desabilitado via painel de controle")
+            else logSkipIfDue("NO_CEX_BOOK", "nenhuma exchange ativa com book válido para ${pair.id}")
             return
         }
         // Primeiro candidato válido: usado para determinação inicial de direção e mid-price.

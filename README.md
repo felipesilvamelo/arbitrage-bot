@@ -76,7 +76,10 @@ Os diagramas abaixo estão disponíveis no board Miro com detalhamento completo 
 | Serialização      | Jackson (módulo Kotlin)           | —          | JSON de requests/responses CEX e configs           |
 | Notificações      | Telegram Bot API                  | —          | Alertas de trade, erros críticos e heartbeat       |
 | Smart contract    | Solidity / Foundry                | —          | `ArbitrageRouterV2.sol` — roteamento on-chain      |
-| Infra local       | Docker / Docker Compose           | —          | PostgreSQL para desenvolvimento (x86 e ARM)        |
+| Observabilidade   | Micrometer + Actuator             | (via Boot) | Exporta métricas para Prometheus via `/actuator/prometheus` |
+| Prometheus        | Prometheus                        | 2.52.0     | Coleta e armazena séries temporais de métricas     |
+| Grafana           | Grafana OSS                       | 10.4.2     | Dashboards de P&L, latência e contadores de trade  |
+| Infra local       | Docker / Docker Compose           | —          | PostgreSQL, Prometheus e Grafana para dev (x86/ARM)|
 
 ---
 
@@ -87,6 +90,22 @@ Os diagramas abaixo estão disponíveis no board Miro com detalhamento completo 
 - **Dual-leg paralela**: perna DEX em background thread, perna CEX síncrona — ambas confirmadas antes de contabilizar lucro
 - **Multi-par**: suporta ETH/USDC, LINK/USDC, UNI/USDC e qualquer par ERC-20/USDC configurável via banco de dados (tabelas `pair_configs` + `pair_cex_configs`) — perna DEX em USDC on-chain; perna CEX via SOR multi-CEX
 - **Guard de spread fresco**: re-verifica o spread imediatamente antes de assinar a transação — protege contra stale prices
+
+### Feature Flags Dinâmicas (Kill-Switch SPOT/PERP)
+
+Os modos SPOT e PERP podem ser desligados **individualmente em runtime**, sem reinicialização, via API REST:
+
+```
+GET  /api/admin/trading-mode                    → lê estado atual
+POST /api/admin/trading-mode/spot?enabled=false → desativa todos os candidatos SPOT
+POST /api/admin/trading-mode/perp?enabled=false → desativa todos os candidatos PERP
+POST /api/admin/trading-mode/spot?enabled=true  → reativa SPOT
+```
+
+- Implementado com `AtomicBoolean` em `TradingModeToggleService` — leitura O(1), zero I/O no hot-path
+- O filtro age no início do `evaluate()`, antes de qualquer chamada de rede — custo mínimo por tick
+- Quando todos os candidatos de um par são filtrados pelos flags, o skip é logado como `SKIP[DISABLED_MODE]`
+- Ambos os modos são habilitados por padrão — os flags não afetam o comportamento ao subir
 
 ### Segurança e Proteção de Capital
 - **Kill-switch automático**: desativa o engine após N reverts consecutivos (configurável: `arbitrage.max-consecutive-reverts`)
@@ -184,11 +203,35 @@ Serviço background que mantém o campo `accumulated_funding_fees` atualizado no
 - **Impacto no Exit Engine**: o `calcExitViability` desconta as funding fees acumuladas do P&L de saída — sem este serviço, o bot calculava P&L incorreto para posições longas abertas
 - **Hot-path safe**: corre exclusivamente em background via `@Scheduled`, não bloqueia `ArbEngine` nem `HedgedExecutionService`
 
+### Observabilidade (Prometheus + Grafana)
+
+O bot exporta métricas reais via **Micrometer + Actuator** no endpoint `/actuator/prometheus`:
+
+| Métrica | Tipo | Tags | Descrição |
+|---|---|---|---|
+| `arb.trade.latency` | Timer | `pair`, `type` | Latência ponta-a-ponta por par e tipo de trade |
+| `arb.trade.success.total` | Counter | `pair`, `type` | Trades executados com sucesso |
+| `arb.trade.revert.total` | Counter | `pair`, `reason`, `type` | Falhas/reverts por motivo |
+| `arb.session.pnl.usd` | Gauge | — | P&L líquido acumulado da sessão em USD |
+
+O Gauge `arb.session.pnl.usd` lê diretamente do `AtomicReference` interno — zero overhead extra sobre o rastreamento já existente.
+
+Para subir a stack de observabilidade local:
+
+```bash
+docker compose -f docker/docker-compose.x86.yml up -d
+```
+
+- **Prometheus** → `http://localhost:9090` (raspa `/actuator/prometheus` a cada 5s)
+- **Grafana** → `http://localhost:3000` (login: `admin`/`admin`)
+
+No Grafana: **Add data source → Prometheus → URL: `http://prometheus:9090`** → Save & Test.
+
 ### Monitoramento
 - **Notificações Telegram**: alerta em cada trade executado com lucro, spread capturado, hash da tx e patrimônio atualizado
 - **Heartbeat diagnóstico**: emite métricas periódicas de equity e latência (configurável, desligado por padrão)
 - **Structured logging**: eventos em JSON — `TRADE_DISPATCHING`, `TRADE_REVERT`, `HEDGE_SUCCESS` — para ingestão em log aggregators
-- **Skip logging**: loga o motivo de cada tick descartado — `SKIP[NO_CEX_PRICE]`, `SKIP[NO_DEX_PRICE]`, `SKIP[ZERO_SIZE]`, `SKIP[FLOOR]`, `SKIP[MARGIN]` — controlável via YAML
+- **Skip logging**: loga o motivo de cada tick descartado — `SKIP[NO_CEX_PRICE]`, `SKIP[NO_DEX_PRICE]`, `SKIP[ZERO_SIZE]`, `SKIP[FLOOR]`, `SKIP[MARGIN]`, `SKIP[DISABLED_MODE]` — controlável via YAML
 
 ### Configuração e Operação
 - **Taker fee dinâmica**: `CexFeeProvider` busca fee real da OKX com cache de 1h — elimina configuração manual
@@ -315,11 +358,11 @@ Portanto, neste exemplo o spread observado precisa ser **≥ 0,19%** para que o 
 |-------------------|------------------------------------------------------------------------------------------------------------|
 | `arb-domain`      | Modelos de domínio puros: `TradeEvent`, `TradeMetrics`, `TradeContext`, `TradeError`, `TradeDirection`     |
 | `arb-cex`         | Clientes CEX: `OkxTradeClient` (HMAC-SHA256, ctVal PERP), `BinanceTradeClient`, `CexInventoryService`, `FundingFeeAccumulatorService`, interface `CexTradeClient` |
-| `arb-core`        | Infraestrutura: `WalletManager`, `ExecutionService`, `HedgedExecutionService`, `GasPriceOracle`, `NonceManager`, `InventoryService`, `DashboardTUI`, `TelegramService`, preflight checks |
+| `arb-core`        | Infraestrutura: `WalletManager`, `ExecutionService`, `HedgedExecutionService`, `GasPriceOracle`, `NonceManager`, `TradingModeToggleService`, `InventoryService`, `DashboardTUI`, `TelegramService`, `ArbitrageMetrics` (Micrometer), preflight checks |
 | `arb-engine`      | Motor genérico multi-par (`ArbEngine`) — instanciado por par via `PairEngineConfig`                       |
 | `arb-persistence` | PostgreSQL + Flyway: `TradeJpaEntity`, `HedgeEntryJpaEntity`, `TradeRecordingService`                     |
 | `arb-monitor`     | Feeds de mercado: `OkxPriceFeed` (WebSocket CEX), `UniswapDexPriceFeed` (eth_subscribe DEX), `DiagnosticHeartbeat` |
-| `arb-app`         | Entrypoint Spring Boot: `ArbitrageApplication`, `PairEngineConfig`                                        |
+| `arb-app`         | Entrypoint Spring Boot: `ArbitrageApplication`, `PairEngineConfig`, `TradingModeAdminController`          |
 
 ### Grafo de Dependências
 
@@ -372,10 +415,10 @@ O `StartupHealthCheck` executa 6 verificações independentes antes de iniciar o
 
 Os arquivos Compose ficam em `docker/` com variantes para cada arquitetura:
 
-| Arquivo                        | Plataforma                        |
-|--------------------------------|-----------------------------------|
-| `docker/docker-compose.x86.yml` | x86-64 (Intel/AMD)               |
-| `docker/docker-compose.arm.yml` | ARM64 (Apple Silicon, Graviton)  |
+| Arquivo                        | Plataforma                        | Serviços                            |
+|--------------------------------|-----------------------------------|-------------------------------------|
+| `docker/docker-compose.x86.yml` | x86-64 (Intel/AMD)               | postgres · prometheus · grafana     |
+| `docker/docker-compose.arm.yml` | ARM64 (Apple Silicon, Graviton)  | postgres · prometheus · grafana     |
 
 ```bash
 # x86 (Intel/AMD)
@@ -385,7 +428,13 @@ docker compose -f docker/docker-compose.x86.yml up -d
 docker compose -f docker/docker-compose.arm.yml up -d
 ```
 
-- PostgreSQL disponível em `localhost:5432` (banco: `arbbot`, usuário: `arbbot`)
+| Serviço       | URL local                        | Credenciais         |
+|---------------|----------------------------------|---------------------|
+| PostgreSQL    | `localhost:5432`                 | `arbbot` / `arbbot` |
+| Prometheus    | `http://localhost:9090`          | —                   |
+| Grafana       | `http://localhost:3000`          | `admin` / `admin`   |
+
+O Prometheus raspa `/actuator/prometheus` a cada 5s (configurado em `docker/prometheus.yml`). No Grafana, adicione o datasource: **Connections → Data Sources → Prometheus → URL `http://prometheus:9090`**.
 
 As variáveis de conexão ficam em `.env.example` — copie para `.env` e preencha.
 
@@ -535,11 +584,12 @@ Quando ativo (`arbitrage.logging.skip-logs-enabled: true`), o bot emite um log `
 
 | Evento              | Motivo                                                                 |
 |---------------------|------------------------------------------------------------------------|
-| `SKIP[NO_CEX_PRICE]` | Feed de preço OKX indisponível — WebSocket desconectado ou sem dados  |
-| `SKIP[NO_DEX_PRICE]` | Preço DEX indisponível — sem dado WebSocket nem resposta RPC           |
-| `SKIP[ZERO_SIZE]`    | Trade size calculado é zero — saldo insuficiente para o fator definido |
-| `SKIP[FLOOR]`        | Spread abaixo do piso dinâmico — inclui o gap em % para diagnóstico   |
-| `SKIP[MARGIN]`       | Lucro líquido abaixo do mínimo — detalha custo, impacto e lucro bruto |
+| `SKIP[NO_CEX_PRICE]`    | Feed de preço OKX indisponível — WebSocket desconectado ou sem dados  |
+| `SKIP[NO_DEX_PRICE]`    | Preço DEX indisponível — sem dado WebSocket nem resposta RPC           |
+| `SKIP[ZERO_SIZE]`       | Trade size calculado é zero — saldo insuficiente para o fator definido |
+| `SKIP[FLOOR]`           | Spread abaixo do piso dinâmico — inclui o gap em % para diagnóstico   |
+| `SKIP[MARGIN]`          | Lucro líquido abaixo do mínimo — detalha custo, impacto e lucro bruto |
+| `SKIP[DISABLED_MODE]`   | Todos os candidatos CEX do par foram filtrados pelo kill-switch SPOT/PERP |
 
 Exemplo de saída:
 
