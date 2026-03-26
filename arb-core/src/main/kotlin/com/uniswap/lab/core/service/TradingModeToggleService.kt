@@ -17,11 +17,18 @@ import java.util.concurrent.atomic.AtomicBoolean
 class TradingModeToggleService {
     private val log = LoggerFactory.getLogger(TradingModeToggleService::class.java)
 
-    private val _isSpotEnabled = AtomicBoolean(true)
-    private val _isPerpEnabled = AtomicBoolean(true)
+    private val _isSpotEnabled      = AtomicBoolean(true)
+    private val _isPerpEnabled      = AtomicBoolean(true)
+    /**
+     * Flag mestre de execução real. Default false (Shadow Mode ativo por segurança).
+     * Quando false, o motor avalia oportunidades mas NÃO despacha ordens para CEX/DEX.
+     * Altere via POST /api/admin/trading-mode/execution?enabled=true.
+     */
+    private val _isExecutionEnabled = AtomicBoolean(false)
 
-    val isSpotEnabled: Boolean get() = _isSpotEnabled.get()
-    val isPerpEnabled: Boolean get() = _isPerpEnabled.get()
+    val isSpotEnabled:      Boolean get() = _isSpotEnabled.get()
+    val isPerpEnabled:      Boolean get() = _isPerpEnabled.get()
+    val isExecutionEnabled: Boolean get() = _isExecutionEnabled.get()
 
     fun setSpotEnabled(enabled: Boolean) {
         val prev = _isSpotEnabled.getAndSet(enabled)
@@ -35,9 +42,16 @@ class TradingModeToggleService {
             log.warn("[TOGGLE] PERP: {} → {}", label(prev), label(enabled))
     }
 
+    fun setExecutionEnabled(enabled: Boolean) {
+        val prev = _isExecutionEnabled.getAndSet(enabled)
+        if (prev != enabled)
+            log.warn("[TOGGLE] EXECUTION: {} → {}", label(prev), label(enabled))
+    }
+
     fun status(): Map<String, Boolean> = mapOf(
-        "spotEnabled" to isSpotEnabled,
-        "perpEnabled" to isPerpEnabled,
+        "spotEnabled"      to isSpotEnabled,
+        "perpEnabled"      to isPerpEnabled,
+        "executionEnabled" to isExecutionEnabled,
     )
 
     private fun label(v: Boolean) = if (v) "ATIVO" else "INATIVO"

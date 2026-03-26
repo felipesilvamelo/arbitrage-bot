@@ -556,9 +556,6 @@ open class ArbEngine(
                 return
             }
 
-            metrics.recordTrade(latencyMs)
-            lastTradeTime = System.currentTimeMillis()
-
             log.info(objectMapper.writeValueAsString(TradeEvent(
                 event   = "TRADE_DISPATCHING",
                 stage   = "STRATEGY[HEDGE]",
@@ -577,6 +574,26 @@ open class ArbEngine(
                     poolTickSpacing   = effectivePair.poolTickSpacing,
                 ),
             )))
+
+            // ── Shadow Mode guard ─────────────────────────────────────────────────
+            // Zero I/O: leitura O(1) de AtomicBoolean — sem banco, sem API externa.
+            // Posicionado APÓS toda a matemática de viabilidade e ANTES da execução real,
+            // garantindo que o log [SHADOW_MODE] reflita uma oportunidade 100% validada.
+            if (toggleService?.isExecutionEnabled == false) {
+                log.info(
+                    "[SHADOW_MODE] Oportunidade bloqueada (execução desabilitada) — " +
+                    "par={} direção={} spread={}% lucroLíquido=\${}",
+                    pair.id,
+                    direction,
+                    freshSpread.multiply(HUNDRED).setScale(4, RoundingMode.HALF_UP),
+                    netProfitUsd,
+                )
+                metrics.recordShadowOpportunity(pair.id)
+                return
+            }
+
+            metrics.recordTrade(latencyMs)
+            lastTradeTime = System.currentTimeMillis()
 
             val hedgeResult = try {
                 hedged.executePairHedgedTrade(
