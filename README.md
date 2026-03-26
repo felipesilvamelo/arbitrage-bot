@@ -93,21 +93,49 @@ Os diagramas abaixo estão disponíveis no board Miro com detalhamento completo 
 - **Multi-par**: suporta ETH/USDC, LINK/USDC, UNI/USDC e qualquer par ERC-20/USDC configurável via banco de dados (tabelas `pair_configs` + `pair_cex_configs`) — perna DEX em USDC on-chain; perna CEX via SOR multi-CEX
 - **Guard de spread fresco**: re-verifica o spread imediatamente antes de assinar a transação — protege contra stale prices
 
-### Feature Flags Dinâmicas (Kill-Switch SPOT/PERP)
+### Feature Flags Dinâmicas (Kill-Switch SPOT/PERP + Shadow Mode)
 
-Os modos SPOT e PERP podem ser desligados **individualmente em runtime**, sem reinicialização, via API REST:
+Os modos de operação podem ser controlados **individualmente em runtime**, sem reinicialização, via API REST:
 
 ```
-GET  /api/admin/trading-mode                    → lê estado atual
-POST /api/admin/trading-mode/spot?enabled=false → desativa todos os candidatos SPOT
-POST /api/admin/trading-mode/perp?enabled=false → desativa todos os candidatos PERP
-POST /api/admin/trading-mode/spot?enabled=true  → reativa SPOT
+GET  /api/admin/trading-mode                         → lê estado atual dos três flags
+POST /api/admin/trading-mode/spot?enabled=false      → desativa todos os candidatos SPOT
+POST /api/admin/trading-mode/perp?enabled=false      → desativa todos os candidatos PERP
+POST /api/admin/trading-mode/spot?enabled=true       → reativa SPOT
+POST /api/admin/trading-mode/execution?enabled=true  → sai do Shadow Mode → execução real
+POST /api/admin/trading-mode/execution?enabled=false → entra no Shadow Mode (dry-run)
 ```
 
 - Implementado com `AtomicBoolean` em `TradingModeToggleService` — leitura O(1), zero I/O no hot-path
-- O filtro age no início do `evaluate()`, antes de qualquer chamada de rede — custo mínimo por tick
+- O filtro SPOT/PERP age no início do `evaluate()`, antes de qualquer chamada de rede
 - Quando todos os candidatos de um par são filtrados pelos flags, o skip é logado como `SKIP[DISABLED_MODE]`
-- Ambos os modos são habilitados por padrão — os flags não afetam o comportamento ao subir
+- SPOT e PERP são habilitados por padrão; `executionEnabled` começa em **false** (Shadow Mode por segurança)
+
+### Shadow Mode (Dry-Run / Apenas Monitoramento)
+
+O Shadow Mode permite validar a estratégia em produção **sem arriscar capital real**. O motor executa integralmente — leitura de preços, SOR CEX, cálculo de gas via oráculo EIP-1559, VWAP, deduções de taxas e verificação de `minNetProfitUsd` — mas intercepta a execução antes de despachar qualquer ordem.
+
+**Comportamento quando `executionEnabled = false`:**
+
+1. Todo o pipeline de avaliação roda normalmente
+2. O log `TRADE_DISPATCHING` é emitido (mostra exatamente o que seria despachado)
+3. O guard `[SHADOW_MODE]` intercepta antes de chamar `hedged.executePairHedgedTrade()`
+4. Um log INFO é emitido com par, direção, spread e lucro líquido que **teria** sido capturado
+5. O contador Prometheus `arb.shadow.opportunity.total{pair="..."}` é incrementado
+6. `return` — nenhuma ordem é enviada à CEX ou blockchain
+7. O cooldown entre trades **não** é resetado — o timer de execução real permanece intacto
+
+**Ativar modo live:**
+```
+POST /api/admin/trading-mode/execution?enabled=true
+```
+
+**Exemplo de log Shadow Mode:**
+```
+[SHADOW_MODE] Oportunidade bloqueada (execução desabilitada) — par=ETH/USDC direção=DEX_BUY spread=0.2341% lucroLíquido=$0.47
+```
+
+> **Padrão seguro**: o bot sobe em Shadow Mode. Toda a matemática pode ser validada nos logs antes de habilitar execução real via API.
 
 ### Segurança e Proteção de Capital
 - **Kill-switch automático**: desativa o engine após N reverts consecutivos (configurável: `arbitrage.max-consecutive-reverts`)
@@ -223,6 +251,7 @@ Health probes disponíveis para AWS ECS/ALB:
 | `arb.trade.success.total` | Counter | `pair`, `type` | Trades executados com sucesso |
 | `arb.trade.revert.total` | Counter | `pair`, `reason`, `type` | Falhas/reverts por motivo |
 | `arb.session.pnl.usd` | Gauge | — | P&L líquido acumulado da sessão em USD |
+| `arb.shadow.opportunity.total` | Counter | `pair` | Oportunidades lucrativas bloqueadas pelo Shadow Mode (todos os guards passaram, execução desabilitada) |
 
 O Gauge `arb.session.pnl.usd` lê diretamente do `AtomicReference` interno — zero overhead extra sobre o rastreamento já existente.
 
@@ -240,7 +269,7 @@ No Grafana: **Add data source → Prometheus → URL: `http://prometheus:9090`**
 ### Monitoramento
 - **Notificações Telegram**: alerta em cada trade executado com lucro, spread capturado, hash da tx e patrimônio atualizado
 - **Heartbeat diagnóstico**: emite métricas periódicas de equity e latência (configurável, desligado por padrão)
-- **Structured logging**: eventos em JSON — `TRADE_DISPATCHING`, `TRADE_REVERT`, `HEDGE_SUCCESS` — para ingestão em log aggregators
+- **Structured logging**: eventos em JSON — `TRADE_DISPATCHING`, `[SHADOW_MODE]`, `TRADE_REVERT`, `HEDGE_SUCCESS` — para ingestão em log aggregators
 - **Skip logging**: loga o motivo de cada tick descartado — `SKIP[NO_CEX_PRICE]`, `SKIP[NO_DEX_PRICE]`, `SKIP[ZERO_SIZE]`, `SKIP[FLOOR]`, `SKIP[MARGIN]`, `SKIP[DISABLED_MODE]` — controlável via YAML
 
 ### Configuração e Operação
@@ -290,10 +319,19 @@ O diagrama abaixo mostra o caminho completo de uma oportunidade de arbitragem, d
                                            │
                                  ┌─────────▼──────────────┐
                                  │   TRADE_DISPATCHING     │
-                                 │   (evento emitido,      │
-                                 │    métricas contadas)   │
+                                 │   (log JSON emitido)    │
                                  └─────────┬──────────────┘
                                            │
+                               ┌───────────▼─────────────────┐
+                               │     Shadow Mode guard        │
+                               │  isExecutionEnabled?         │
+                               └────────┬──────────┬─────────┘
+                           false ↙                 ↘ true
+                    [log SHADOW_MODE]   ┌───────────▼──────────┐
+                    [counter Prometheus]│ metrics.recordTrade() │
+                    [return]            │ lastTradeTime = now   │
+                                        └───────────┬──────────┘
+                                                    │
                         ┌──────────────────▼──────────────────────┐
                         │        HedgedExecutionService            │
                         │                                          │
@@ -496,6 +534,43 @@ DB_PASSWORD=...
 
 > **Ao menos uma exchange deve estar habilitada** (`arbitrage.exchanges.okx.enabled=true` ou `arbitrage.exchanges.binance.enabled=true`). O bot falhará no startup com mensagem clara se nenhuma exchange ativa for encontrada para um par habilitado.
 
+### Onboarding Automático de Pares (API)
+
+O `PairOnboardingController` permite adicionar um novo par ao bot com **um único comando REST**, sem manipulação manual de SQL:
+
+```
+POST /api/admin/pairs/onboard?symbol=LINK
+```
+
+O endpoint executa automaticamente:
+1. **Descoberta de metadados do token**: símbolo, endereço na Base, decimais (via adapter configurável — ex: CoinGecko)
+2. **Descoberta de suporte CEX**: verifica quais exchanges cadastradas (OKX, Binance) suportam o par `SYMBOL/USDC`
+3. **Criação do `PairConfig`**: persiste na tabela `pair_configs` com `enabled=false` (sempre inativo até revisão manual)
+4. **Criação dos `pair_cex_configs`**: registra todas as exchanges que suportam o par
+
+**Resposta de sucesso (HTTP 201):**
+```json
+{
+  "pairId": "LINK/USDC",
+  "message": "Par criado com enabled=false. Revise os parâmetros e ative via SQL.",
+  "cexCount": 2
+}
+```
+
+**Erros comuns:**
+- `422 Unprocessable Entity` — token ilíquido, não encontrado, ou nenhuma CEX suporta o par
+- `409 Conflict` — par já existe no banco
+
+Após o onboarding, revise os parâmetros na tabela `pair_configs` e ative o par:
+
+```sql
+UPDATE pair_configs
+SET enabled = true, min_net_profit_usd = 0.15, trade_size_usd = 150
+WHERE id = 'LINK/USDC';
+```
+
+> **Arquitetura**: implementado via Hexagonal Architecture — `OnboardNewPairUseCase` (Application) orquestra três ports: `TokenMetadataPort`, `CexDiscoveryPort` e `PairConfigPersistencePort`. Os adapters de infra ficam em `arb-app`; o domínio é puro e testável sem Spring.
+
 ### Gerenciar Pares (banco de dados)
 
 Os pares de arbitragem são configurados em duas tabelas:
@@ -580,7 +655,8 @@ O bot emite eventos de log com campos padronizados para facilitar ingestão em s
 
 | Evento                  | Quando é emitido                                              | Campos-chave                                   |
 |-------------------------|---------------------------------------------------------------|------------------------------------------------|
-| `TRADE_DISPATCHING`     | Todos os guards passaram — trade será executado               | `pair`, `direction`, `spread`, `tradeSizeUsd`  |
+| `TRADE_DISPATCHING`     | Todos os guards passaram — trade será executado (ou interceptado pelo Shadow Mode) | `pair`, `direction`, `spread`, `tradeSizeUsd`  |
+| `[SHADOW_MODE]`         | Oportunidade barrada pelo Shadow Mode (`executionEnabled=false`) — todos os guards passaram | `par`, `direção`, `spread%`, `lucroLíquido$` |
 | `HEDGE_SUCCESS`         | Ambas as pernas confirmadas com sucesso                       | `netProfitUsd`, `dexTxHash`, `cexOrderId`      |
 | `TRADE_REVERT`          | Transação DEX revertida on-chain                              | `revertReason`, `consecutiveReverts`           |
 | `HEDGE_PARTIAL_FILL`    | CEX preencheu parcialmente a ordem (split fill)               | `filledQty`, `requestedQty`, `alertSent`       |
@@ -726,6 +802,14 @@ Interface interativa para os endpoints de administração:
 | `GET /swagger-ui.html` | UI Swagger (navegador) |
 | `GET /v3/api-docs/admin-api` | OpenAPI 3 spec em JSON |
 
-Endpoints documentados: `PairSizingController`, `PairOnboardingController`, `TradingModeAdminController`.
+Endpoints documentados:
+
+| Controller | Endpoints |
+|---|---|
+| `TradingModeAdminController` | `GET /trading-mode`, `POST /trading-mode/spot`, `POST /trading-mode/perp`, `POST /trading-mode/execution` |
+| `PairOnboardingController` | `POST /pairs/onboard?symbol=LINK` |
+| `PairSizingController` | endpoints de sizing por par |
+
+Todos sob o prefixo `/api/admin/`.
 
 > O Swagger escaneia exclusivamente o pacote `com.uniswap.lab.app.web.controller` — endpoints internos do Spring (Actuator, etc.) não aparecem no schema.

@@ -90,6 +90,17 @@ class ArbitrageMetrics(private val registry: MeterRegistry) {
         _totalLatencyMs.addAndGet(latencyMs)
     }
 
+    /**
+     * Incrementa o contador Prometheus de oportunidades bloqueadas pelo Shadow Mode.
+     *
+     * Chamado APENAS quando [TradingModeToggleService.isExecutionEnabled] == false e
+     * a oportunidade passou por TODOS os filtros de rentabilidade (netProfitUsd ≥ minNetProfit).
+     * Zero I/O: [MeterRegistry.counter] é thread-safe e não bloqueia o hot-path.
+     */
+    fun recordShadowOpportunity(pairId: String) {
+        registry.counter("arb.shadow.opportunity.total", Tags.of("pair", pairId)).increment()
+    }
+
     /** Registra um BUY ignorado por saldo USDC insuficiente. */
     fun recordUsdcSkip(required: BigDecimal) {
         buySkipsUsdc.incrementAndGet()

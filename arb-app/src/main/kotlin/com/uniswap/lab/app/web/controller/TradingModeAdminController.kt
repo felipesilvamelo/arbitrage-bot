@@ -42,4 +42,23 @@ class TradingModeAdminController(private val toggleService: TradingModeToggleSer
             "message"     to "PERP ${if (enabled) "habilitado" else "desabilitado"}",
         ))
     }
+
+    /**
+     * Habilita ou desabilita a execução real de ordens (Shadow Mode).
+     *
+     * POST /api/admin/trading-mode/execution?enabled=false → Shadow Mode ON
+     * POST /api/admin/trading-mode/execution?enabled=true  → Execução real ON
+     *
+     * Quando desabilitado, o motor avalia oportunidades e loga [SHADOW_MODE]
+     * sem despachar nenhuma ordem para CEX ou blockchain.
+     */
+    @PostMapping("/execution")
+    fun setExecution(@RequestParam enabled: Boolean): ResponseEntity<Map<String, Any>> {
+        toggleService.setExecutionEnabled(enabled)
+        return ResponseEntity.ok(mapOf(
+            "executionEnabled" to enabled,
+            "message"          to if (enabled) "Execução real HABILITADA (modo live)"
+                                  else "Execução DESABILITADA (shadow mode ativo)",
+        ))
+    }
 }
