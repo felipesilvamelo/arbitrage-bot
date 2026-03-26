@@ -77,6 +77,7 @@ Os diagramas abaixo estão disponíveis no board Miro com detalhamento completo 
 | Notificações      | Telegram Bot API                  | —          | Alertas de trade, erros críticos e heartbeat       |
 | Smart contract    | Solidity / Foundry                | —          | `ArbitrageRouterV2.sol` — roteamento on-chain      |
 | Observabilidade   | Micrometer + Actuator             | (via Boot) | Health probes, métricas Prometheus e graceful shutdown AWS ECS |
+| Feature Flags     | ConfigCat SDK (Java)              | 9.4.2      | Feature flags remotas (Shadow Mode, Spot, Perp) com AutoPoll — avaliação O(1) em RAM, sem I/O no hot-path |
 | API Docs          | springdoc-openapi (Swagger UI)    | 2.8.6      | Documentação interativa dos endpoints admin (`/swagger-ui.html`) |
 | Log JSON          | logstash-logback-encoder          | 8.0        | Formato JSON estruturado para AWS CloudWatch (profiles `prod`/`aws`) |
 | Prometheus        | Prometheus                        | 2.52.0     | Coleta e armazena séries temporais de métricas     |
@@ -95,21 +96,29 @@ Os diagramas abaixo estão disponíveis no board Miro com detalhamento completo 
 
 ### Feature Flags Dinâmicas (Kill-Switch SPOT/PERP + Shadow Mode)
 
-Os modos de operação podem ser controlados **individualmente em runtime**, sem reinicialização, via API REST:
+Os modos de operação são controlados via **[ConfigCat](https://app.configcat.com)** — painel web em tempo real, sem redeploy ou reinicialização do bot.
 
-```
-GET  /api/admin/trading-mode                         → lê estado atual dos três flags
-POST /api/admin/trading-mode/spot?enabled=false      → desativa todos os candidatos SPOT
-POST /api/admin/trading-mode/perp?enabled=false      → desativa todos os candidatos PERP
-POST /api/admin/trading-mode/spot?enabled=true       → reativa SPOT
-POST /api/admin/trading-mode/execution?enabled=true  → sai do Shadow Mode → execução real
-POST /api/admin/trading-mode/execution?enabled=false → entra no Shadow Mode (dry-run)
-```
+#### Flags configuradas no dashboard ConfigCat
 
-- Implementado com `AtomicBoolean` em `TradingModeToggleService` — leitura O(1), zero I/O no hot-path
+| Flag Key            | Tipo    | Default | Descrição                                                                  |
+|---------------------|---------|---------|----------------------------------------------------------------------------|
+| `execution_enabled` | Boolean | `false` | `false` = Shadow Mode ativo; `true` = ordens reais despachadas             |
+| `spot_enabled`      | Boolean | `false` | Habilita todos os pares/candidatos SPOT                                    |
+| `perp_enabled`      | Boolean | `false` | Habilita todos os pares/candidatos PERP (contratos perpétuos)              |
+
+#### Como funciona
+
+- O `ConfigCatClient` roda em **AutoPoll** (intervalo: 30s) — baixa as regras em background thread
+- A cada tick, `TradingModeToggleService` lê as flags da **cache em memória RAM** (O(1), zero I/O de rede no hot-path)
+- **Fail-safe por design**: todos os defaults são `false`. Se a CDN do ConfigCat for inacessível ou a `CONFIGCAT_SDK_KEY` for inválida, o bot entra automaticamente em Shadow Mode sem lançar exceção
 - O filtro SPOT/PERP age no início do `evaluate()`, antes de qualquer chamada de rede
 - Quando todos os candidatos de um par são filtrados pelos flags, o skip é logado como `SKIP[DISABLED_MODE]`
-- SPOT e PERP são habilitados por padrão; `executionEnabled` começa em **false** (Shadow Mode por segurança)
+
+#### Para ativar execução real
+
+1. Acesse o [dashboard ConfigCat](https://app.configcat.com)
+2. Navegue até a flag `execution_enabled`
+3. Ative o toggle → salve → o bot detecta a mudança em até 30s automaticamente
 
 ### Shadow Mode (Dry-Run / Apenas Monitoramento)
 
@@ -126,9 +135,8 @@ O Shadow Mode permite validar a estratégia em produção **sem arriscar capital
 7. O cooldown entre trades **não** é resetado — o timer de execução real permanece intacto
 
 **Ativar modo live:**
-```
-POST /api/admin/trading-mode/execution?enabled=true
-```
+
+Ative a flag `execution_enabled` no [dashboard ConfigCat](https://app.configcat.com). O bot detecta a mudança em até 30s (AutoPoll), sem reinicialização.
 
 **Exemplo de log Shadow Mode:**
 ```
@@ -406,11 +414,11 @@ Portanto, neste exemplo o spread observado precisa ser **≥ 0,19%** para que o 
 |-------------------|------------------------------------------------------------------------------------------------------------|
 | `arb-domain`      | Modelos de domínio puros: `TradeEvent`, `TradeMetrics`, `TradeContext`, `TradeError`, `TradeDirection`     |
 | `arb-cex`         | Clientes CEX: `OkxTradeClient` (HMAC-SHA256, ctVal PERP), `BinanceTradeClient`, `CexInventoryService`, `FundingFeeAccumulatorService`, interface `CexTradeClient` |
-| `arb-core`        | Infraestrutura: `WalletManager`, `ExecutionService`, `HedgedExecutionService`, `GasPriceOracle`, `NonceManager`, `TradingModeToggleService`, `InventoryService`, `DashboardTUI`, `TelegramService`, `ArbitrageMetrics` (Micrometer), preflight checks |
+| `arb-core`        | Infraestrutura: `WalletManager`, `ExecutionService`, `HedgedExecutionService`, `GasPriceOracle`, `NonceManager`, `TradingModeToggleService` (lê flags do ConfigCat via `ConfigCatConfig`), `InventoryService`, `DashboardTUI`, `TelegramService`, `ArbitrageMetrics` (Micrometer), preflight checks |
 | `arb-engine`      | Motor genérico multi-par (`ArbEngine`) — instanciado por par via `PairEngineConfig`                       |
 | `arb-persistence` | PostgreSQL + Flyway: `TradeJpaEntity`, `HedgeEntryJpaEntity`, `TradeRecordingService`                     |
 | `arb-monitor`     | Feeds de mercado: `OkxPriceFeed` (WebSocket CEX), `UniswapDexPriceFeed` (eth_subscribe DEX), `DiagnosticHeartbeat` |
-| `arb-app`         | Entrypoint Spring Boot: `ArbitrageApplication`, `PairEngineConfig`, `TradingModeAdminController`, `OpenApiConfig`, `logback-spring.xml` |
+| `arb-app`         | Entrypoint Spring Boot: `ArbitrageApplication`, `PairEngineConfig`, `OpenApiConfig`, `logback-spring.xml` |
 
 ### Grafo de Dependências
 
@@ -524,6 +532,10 @@ OKX_PASSPHRASE=...
 # Binance (obrigatório se arbitrage.exchanges.binance.enabled=true)
 BINANCE_API_KEY=...       # opcional — apenas se Binance habilitada
 BINANCE_SECRET_KEY=...    # opcional — apenas se Binance habilitada
+
+# ConfigCat — Feature Flags (obrigatório)
+# Obtenha em: app.configcat.com → seu produto → SDK Key
+CONFIGCAT_SDK_KEY=...
 
 TELEGRAM_BOT_TOKEN=...   # opcional
 TELEGRAM_CHAT_ID=...     # opcional
