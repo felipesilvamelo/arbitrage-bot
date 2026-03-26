@@ -85,6 +85,20 @@ okx:
 #      na tabela pair_configs para os pares desejados.
 # ──────────────────────────────────────────────────────────────────────────────
 arbitrage:
+  # ──────────────────────────────────────────────────────────────────────────
+  # CONFIGCAT — Feature Flags (Shadow Mode, Spot, Perp)
+  #
+  # Crie as flags no dashboard: app.configcat.com
+  #   - execution_enabled  → false = Shadow Mode; true = ordens reais
+  #   - spot_enabled        → habilita perna SPOT
+  #   - perp_enabled        → habilita perna PERP
+  #
+  # O cliente faz AutoPoll a cada 30s em background.
+  # Default de todas as flags = false (fail-safe se CDN inacessível).
+  # ──────────────────────────────────────────────────────────────────────────
+  configcat:
+    sdk-key: ${CONFIGCAT_SDK_KEY}
+
   exit:
     enabled: true
     check-interval-ms: 5000
