@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Configuração de logs para o arb-engine.
+
+  Profiles:
+    prod / aws  → JSON estruturado (CloudWatch / log aggregators)
+    outros      → texto legível para desenvolvimento local
+
+  Os níveis de log (logging.level.*) continuam sendo lidos do application.yml
+  pelo Spring Boot — este arquivo controla apenas formato e destino.
+-->
+<configuration>
+
+    <!-- ─────────────────────────────────────────────────────────
+         Appender 1: texto plano (desenvolvimento local)
+         ───────────────────────────────────────────────────────── -->
+    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>%d{HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n</pattern>
+        </encoder>
+    </appender>
+
+    <!-- ─────────────────────────────────────────────────────────
+         Appender 2: JSON estruturado (AWS CloudWatch / prod)
+         Campos extras: traceId, pairId e tradeId do MDC são
+         automaticamente incluídos pelo LogstashEncoder como
+         campos de primeiro nível no JSON.
+         ───────────────────────────────────────────────────────── -->
+    <appender name="JSON_CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder class="net.logstash.logback.encoder.LogstashEncoder">
+            <!-- Campos do MDC relevantes para queries no CloudWatch Insights -->
+            <includeMdcKeyName>tradeId</includeMdcKeyName>
+            <includeMdcKeyName>pairId</includeMdcKeyName>
+            <includeMdcKeyName>direction</includeMdcKeyName>
+        </encoder>
+    </appender>
+
+    <!-- ─────────────────────────────────────────────────────────
+         Profile: prod ou aws → JSON para CloudWatch
+         ───────────────────────────────────────────────────────── -->
+    <springProfile name="prod,aws">
+        <root level="WARN">
+            <appender-ref ref="JSON_CONSOLE"/>
+        </root>
+        <!-- Reduz noise de libs externas em prod -->
+        <logger name="org.web3j"          level="WARN" additivity="false"><appender-ref ref="JSON_CONSOLE"/></logger>
+        <logger name="okhttp3"            level="WARN" additivity="false"><appender-ref ref="JSON_CONSOLE"/></logger>
+        <logger name="org.hibernate"      level="WARN" additivity="false"><appender-ref ref="JSON_CONSOLE"/></logger>
+        <logger name="com.zaxxer.hikari"  level="WARN" additivity="false"><appender-ref ref="JSON_CONSOLE"/></logger>
+        <logger name="com.uniswap.lab"    level="INFO" additivity="false"><appender-ref ref="JSON_CONSOLE"/></logger>
+    </springProfile>
+
+    <!-- ─────────────────────────────────────────────────────────
+         Outros profiles → texto legível para dev/local
+         ───────────────────────────────────────────────────────── -->
+    <springProfile name="!prod &amp; !aws">
+        <root level="WARN">
+            <appender-ref ref="CONSOLE"/>
+        </root>
+        <logger name="org.web3j"          level="WARN" additivity="false"><appender-ref ref="CONSOLE"/></logger>
+        <logger name="okhttp3"            level="WARN" additivity="false"><appender-ref ref="CONSOLE"/></logger>
+        <logger name="org.hibernate"      level="WARN" additivity="false"><appender-ref ref="CONSOLE"/></logger>
+        <logger name="com.zaxxer.hikari"  level="WARN" additivity="false"><appender-ref ref="CONSOLE"/></logger>
+        <logger name="com.uniswap.lab"    level="INFO" additivity="false"><appender-ref ref="CONSOLE"/></logger>
+    </springProfile>
+
+</configuration>

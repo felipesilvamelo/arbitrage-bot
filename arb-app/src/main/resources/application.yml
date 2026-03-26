@@ -3,6 +3,8 @@ spring:
     name: arb-engine
   main:
     banner-mode: off
+  lifecycle:
+    timeout-per-shutdown-phase: 30s  # aguarda trades em andamento antes de matar o processo
   datasource:
     url:      ${DB_URL:jdbc:postgresql://localhost:5432/arbbot}
     username: ${DB_USER:arbbot}
@@ -31,10 +33,16 @@ spring:
         max-size: 50                # teto: evita criação ilimitada em picos de trades
         queue-capacity: 200         # buffer de eventos antes de bloquear (CallerRunsPolicy)
         keep-alive: 60s             # tempo até fechar threads ociosas acima do core
+      shutdown:
+        await-termination: true
+        await-termination-period: 30s   # drena fila de TradeResultEvent antes de morrer
       thread-name-prefix: "async-"
     scheduling:
       pool:
         size: 5                     # threads para @Scheduled (exit engine, rebalance, heartbeat)
+      shutdown:
+        await-termination: true
+        await-termination-period: 30s   # aguarda evaluate() em andamento concluir
 
 blockchain:
   rpc-url:     ${BASE_RPC_URL:}   # https:// — também usado como wss:// para o feed DEX (scheme derivado)
@@ -192,10 +200,23 @@ arbitrage:
     slippage-bps: 200         # tolerância de slippage DEX (sqrtPriceLimitX96); < 50 = reverts, > 300 = risco de fill ruim
 
 # ──────────────────────────────────────────────────────────────────────────────
+# SERVER — Graceful shutdown (AWS ECS / Docker)
+#
+# Com graceful shutdown habilitado, o embedded Tomcat para de aceitar novas
+# requisições HTTP imediatamente mas aguarda as em andamento completarem.
+# O Spring context só é destruído após spring.lifecycle.timeout-per-shutdown-phase.
+# ──────────────────────────────────────────────────────────────────────────────
+server:
+  shutdown: graceful
+
+# ──────────────────────────────────────────────────────────────────────────────
 # ACTUATOR / PROMETHEUS — Observabilidade via Micrometer
 #
 # Acesso: GET http://localhost:8080/actuator/prometheus
 # Prometheus raspa este endpoint a cada 5s (ver docker/prometheus.yml).
+#
+# Liveness  → /actuator/health/liveness  (ALB Target Group health check)
+# Readiness → /actuator/health/readiness (ECS task readiness probe)
 # ──────────────────────────────────────────────────────────────────────────────
 management:
   endpoints:
@@ -207,9 +228,29 @@ management:
       enabled: true
     health:
       show-details: always
+      probes:
+        enabled: true    # habilita /actuator/health/liveness e /actuator/health/readiness
+  health:
+    livenessState:
+      enabled: true      # integra com Spring ApplicationContext (oom, deadlock → DOWN)
+    readinessState:
+      enabled: true      # sinaliza AWS ECS para não rotear tráfego durante warm-up
   metrics:
     tags:
       application: arb-engine   # tag global em todas as métricas Prometheus
+
+# ──────────────────────────────────────────────────────────────────────────────
+# SWAGGER / OPENAPI — Admin UI (não expõe endpoints internos do Spring)
+#
+# UI:    GET http://localhost:8080/swagger-ui.html
+# Spec:  GET http://localhost:8080/v3/api-docs/admin-api
+# ──────────────────────────────────────────────────────────────────────────────
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+  api-docs:
+    path: /v3/api-docs
+  default-produces-media-type: application/json
 
 logging:
   level:

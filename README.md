@@ -76,7 +76,9 @@ Os diagramas abaixo estão disponíveis no board Miro com detalhamento completo 
 | Serialização      | Jackson (módulo Kotlin)           | —          | JSON de requests/responses CEX e configs           |
 | Notificações      | Telegram Bot API                  | —          | Alertas de trade, erros críticos e heartbeat       |
 | Smart contract    | Solidity / Foundry                | —          | `ArbitrageRouterV2.sol` — roteamento on-chain      |
-| Observabilidade   | Micrometer + Actuator             | (via Boot) | Exporta métricas para Prometheus via `/actuator/prometheus` |
+| Observabilidade   | Micrometer + Actuator             | (via Boot) | Health probes, métricas Prometheus e graceful shutdown AWS ECS |
+| API Docs          | springdoc-openapi (Swagger UI)    | 2.8.6      | Documentação interativa dos endpoints admin (`/swagger-ui.html`) |
+| Log JSON          | logstash-logback-encoder          | 8.0        | Formato JSON estruturado para AWS CloudWatch (profiles `prod`/`aws`) |
 | Prometheus        | Prometheus                        | 2.52.0     | Coleta e armazena séries temporais de métricas     |
 | Grafana           | Grafana OSS                       | 10.4.2     | Dashboards de P&L, latência e contadores de trade  |
 | Infra local       | Docker / Docker Compose           | —          | PostgreSQL, Prometheus e Grafana para dev (x86/ARM)|
@@ -205,7 +207,15 @@ Serviço background que mantém o campo `accumulated_funding_fees` atualizado no
 
 ### Observabilidade (Prometheus + Grafana)
 
-O bot exporta métricas reais via **Micrometer + Actuator** no endpoint `/actuator/prometheus`:
+O bot exporta métricas reais via **Micrometer + Actuator** no endpoint `/actuator/prometheus`.
+
+Health probes disponíveis para AWS ECS/ALB:
+
+| Endpoint | Uso recomendado |
+|---|---|
+| `GET /actuator/health/liveness` | ALB Target Group health check — indica se o processo está vivo |
+| `GET /actuator/health/readiness` | ECS task readiness probe — indica se o bot está pronto para receber tráfego |
+| `GET /actuator/prometheus` | Prometheus scrape endpoint |
 
 | Métrica | Tipo | Tags | Descrição |
 |---|---|---|---|
@@ -362,7 +372,7 @@ Portanto, neste exemplo o spread observado precisa ser **≥ 0,19%** para que o 
 | `arb-engine`      | Motor genérico multi-par (`ArbEngine`) — instanciado por par via `PairEngineConfig`                       |
 | `arb-persistence` | PostgreSQL + Flyway: `TradeJpaEntity`, `HedgeEntryJpaEntity`, `TradeRecordingService`                     |
 | `arb-monitor`     | Feeds de mercado: `OkxPriceFeed` (WebSocket CEX), `UniswapDexPriceFeed` (eth_subscribe DEX), `DiagnosticHeartbeat` |
-| `arb-app`         | Entrypoint Spring Boot: `ArbitrageApplication`, `PairEngineConfig`, `TradingModeAdminController`          |
+| `arb-app`         | Entrypoint Spring Boot: `ArbitrageApplication`, `PairEngineConfig`, `TradingModeAdminController`, `OpenApiConfig`, `logback-spring.xml` |
 
 ### Grafo de Dependências
 
@@ -648,3 +658,74 @@ Quando ativado, o engine para de despachar trades e emite `KILL_SWITCH_ACTIVATED
 A cada reinicialização, o `StartupHealthCheck` consulta o PostgreSQL em busca de hedges marcados como pendentes (perna CEX aberta sem confirmação da perna DEX). Cada hedge órfão é resolvido — cancelamento ou compensação — antes que o loop de arbitragem seja iniciado, evitando posições abertas acidentais.
 
 > O `StartupHealthCheck` também inicializa o `NonceManager` nesta fase, garantindo que o nonce on-chain é sincronizado com o RPC já validado antes do primeiro trade.
+
+---
+
+## Implantação AWS (ECS / Docker)
+
+### Health Probes (ALB + ECS)
+
+Configure o Target Group do ALB e o ECS task definition com os endpoints abaixo:
+
+| Probe | Endpoint | Uso |
+|---|---|---|
+| **Liveness** | `GET /actuator/health/liveness` | ALB health check — 2xx = instância saudável |
+| **Readiness** | `GET /actuator/health/readiness` | ECS readiness — 2xx = task pronta para receber tráfego |
+
+Ambos retornam `{"status":"UP"}` / `{"status":"DOWN"}` e estão habilitados por padrão. Nenhuma configuração adicional é necessária.
+
+### Graceful Shutdown
+
+O bot implementa graceful shutdown compatível com ECS `stopTask` (SIGTERM → SIGKILL):
+
+1. ECS envia `SIGTERM` → Tomcat para de aceitar novas requisições HTTP
+2. Spring aguarda até **30s** para que trades em andamento (`executePairHedgedTrade`) completem
+3. O `ThreadPoolTaskExecutor` drena a fila de `TradeResultEvent` antes de encerrar
+4. O `ThreadPoolTaskScheduler` aguarda o ciclo `evaluate()` em andamento terminar
+5. Após 30s (ou quando as threads esvaziam) o contexto Spring é destruído normalmente
+6. ECS envia `SIGKILL` apenas se o processo não terminar dentro do `stopTimeout` do task definition
+
+> Configure `stopTimeout: 60` no ECS task definition para dar margem ao grace period de 30s.
+
+### Logs JSON para AWS CloudWatch
+
+Ative o perfil `aws` ou `prod` para que os logs sejam emitidos em JSON estruturado, compatível com CloudWatch Logs Insights:
+
+```bash
+# Via variável de ambiente no ECS task definition
+SPRING_PROFILES_ACTIVE=aws
+```
+
+Exemplo de log JSON emitido:
+
+```json
+{
+  "@timestamp": "2026-03-25T14:32:01.234Z",
+  "level": "INFO",
+  "logger_name": "com.uniswap.lab.engine.ArbEngine",
+  "message": "HEDGE_SUCCESS pair=ETH/USDC netProfitUsd=0.42",
+  "tradeId": "a3f2b1c0d4e5...",
+  "pairId": "ETH/USDC",
+  "direction": "DEX_BUY"
+}
+```
+
+Campos MDC disponíveis como campos de primeiro nível no JSON (queryáveis via CloudWatch Insights):
+- `tradeId` — UUID do hedge
+- `pairId` — par de arbitragem (ex: `ETH/USDC`)
+- `direction` — direção do trade (`DEX_BUY` / `DEX_SELL`)
+
+> Em dev/local (profiles `default`, `supabase`, etc.), os logs continuam em texto plano legível — sem necessidade de configuração adicional.
+
+### Swagger UI (Admin API)
+
+Interface interativa para os endpoints de administração:
+
+| URL | Conteúdo |
+|---|---|
+| `GET /swagger-ui.html` | UI Swagger (navegador) |
+| `GET /v3/api-docs/admin-api` | OpenAPI 3 spec em JSON |
+
+Endpoints documentados: `PairSizingController`, `PairOnboardingController`, `TradingModeAdminController`.
+
+> O Swagger escaneia exclusivamente o pacote `com.uniswap.lab.app.web.controller` — endpoints internos do Spring (Actuator, etc.) não aparecem no schema.
