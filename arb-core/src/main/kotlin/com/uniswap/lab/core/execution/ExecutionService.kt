@@ -48,6 +48,8 @@ import java.math.RoundingMode
 @Service
 class ExecutionService(
     private val web3j:           Web3j,
+    @org.springframework.beans.factory.annotation.Qualifier("dispatchWeb3j")
+    private val dispatchWeb3j:   Web3j,
     private val credentials:     Credentials,
     private val defaults:        ArbitrageDefaults,
     private val objectMapper:    ObjectMapper,
@@ -57,6 +59,8 @@ class ExecutionService(
     private val loggingConfig:   ArbitrageLoggingConfig,
     private val gasPriceOracle:  GasPriceOracle,
     private val nonceManager:    NonceManager,
+    @org.springframework.beans.factory.annotation.Value("\${blockchain.receipt-poll-max-attempts:15}")
+    private val receiptMaxAttempts: Int,
 ) {
     private val log = LoggerFactory.getLogger(ExecutionService::class.java)
 
@@ -93,7 +97,6 @@ class ExecutionService(
             "115792089237316195423570985008687907853269984665640564039457584007913129639935"
 
         // ── Receipt polling ────────────────────────────────────────────────────
-        private const val RECEIPT_MAX_ATTEMPTS  = 15
         private const val RECEIPT_POLL_INTERVAL = 2_000L  // ms
     }
 
@@ -120,14 +123,14 @@ class ExecutionService(
     }
 
     private fun pollReceipt(txHash: String): TransactionReceipt? {
-        for (attempt in 1..RECEIPT_MAX_ATTEMPTS) {
-            val opt = web3j.ethGetTransactionReceipt(txHash).send().transactionReceipt
+        for (attempt in 1..receiptMaxAttempts) {
+            val opt = dispatchWeb3j.ethGetTransactionReceipt(txHash).send().transactionReceipt
             if (opt.isPresent) return opt.get()
             log.debug(
                 "TRADE AGUARDANDO RECIBO  txHash={}  tentativa={}/{}",
-                txHash, attempt, RECEIPT_MAX_ATTEMPTS
+                txHash, attempt, receiptMaxAttempts
             )
-            if (attempt < RECEIPT_MAX_ATTEMPTS) Thread.sleep(RECEIPT_POLL_INTERVAL)
+            if (attempt < receiptMaxAttempts) Thread.sleep(RECEIPT_POLL_INTERVAL)
         }
         return null
     }
@@ -261,7 +264,11 @@ class ExecutionService(
         }
 
         // ── Envio da transação EIP-1559 com nonce gerenciado ──────────────────
-        // NonceManager garante nonces únicos mesmo com execução multi-par concorrente.
+        // Ocultado através de RPC Privado (Flashbots/Bloxroute via dispatchWeb3j)
+        // Obs: Em Web3j 4.10, AccessList (EIP-2930) não tem suporte fluente no builder 
+        // do Transaction1559 (TransactionEncoder EIP-1559 RLP ignora List<AccessListObject>).
+        // Por isso, despachamos o EIP-1559 padrão. O Anti-MEV vem primariamente
+        // do uso de 'dispatchWeb3j' com isolamento do Mempool.
         val txNonce = nonceManager.getAndIncrement()
         val rawTx   = RawTransaction.createTransaction(
             BASE_CHAIN_ID,
@@ -274,7 +281,7 @@ class ExecutionService(
             gasParams.maxFeePerGas,
         )
         val signedTx = TransactionEncoder.signMessage(rawTx, BASE_CHAIN_ID, credentials)
-        val response = web3j.ethSendRawTransaction(Numeric.toHexString(signedTx)).send()
+        val response = dispatchWeb3j.ethSendRawTransaction(Numeric.toHexString(signedTx)).send()
 
         if (response.hasError()) {
             val msg = response.error?.message ?: "RPC error on send"

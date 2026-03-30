@@ -19,6 +19,9 @@ class BlockchainConfig {
     @Value("\${blockchain.rpc-url:}")
     private lateinit var rpcUrl: String
 
+    @Value("\${blockchain.dispatch-rpc-url:}")
+    private lateinit var dispatchRpcUrl: String
+
     @Value("\${blockchain.private-key}")
     private lateinit var privateKey: String
 
@@ -68,12 +71,38 @@ class BlockchainConfig {
 
         try {
             val chainId = web3j.ethChainId().send().chainId
-            log.info("[NET] Conectado ao RPC: {} | Chain ID: {}", rpcUrl, chainId)
+            log.info("[NET] Conectado ao RPC (leitura): {} | Chain ID: {}", rpcUrl, chainId)
         } catch (e: Exception) {
             log.error("[NET] Falha ao consultar Chain ID no RPC: {} — {}", rpcUrl, e.message)
         }
 
         return web3j
+    }
+
+    @Bean
+    fun dispatchWeb3j(): Web3j {
+        // Usa rpcUrl base se dispatchRpcUrl for vazio
+        val targetUrl = if (dispatchRpcUrl.isNotBlank()) dispatchRpcUrl else rpcUrl
+        
+        val httpClient = OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            // Timeout de 45s a 60s é mais tolerante para provedores de Flashbots/MEV
+            .callTimeout(60, TimeUnit.SECONDS)
+            .build()
+            
+        val dispatchWeb3j = Web3j.build(HttpService(targetUrl, httpClient))
+        
+        try {
+            val chainId = dispatchWeb3j.ethChainId().send().chainId
+            val tipo = if (targetUrl == rpcUrl) "público" else "privado (MEV-Protect)"
+            log.info("[NET] Conectado ao RPC de Dispatch ({}): {} | Chain ID: {}", tipo, targetUrl, chainId)
+        } catch (e: Exception) {
+            log.error("[NET] Falha ao conectar no RPC de Dispatch: {} — {}", targetUrl, e.message)
+        }
+        
+        return dispatchWeb3j
     }
 
     @Bean

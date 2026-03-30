@@ -46,6 +46,8 @@ spring:
 
 blockchain:
   rpc-url:     ${BASE_RPC_URL:}   # https:// — também usado como wss:// para o feed DEX (scheme derivado)
+  dispatch-rpc-url: ${DISPATCH_RPC_URL:} # RPC opcional para despacho privado de transações (MEV Protection)
+  receipt-poll-max-attempts: ${RECEIPT_POLL_MAX_ATTEMPTS:22} # 22 tentativas * 2s = 44s (útil para RPCs privados mais lentos)
   private-key: ${WALLET_PK}
   router-address: "0x79e48210f10Cf3A83c3c0A6ee538719294f97287"
   pool-manager-address: "0x498581ff718922c3f8e6a244956af099b2652b2b"  # PoolManager V4 Base mainnet
