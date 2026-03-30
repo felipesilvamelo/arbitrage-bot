@@ -26,3 +26,6 @@ application-*.yml
 # OS
 .DS_Store
 Thumbs.db
+
+# Misc configs
+mcp.json
