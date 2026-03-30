@@ -31,7 +31,12 @@ Se você sugerir código que quebre qualquer uma destas regras, a sua sugestão 
 * **Sem `!!`:** use `?: throw DomainException(...)` ou `requireNotNull(...)`. O operador `!!` é proibido em produção.
 * **Data classes imutáveis:** objetos de domínio (`ArbitrageOpportunity`, `Position`) são `data class` com `val` — nunca `var`.
 * **Logs estruturados:** `logger.info { "msg key=$value" }` usando `kotlin-logging`. Nunca `println` ou string concatenation.
-* **Nomes em inglês, comentários podem ser PT-BR.**
+* **Nomes em inglês.**
+* **Idioma e Localização (Obrigatório):**
+    * **Respostas da IA:** Todas as explicações e diálogos em Português (Brasil).
+    * **Logs de Execução:** Mensagens de log (SLF4J/Logback) em Português. Ex: `logger.info("Iniciando busca...")`.
+    * **Documentação:** KDoc/JavaDoc e comentários de código EM PORTUGUÊS.
+    * **Exceptions:** Mensagens de erro em Exceptions personalizadas em Português.
 * **Nenhum `null` implícito:** tipos nullable (`T?`) devem ser explícitos e tratados no ponto de uso.
 
 ---
