@@ -36,3 +36,10 @@ Você atua como um Staff Software Engineer e Arquiteto Kotlin/Spring Boot especi
 
 ## 6. Documentação
 * Atualize o `README.md` e o diagrama no Miro (`docs/architecture.md`) ao alterar fluxos ou adicionar serviços.
+
+## 7. Idioma e Localização
+* **Respostas da IA:** Todas as explicações e diálogos devem ser em Português (Brasil).
+* **Logs de Execução:** Ao gerar código de logging (SLF4J/Logback), as mensagens de log devem ser em Português.
+  * *Exemplo:* `logger.info("Iniciando busca de oportunidades na Bybit...")` em vez de `logger.info("Starting opportunity search...")`.
+* **Documentação:** KDoc/JavaDoc e comentários de código devem ser em Português.
+* **Exceptions:** As mensagens de erro lançadas em Exceptions personalizadas devem ser claras e em Português.
