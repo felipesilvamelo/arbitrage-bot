@@ -192,35 +192,55 @@ class ExitEngineService(
             return
         }
 
-        val ageMs    = Duration.between(entry.createdAt, Instant.now()).toMillis()
-        val maxAge   = props.maxPositionAgeMs
-        val isExpired = maxAge != null && ageMs >= maxAge
-
-        if (isExpired) {
-            log.warn("[EXIT-ENGINE][{}] Posição {} expirou ({}ms) — fechando.",
+        val ageMs = Duration.between(entry.createdAt, Instant.now()).toMillis()
+        
+        // 1. Hard Timeout Guard
+        val hardMaxAge = props.hardMaxPositionAgeMs
+        if (hardMaxAge != null && ageMs >= hardMaxAge) {
+            log.warn("[EXIT-ENGINE][{}] Posição {} atingiu Hard Timeout ({}ms) — fechando a mercado.",
                 entry.pair, entry.id.value, ageMs)
-            attemptClose(entry, pair, reason = "MAX_AGE_EXCEEDED")
+            attemptClose(entry, pair, reason = "HARD_MAX_AGE_EXCEEDED")
             return
         }
 
-        // ── Guard de perda não-realizada para PERP ──────────────────────────────
-        // Se a posição PERP acumulou funding fees + spread adverso > threshold,
-        // fecha de emergência para evitar liquidação pela exchange.
+        // 2. Dynamic Funding Guard para PERP
         if (entry.tradeType == CexTradeType.PERP) {
             val fundingLoss = entry.accumulatedFundingFees ?: BigDecimal.ZERO
-            if (fundingLoss >= props.perpMaxUnrealizedLossUsd) {
+            val fillPrice = entry.avgFillPrice ?: BigDecimal.ONE
+            val size = entry.filledSize ?: entry.sizeBase
+            val notionalUsd = size.multiply(fillPrice)
+            val maxLossUsd = notionalUsd.multiply(props.perpFundingGuardPct)
+            
+            if (fundingLoss >= maxLossUsd && maxLossUsd > BigDecimal.ZERO) {
                 log.error(
                     "[EXIT-ENGINE][{}] PERP EMERGENCY CLOSE — funding fees acumuladas=\${} " +
-                    "excedem limite de \${}. Fechando para proteger capital.",
-                    entry.pair, fundingLoss.setScale(2, RoundingMode.HALF_UP),
-                    props.perpMaxUnrealizedLossUsd,
+                    "excedem o limite dinâmico de \${} ({}% do nocional de \${}). Abandono de barco.",
+                    entry.pair, fundingLoss.setScale(4, RoundingMode.HALF_UP),
+                    maxLossUsd.setScale(4, RoundingMode.HALF_UP),
+                    props.perpFundingGuardPct.multiply(BigDecimal("100")).setScale(2, RoundingMode.HALF_UP),
+                    notionalUsd.setScale(2, RoundingMode.HALF_UP)
                 )
-                attemptClose(entry, pair, reason = "PERP_MAX_LOSS_EXCEEDED")
+                attemptClose(entry, pair, reason = "PERP_FUNDING_GUARD_EXCEEDED")
                 return
             }
         }
 
         val viability = calcExitViability(entry, pair) ?: return
+
+        // 3. Avaliação de Lucro (Target) ou Break-Even (Soft Timeout)
+        val softMaxAge = props.softMaxPositionAgeMs
+        val isSoftExpired = softMaxAge != null && ageMs >= softMaxAge
+
+        if (isSoftExpired && viability.estimatedExitPnl >= BigDecimal.ZERO) {
+            log.info(
+                "[EXIT-ENGINE][{}] Soft Timeout Break-even acionado (idade={}ms): pnl=\${} reverseSpread={}%",
+                entry.pair, ageMs,
+                viability.estimatedExitPnl.setScale(4, RoundingMode.HALF_UP),
+                viability.reverseSpreadPct.multiply(BigDecimal("100")).setScale(4, RoundingMode.HALF_UP),
+            )
+            attemptClose(entry, pair, viability = viability, reason = "SOFT_TIMEOUT_BREAKEVEN")
+            return
+        }
 
         if (viability.estimatedExitPnl >= props.minExitProfitUsd) {
             log.info(

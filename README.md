@@ -69,7 +69,7 @@ Os diagramas abaixo estão disponíveis no board Miro com detalhamento completo 
 | Build             | Gradle (Kotlin DSL)               | 9.3.1      | Build multi-módulo                                 |
 | Blockchain        | Web3j                             | 4.10.3     | Assinatura de tx, eth_subscribe, eth_call          |
 | DEX               | Uniswap V4 / Base mainnet         | —          | Pool de liquidez on-chain (chain ID 8453)          |
-| CEX               | OKX Spot API v5 / Binance Spot    | —          | Execução da perna CEX via SOR multi-CEX e feeds de preço WebSocket |
+| CEX               | OKX Rest API v5 (SWAP) / Binance Futures | —          | Execução PERP da perna CEX via SOR multi-CEX e feeds de preço WebSocket |
 | Banco de dados    | PostgreSQL                        | 16         | Persistência de trades, hedges e boots             |
 | Migrações         | Flyway                            | (via Boot) | Versionamento automático de schema                 |
 | HTTP client       | OkHttp                            | 4.12.0     | Chamadas REST para OKX e RPC HTTP                  |
