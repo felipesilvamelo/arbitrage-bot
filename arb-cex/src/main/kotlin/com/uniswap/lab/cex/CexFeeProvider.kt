@@ -9,7 +9,8 @@ import java.util.concurrent.ConcurrentHashMap
 class CexFeeProvider(private val registry: CexClientRegistry) {
     private val log = LoggerFactory.getLogger(CexFeeProvider::class.java)
 
-    private val DEFAULT_FEE = BigDecimal("0.001")
+    /** Fallback fee perp-oriented: 0.05% (vs 0.1% spot). Atualizado em runtime via [refresh]. */
+    private val DEFAULT_FEE = BigDecimal("0.0005")
     private val TTL_MS = 3_600_000L
 
     // exchangeId → (cachedFee, lastFetchMs)
@@ -17,7 +18,7 @@ class CexFeeProvider(private val registry: CexClientRegistry) {
 
     /**
      * Retorna a taxa taker para a exchange especificada.
-     * Atualiza do cache se expirado (TTL 1h). Fallback: 0.1%.
+     * Atualiza do cache se expirado (TTL 1h). Fallback: 0.05% (perp-oriented).
      */
     fun getTakerFeeRate(exchangeId: String): BigDecimal {
         val now = System.currentTimeMillis()
@@ -29,11 +30,21 @@ class CexFeeProvider(private val registry: CexClientRegistry) {
     fun refresh(exchangeId: String) {
         val client = registry.getClient(exchangeId) ?: return
         try {
-            val fee = client.getTakerFeeRate()
+            // Perp-only: busca taxa de derivativos explicitamente pelo instType.
+            // OKX: instType="SWAP" → contratos perpétuos sem vencimento.
+            // Binance: instType="FUTURES" → contratos perpétuos USDM.
+            // O instId padrão de cada cliente (ETH-USDT-SWAP / ETHUSDT) é suficiente —
+            // a exchange retorna o fee tier da conta para o tipo de instrumento.
+            val instType = when (exchangeId.uppercase()) {
+                "OKX"     -> "SWAP"
+                "BINANCE" -> "FUTURES"
+                else      -> "SPOT" // fallback genérico
+            }
+            val fee = client.getTakerFeeRate(instType)
             if (fee != null && fee > BigDecimal.ZERO) {
                 cache[exchangeId] = fee to System.currentTimeMillis()
-                log.info("[FEE] {} taker fee atualizado: {}%",
-                    exchangeId,
+                log.info("[FEE] {} taker fee ({}): {}%",
+                    exchangeId, instType,
                     fee.multiply(BigDecimal("100")).setScale(4, java.math.RoundingMode.HALF_UP))
             }
         } catch (e: Exception) {
