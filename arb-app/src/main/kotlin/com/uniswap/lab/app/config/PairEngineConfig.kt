@@ -23,8 +23,11 @@ import com.uniswap.lab.core.metrics.ArbitrageMetrics
 import com.uniswap.lab.core.service.TelegramNotifier
 import com.uniswap.lab.core.service.TradingModeToggleService
 import com.uniswap.lab.domain.models.PairConfig
+import com.uniswap.lab.cex.PerpMarginService
 import com.uniswap.lab.engine.AltArbEngine
 import com.uniswap.lab.engine.ArbEngine
+import com.uniswap.lab.engine.BaseArbEngine
+import com.uniswap.lab.engine.PerpArbEngine
 import com.uniswap.lab.engine.SessionPnlAggregator
 import com.uniswap.lab.domain.models.CexTradeType
 import com.uniswap.lab.monitor.BinanceOrderBookFeed
@@ -90,6 +93,8 @@ class PairEngineConfig(
     private val exitProps: ExitEngineProperties,
     private val gasPriceOracle: GasPriceOracle,
     private val toggleService: TradingModeToggleService,
+    /** Serviço de validação de margem PERP — injetado nos engines PerpArbEngine. */
+    private val perpMarginService: PerpMarginService,
     @Value("\${arbitrage.max-consecutive-reverts:5}")
     private val maxReverts: Int,
     @Value("\${arbitrage.cooldown-minutes:5}")
@@ -153,7 +158,7 @@ class PairEngineConfig(
         sharedUsdc: SharedUsdcReserve,
         binanceClient: BinanceTradeClient? = null,
         pnlAggregator: SessionPnlAggregator,
-    ): List<ArbEngine> {
+    ): List<BaseArbEngine> {
         val activePairs = pairProps.activePairs()
 
         // Registra todos os pares (ou lista vazia) e dispara a conexão WebSocket inicial.
@@ -264,60 +269,96 @@ class PairEngineConfig(
                 sharedUsdc    = sharedUsdc,
             )
 
-            // Direciona para o motor correto com base no tipo de token base do par:
-            //  - ArbEngine    → ETH nativo (baseIsNativeEth = true)
-            //  - AltArbEngine → ERC-20 exótico (LINK, UNI, etc.)
-            val engine = if (pair.baseIsNativeEth) ArbEngine(
-                pair                       = pair,
-                execution                  = execution,
-                poolReader                 = poolReader,
-                hedged                     = hedged,
-                pairInventory              = pairInventory,
-                cexInventory               = cexInventory,
-                priceFeed                  = priceFeed,
-                dexFeed                    = dexFeed,
-                metrics                    = metrics,
-                telegram                   = telegram,
-                objectMapper               = objectMapper,
-                maxReverts                 = maxReverts,
-                cooldownMin                = cooldownMin,
-                cexFeeProvider             = cexFeeProvider,
-                cooldownBetweenTradesMs    = cooldownBetweenTradesMs,
-                gasPriceGwei               = gasPriceGwei,
-                loggingConfig              = loggingConfig,
-                cexRegistry                = cexRegistry,
-                fundingRateService         = fundingRateService,
-                dailyLossLimitUsd          = exitProps.dailyLossLimitUsd,
-                maxConcurrentPerpPositions = exitProps.maxConcurrentPerpPositions,
-                gasPriceOracle             = gasPriceOracle,
-                sessionPnlAggregator       = pnlAggregator,
-                toggleService              = toggleService,
-            ) else AltArbEngine(
-                pair                       = pair,
-                execution                  = execution,
-                poolReader                 = poolReader,
-                hedged                     = hedged,
-                pairInventory              = pairInventory,
-                cexInventory               = cexInventory,
-                priceFeed                  = priceFeed,
-                dexFeed                    = dexFeed,
-                metrics                    = metrics,
-                telegram                   = telegram,
-                objectMapper               = objectMapper,
-                maxReverts                 = maxReverts,
-                cooldownMin                = cooldownMin,
-                cexFeeProvider             = cexFeeProvider,
-                cooldownBetweenTradesMs    = cooldownBetweenTradesMs,
-                gasPriceGwei               = gasPriceGwei,
-                loggingConfig              = loggingConfig,
-                cexRegistry                = cexRegistry,
-                fundingRateService         = fundingRateService,
-                dailyLossLimitUsd          = exitProps.dailyLossLimitUsd,
-                maxConcurrentPerpPositions = exitProps.maxConcurrentPerpPositions,
-                gasPriceOracle             = gasPriceOracle,
-                sessionPnlAggregator       = pnlAggregator,
-                toggleService              = toggleService,
-            )
+            // Par com candidatos exclusivamente PERP: usa motor dedicado de derivativos.
+            // A lógica PERP (funding rate, margem, posições abertas) fica isolada no PerpArbEngine,
+            // eliminando os branches condicionais (if tradeType == PERP) do hot-path SPOT.
+            val isPerpOnly = pair.cexCandidates.isNotEmpty() &&
+                pair.cexCandidates.all { it.tradeType == CexTradeType.PERP }
+
+            val engine = when {
+                isPerpOnly -> {
+                    log.info("[MULTI-PAR] Par {} configurado como PERP-only — instanciando PerpArbEngine", pair.id)
+                    PerpArbEngine(
+                        pair                       = pair,
+                        execution                  = execution,
+                        poolReader                 = poolReader,
+                        hedged                     = hedged,
+                        pairInventory              = pairInventory,
+                        cexInventory               = cexInventory,
+                        priceFeed                  = priceFeed,
+                        dexFeed                    = dexFeed,
+                        metrics                    = metrics,
+                        telegram                   = telegram,
+                        objectMapper               = objectMapper,
+                        maxReverts                 = maxReverts,
+                        cooldownMin                = cooldownMin,
+                        cexFeeProvider             = cexFeeProvider,
+                        cooldownBetweenTradesMs    = cooldownBetweenTradesMs,
+                        gasPriceGwei               = gasPriceGwei,
+                        loggingConfig              = loggingConfig,
+                        cexRegistry                = cexRegistry,
+                        fundingRateService         = fundingRateService,
+                        dailyLossLimitUsd          = exitProps.dailyLossLimitUsd,
+                        maxConcurrentPerpPositions = exitProps.maxConcurrentPerpPositions,
+                        gasPriceOracle             = gasPriceOracle,
+                        sessionPnlAggregator       = pnlAggregator,
+                        toggleService              = toggleService,
+                        perpMarginService          = perpMarginService,
+                    )
+                }
+                pair.baseIsNativeEth -> ArbEngine(
+                    pair                       = pair,
+                    execution                  = execution,
+                    poolReader                 = poolReader,
+                    hedged                     = hedged,
+                    pairInventory              = pairInventory,
+                    cexInventory               = cexInventory,
+                    priceFeed                  = priceFeed,
+                    dexFeed                    = dexFeed,
+                    metrics                    = metrics,
+                    telegram                   = telegram,
+                    objectMapper               = objectMapper,
+                    maxReverts                 = maxReverts,
+                    cooldownMin                = cooldownMin,
+                    cexFeeProvider             = cexFeeProvider,
+                    cooldownBetweenTradesMs    = cooldownBetweenTradesMs,
+                    gasPriceGwei               = gasPriceGwei,
+                    loggingConfig              = loggingConfig,
+                    cexRegistry                = cexRegistry,
+                    fundingRateService         = fundingRateService,
+                    dailyLossLimitUsd          = exitProps.dailyLossLimitUsd,
+                    maxConcurrentPerpPositions = exitProps.maxConcurrentPerpPositions,
+                    gasPriceOracle             = gasPriceOracle,
+                    sessionPnlAggregator       = pnlAggregator,
+                    toggleService              = toggleService,
+                )
+                else -> AltArbEngine(
+                    pair                       = pair,
+                    execution                  = execution,
+                    poolReader                 = poolReader,
+                    hedged                     = hedged,
+                    pairInventory              = pairInventory,
+                    cexInventory               = cexInventory,
+                    priceFeed                  = priceFeed,
+                    dexFeed                    = dexFeed,
+                    metrics                    = metrics,
+                    telegram                   = telegram,
+                    objectMapper               = objectMapper,
+                    maxReverts                 = maxReverts,
+                    cooldownMin                = cooldownMin,
+                    cexFeeProvider             = cexFeeProvider,
+                    cooldownBetweenTradesMs    = cooldownBetweenTradesMs,
+                    gasPriceGwei               = gasPriceGwei,
+                    loggingConfig              = loggingConfig,
+                    cexRegistry                = cexRegistry,
+                    fundingRateService         = fundingRateService,
+                    dailyLossLimitUsd          = exitProps.dailyLossLimitUsd,
+                    maxConcurrentPerpPositions = exitProps.maxConcurrentPerpPositions,
+                    gasPriceOracle             = gasPriceOracle,
+                    sessionPnlAggregator       = pnlAggregator,
+                    toggleService              = toggleService,
+                )
+            }
 
             // Thread dedicada por par: garante que o nome do thread nos logs
             // sempre corresponde ao par que está sendo processado.
@@ -370,7 +411,7 @@ class PairEngineConfig(
      * Wrapper de execução do engine: captura exceções não tratadas para
      * evitar que o scheduler cancele o agendamento por erro inesperado.
      */
-    private fun runEngine(engine: ArbEngine) {
+    private fun runEngine(engine: BaseArbEngine) {
         try {
             engine.evaluate()
         } catch (e: Exception) {
