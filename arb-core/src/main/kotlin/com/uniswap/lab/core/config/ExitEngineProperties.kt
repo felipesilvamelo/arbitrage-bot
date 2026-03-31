@@ -26,10 +26,19 @@ data class ExitEngineProperties(
     var minExitProfitUsd: BigDecimal = BigDecimal("0.50"),
 
     /**
-     * Idade máxima de uma posição OPEN antes de fechar independente do P&L.
+     * Idade a partir da qual a posição entra em "Break-Even Mode" (Soft Timeout).
+     * Neste modo, o bot tenta fechar a posição aceitando PNL >= $0.00 (Zero a zero).
+     * Tempo recomendado para low-cap: 4 horas (14400000ms).
+     */
+    var softMaxPositionAgeMs: Long? = 14_400_000L,
+
+    /**
+     * Idade a partir da qual a posição expira e é liquidada a mercado (Hard Timeout),
+     * independente do spread (para evitar risco temporal / liquidação da exchange).
+     * Tempo recomendado para low-cap: 8 horas (28800000ms).
      * null = desabilitado.
      */
-    var maxPositionAgeMs: Long? = 3_600_000L,
+    var hardMaxPositionAgeMs: Long? = 28_800_000L,
 
     /**
      * Timeout para posições presas em CLOSING (ms).
@@ -60,10 +69,11 @@ data class ExitEngineProperties(
     var maxConcurrentPerpPositions: Int = 5,
 
     /**
-     * Limite máximo de perda não-realizada (funding fees acumuladas) em USD para posições PERP.
-     * Quando atingido, a posição é fechada de emergência independente do P&L estimado de saída.
-     * Protege contra liquidação pela exchange em cenários de funding adverso prolongado.
-     * Default: $50.00
+     * Limite de tolerância de perda com Funding Fees (PERP) como porcentagem nocional do tamanho da posição CEX.
+     * Exemplo: 0.005 (0.5%). Se a posição tem tamanho nominal de USD 200, 
+     * o botão de emergência (Abandono de Barco) é acionado quando os fees de funding superarem $1.
+     * Protege contas baixas dinamicamente, abandonando trades engessados.
+     * Default: 0.005 (0.5%)
      */
-    var perpMaxUnrealizedLossUsd: BigDecimal = BigDecimal("50.00"),
+    var perpFundingGuardPct: BigDecimal = BigDecimal("0.005"),
 )

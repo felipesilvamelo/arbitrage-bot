@@ -177,7 +177,8 @@ class ExitEngineInvariantTest {
             enabled               = true,
             checkIntervalMs       = 5_000L,
             minExitProfitUsd      = BigDecimal("0.50"),
-            maxPositionAgeMs      = 3_600_000L,
+            softMaxPositionAgeMs  = 14_400_000L,
+            hardMaxPositionAgeMs  = 28_800_000L,
             staleClosingTimeoutMs = 60_000L,
         )
         every { gasPriceOracle.fetchEip1559Params() } returns GasPriceOracle.Eip1559Params(
@@ -393,10 +394,10 @@ class ExitEngineInvariantTest {
     // ─── Invariante 10: Posição expirada → fechamento independente de P&L ────
 
     @Test
-    fun `Invariante 10 - posicao expirada fecha independente do PnL`() {
+    fun `Invariante 10 - posicao expirada (hard timeout) fecha independente do PnL`() {
         val ancientEntry = openEntry(
             direction = TradeDirection.DEX_BUY,
-            createdAt = Instant.now().minusMillis(7_200_000L), // 2 horas atrás
+            createdAt = Instant.now().minusMillis(30_000_000L), // > 28.8M (8 horas atrás)
         )
         fakeRepo.openEntries = listOf(ancientEntry)
         fakeRepo.casResult = true
@@ -407,6 +408,36 @@ class ExitEngineInvariantTest {
             ExecutionService.PairTradeResult(success = true, txHash = "0xexpiry")
         every { cex.placeMarketOrder(any(), any(), any(), any(), any(), any(), any(), any()) } returns mockCexResult
 
+        exitEngine.evaluate()
+
+        assertThat(fakeRepo.casCallCount).isEqualTo(1)
+        verify(exactly = 1) { dex.executePairTrade(any(), any(), any(), any(), any()) }
+    }
+
+    // ─── Invariante 10.1: Soft Timeout fecha em Break-Even ───────────────────
+
+    @Test
+    fun `Invariante 10_1 - soft timeout fecha se PnL for zero ou positivo`() {
+        val softAncientEntry = openEntry(
+            direction = TradeDirection.DEX_BUY, // Hedge: SELL CEX, DEX_BUY
+            createdAt = Instant.now().minusMillis(15_000_000L), // > 14.4M (4h), mas < 28.8M
+        )
+        fakeRepo.openEntries = listOf(softAncientEntry)
+        fakeRepo.casResult = true
+        // Simulando Break-Even: PNL na vírgula próximo do zero. 
+        // DEX Sell exit price = 2901.8, CEX Buy = 2900.
+        // Spread USD = ~$1.80. Pool Fee = 0.05% of 2901.8 = $1.45. PNL estimado = +$0.35.
+        // Como o minExitProfitUsd é $0.50, ele SÓ FECHA porque o soft timeout de break-even interceptou.
+        every { poolReader.fetchDexPrice(any()) } returns BigDecimal("2901.8")
+        every { cexRegistry.getClient("OKX") } returns cex
+        every { cexRegistry.getBook("OKX", any()) } returns OrderBookDepth(
+            bids = listOf(BookLevel(BigDecimal("2898.0"), BigDecimal("1.0"))),
+            asks = listOf(BookLevel(BigDecimal("2900.0"), BigDecimal("1.0"))), // Exit Ask = 2900
+        )
+        // PnL estimado é positivo (>= 0.0)
+        every { dex.executePairTrade(any(), any(), any(), any(), any()) } returns
+            ExecutionService.PairTradeResult(success = true, txHash = "0xbreakeven")
+        
         exitEngine.evaluate()
 
         assertThat(fakeRepo.casCallCount).isEqualTo(1)
@@ -447,7 +478,7 @@ class ExitEngineInvariantTest {
         val entry = openEntry(
             direction = TradeDirection.DEX_BUY,
             tradeType = CexTradeType.PERP,
-        ).copy(accumulatedFundingFees = BigDecimal("60.00")) // > $50 default
+        ).copy(accumulatedFundingFees = BigDecimal("20.00")) // Notional = 2900, 0.5% = 14.50. Então 20 > Limite dinâmico
         fakeRepo.openEntries = listOf(entry)
         fakeRepo.casResult = true
         every { poolReader.fetchDexPrice(any()) } returns BigDecimal("2900.0") // spread ruim

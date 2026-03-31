@@ -105,17 +105,18 @@ arbitrage:
     enabled: true
     check-interval-ms: 5000
     min-exit-profit-usd: 0.50
-    max-position-age-ms: 3600000
-    stale-closing-timeout-ms: 60000
+    soft-max-position-age-ms: 14400000
+    hard-max-position-age-ms: 28800000
+    stale-closing-timeout-ms: 300000
     # Limite de perda acumulada por sessão em USD (null = desabilitado).
     # Quando atingido, todos os engines entram em cooldown permanente até restart.
     # Recomendação: 2-5% do capital operacional. Ex: $50k TVL → 1000.00
     daily-loss-limit-usd: ${DAILY_LOSS_LIMIT_USD:500}
     # Máximo de posições PERP abertas simultaneamente em todos os pares.
     max-concurrent-perp-positions: ${MAX_CONCURRENT_PERP_POSITIONS:5}
-    # Limite de perda não-realizada (funding fees) em USD para fechamento de emergência PERP.
-    # Posições PERP com funding acumulado >= este valor são fechadas imediatamente.
-    perp-max-unrealized-loss-usd: ${PERP_MAX_UNREALIZED_LOSS_USD:50}
+    # Limite de tolerância de perda em Funding Fees (PERP) como porcentagem nocional do tamanho da posição.
+    # Exemplo: 0.005 (0.5%). Protege contas baixas dinamicamente, abandonando trades engessados.
+    perp-funding-guard-pct: ${PERP_FUNDING_GUARD_PCT:0.005}
 
   orphan-watchdog:
     check-interval-ms: 60000
