@@ -6,19 +6,21 @@ import com.uniswap.lab.core.config.PairConfigProvider
 import com.uniswap.lab.core.startup.CheckResult
 import com.uniswap.lab.core.startup.CheckSeverity
 import com.uniswap.lab.core.startup.PreflightCheck
-import com.uniswap.lab.domain.models.CexTradeType
+
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Component
 
 /**
  * Preflight check que garante configuração correta de leverage, margin e position mode
- * nas exchanges CEX antes do bot iniciar operação PERP.
+ * nas exchanges CEX antes do bot iniciar operação.
  *
- * Para cada par com tradeType=PERP, verifica e configura:
+ * Arquitetura Perp-only: todos os candidatos CEX são contratos perpétuos.
+ * O filtro condicional por tradeType foi removido — não há mais SPOT na engine.
+ *
+ * Para cada par ativo, verifica e configura:
  *   1. Hedge mode (dual side position) — obrigatório para posições LONG + SHORT simultâneas
  *   2. Leverage = 1x — obrigatório para estratégia delta-neutra (>1x expõe a liquidação)
  *   3. Cross margin — alinhado com a estratégia (1x cross)
- *
  *
  * Severidade: CRITICAL — se não conseguir configurar, bloqueia o boot.
  * Racional: operar PERP com leverage incorreta ou modo errado pode causar perda de capital.
@@ -40,27 +42,25 @@ class CexLeverageEnforcerCheck(
     private val log = LoggerFactory.getLogger(CexLeverageEnforcerCheck::class.java)
 
     override fun run(): CheckResult {
-        val activePairs = pairConfigProvider.activePairs()
-        val perpCandidates = activePairs
+        val candidates = pairConfigProvider.activePairs()
             .flatMap { it.cexCandidates }
-            .filter { it.tradeType == CexTradeType.PERP }
             .distinctBy { it.exchangeId to it.productId }
 
-        if (perpCandidates.isEmpty()) {
-            return CheckResult(name, true, "nenhum par PERP ativo — leverage check não necessário")
+        if (candidates.isEmpty()) {
+            return CheckResult(name, true, "nenhum par ativo configurado")
         }
 
         val failures = mutableListOf<String>()
 
         // ── OKX ──────────────────────────────────────────────────────────────
-        val okxPerps = perpCandidates.filter { it.exchangeId.uppercase() == "OKX" }
-        if (okxPerps.isNotEmpty()) {
+        val okxCandidates = candidates.filter { it.exchangeId.uppercase() == "OKX" }
+        if (okxCandidates.isNotEmpty()) {
             // 1. Ensure hedge mode
             if (!okxTradeClient.ensureHedgeMode()) {
                 failures.add("OKX: falha ao configurar hedge mode (long_short_mode)")
             }
-            // 2. Ensure leverage for each PERP instrument
-            for (candidate in okxPerps) {
+            // 2. Ensure leverage for each instrument
+            for (candidate in okxCandidates) {
                 val currentLever = okxTradeClient.getLeverage(candidate.productId)
                 if (currentLever != null && currentLever != okxLeverage) {
                     log.warn("[CEX_LEVERAGE] OKX {} leverage atual={}x — configurando para {}x",
@@ -73,18 +73,18 @@ class CexLeverageEnforcerCheck(
         }
 
         // ── BINANCE ──────────────────────────────────────────────────────────
-        val binancePerps = perpCandidates.filter { it.exchangeId.uppercase() == "BINANCE" }
-        if (binancePerps.isNotEmpty()) {
+        val binanceCandidates = candidates.filter { it.exchangeId.uppercase() == "BINANCE" }
+        if (binanceCandidates.isNotEmpty()) {
             val client = binanceTradeClient
             if (client == null) {
-                failures.add("BINANCE: pares PERP configurados mas BinanceTradeClient não disponível")
+                failures.add("BINANCE: pares configurados mas BinanceTradeClient não disponível")
             } else {
                 // 1. Ensure hedge mode
                 if (!client.ensureHedgeMode()) {
                     failures.add("BINANCE: falha ao configurar hedge mode (dualSidePosition=true)")
                 }
                 // 2. Ensure leverage + cross margin for each symbol
-                for (candidate in binancePerps) {
+                for (candidate in binanceCandidates) {
                     if (!client.setLeverage(candidate.productId, leverage = binanceLeverage)) {
                         failures.add("BINANCE: falha ao setar leverage ${binanceLeverage}x para ${candidate.productId}")
                     }
@@ -98,7 +98,7 @@ class CexLeverageEnforcerCheck(
         }
 
         return if (failures.isEmpty()) {
-            val summary = perpCandidates.joinToString(", ") { "${it.exchangeId}:${it.productId}" }
+            val summary = candidates.joinToString(", ") { "${it.exchangeId}:${it.productId}" }
             CheckResult(name, true, "leverage (OKX=${okxLeverage}x, BINANCE=${binanceLeverage}x) cross + hedge mode: $summary")
         } else {
             CheckResult(name, false,

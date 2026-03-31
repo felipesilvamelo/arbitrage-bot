@@ -9,7 +9,7 @@ Ordens PERP na OKX requerem que o tamanho (`sz`) seja expresso em **contratos**,
 - **`contractValueCache`**: cache lazy (`ConcurrentHashMap`) que busca o `ctVal` (valor em token por contrato) via `/api/v5/public/instruments` na primeira ordem de cada instrumento
 - **Conversão**: `sz = floor(tokenAmount / ctVal)` — ex: `ctVal=0.01 ETH/contrato` para ETH-USDT-SWAP → 0,5 ETH resulta em `sz=50`
 - **`reduceOnly=true`**: todas as ordens de fechamento PERP usam `reduceOnly` — impede abertura de nova posição caso o estado da conta divirja do estado do bot
-- **`getTakerFeeRate(instType, instId)`**: fee SWAP obtida separadamente da fee SPOT — evita subestimativa do custo em 50% (SWAP ~0,05% vs SPOT pode diferir)
+- **`getTakerFeeRate(instType)`**: fee de derivativos (SWAP na OKX, FUTURES na Binance) obtida explicitamente — evita subestimativa do custo (Perps ~0,04% vs Spot 0,1%)
 
 ---
 
@@ -28,4 +28,4 @@ Serviço background que mantém o campo `accumulated_funding_fees` atualizado no
 
 - **Rebalanceamento automático CEX**: verifica periodicamente (padrão: 5 min) se o portfólio está desequilibrado e corrige via ordem de mercado na CEX (USDT)
 - **Target allocation configurável**: define a % alvo ETH/USDT na CEX (`inventory.rebalance.target-eth-pct`)
-- **Taker fee dinâmica**: `CexFeeProvider` busca fee real da OKX com cache de 1h — elimina configuração manual
+- **Taker fee perp-aware**: `CexFeeProvider` busca fee real de derivativos da OKX/Binance com cache de 1h — elimina configuração manual e garante precisão no P&L.

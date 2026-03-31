@@ -226,14 +226,20 @@ class TelegramService(
             "🔗 <b>Ref:</b> <code>$txHash</code>"
 
     /**
-     * Transforma o label do lado para leitura mais limpa.
-     * Ex.: "HEDGE_SUCCESS[ETH-USDC/BUY]" → "HEDGE SUCCESS [ETH-USDC/BUY]"
+     * Transforma o label do lado para leitura mais clara, mapeando a direção DEX +
+     * a perna CEX correspondente para semântica de Perpétuos.
+     *
+     * Ex.: "HEDGE_SUCCESS[ETH-USDC/BUY]" → "HEDGE SUCCESS [ETH-USDC/BUY DEX · SHORT CEX]"
+     *       "HEDGE_SUCCESS[ETH-USDC/SELL]" → "HEDGE SUCCESS [ETH-USDC/SELL DEX · LONG CEX]"
      */
     private fun formatSide(side: String): String {
         val idx = side.indexOf('[')
-        return if (idx > 0)
-            "${side.substring(0, idx).replace('_', ' ')} ${side.substring(idx)}"
-        else
-            side.replace('_', ' ')
+        val prefix = if (idx > 0) side.substring(0, idx).replace('_', ' ') else side.replace('_', ' ')
+        val suffix = if (idx > 0) {
+            side.substring(idx)
+                .replace("/BUY]",  "/BUY DEX · SHORT CEX]")
+                .replace("/SELL]", "/SELL DEX · LONG CEX]")
+        } else ""
+        return if (suffix.isNotEmpty()) "$prefix $suffix" else prefix
     }
 }

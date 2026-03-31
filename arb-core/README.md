@@ -45,10 +45,10 @@ O `StartupHealthCheck` executa 6 verificações independentes antes de iniciar o
 |--------------------------|-------------------------------------------------------------------------|----------|
 | **RPC Connectivity**     | Conecta ao endpoint Base e lê o número do bloco atual                  | Sim      |
 | **Wallet Balance**       | Confirma que a carteira tem ETH suficiente para ao menos uma execução   | Sim      |
-| **CEX API**              | Autentica na OKX e consulta saldos ETH e USDT — valida key, secret e passphrase | Sim      |
+| **CEX API**              | Autentica na OKX e consulta saldo de margem USDT — valida credenciais      | Sim      |
 | **Price Feed**           | Aguarda o primeiro tick de preço DEX e CEX — confirma feeds ativos      | Sim      |
-| **Taker Fee**            | Busca a taker fee real da OKX e compara com configs                     | Não      |
-| **Trade Size Viability** | Calcula se o trade size configurado gera lucro líquido positivo         | Não      |
+| **Taker Fee**            | Busca a taker fee de derivativos (SWAP/FUTURES) real da exchange         | Não      |
+| **Trade Size Viability** | Calcula se o trade size gera lucro líquido considerando custos de margem | Não      |
 
 - Checks marcados como **Crítico = Sim** bloqueiam o boot.
 - Checks não-críticos geram um **warning** nos logs mas não impedem a operação.

@@ -2,7 +2,6 @@ package com.uniswap.lab.app.startup
 
 import com.uniswap.lab.cex.CexInventoryService
 import com.uniswap.lab.core.blockchain.WalletManager
-import com.uniswap.lab.core.config.PairConfigProvider
 import com.uniswap.lab.core.equity.EquityRecorder
 import com.uniswap.lab.core.inventory.SharedUsdcReserve
 import com.uniswap.lab.core.monitor.PriceFeed
@@ -17,6 +16,10 @@ import java.math.RoundingMode
 /**
  * Grava um snapshot de equity (DEX + CEX) a cada inicialização do bot.
  *
+ * Arquitetura Perp-only: equity = USDC DEX + ETH DEX (gas) + USDT CEX (margem).
+ * Altcoins na DEX ou na CEX não são contabilizados — a estratégia usa contratos
+ * perpétuos com margem USDT e não mantém inventário físico de tokens.
+ *
  * Executa após [ThresholdCalibrationRunner] (@Order 2) —
  * garantindo que os preflight checks críticos passaram e os caches de saldo
  * (SharedUsdcReserve, CexInventoryService) já foram aquecidos sem RPC adicional.
@@ -24,12 +27,11 @@ import java.math.RoundingMode
 @Component
 @Order(3)
 class StartupEquityRunner(
-    private val equityRecorder:     EquityRecorder,
-    private val cexInventory:       CexInventoryService,
-    private val sharedUsdc:         SharedUsdcReserve,
-    private val priceFeed:          PriceFeed,
-    private val wallet:             WalletManager,
-    private val pairConfigProvider: PairConfigProvider,
+    private val equityRecorder: EquityRecorder,
+    private val cexInventory:   CexInventoryService,
+    private val sharedUsdc:     SharedUsdcReserve,
+    private val priceFeed:      PriceFeed,
+    private val wallet:         WalletManager,
 ) : ApplicationRunner {
 
     private val log = LoggerFactory.getLogger(StartupEquityRunner::class.java)
@@ -45,49 +47,25 @@ class StartupEquityRunner(
             val ethPrice = priceFeed.getLatestPriceFor("ETH-USDT") ?: BigDecimal.ZERO
 
             // ── DEX ──────────────────────────────────────────────────────────
-            // ETH nativo da carteira DEX
+            // ETH nativo da carteira DEX (necessário para pagar gas nas swaps on-chain)
             val ethRaw = wallet.getEthBalanceRaw(wallet.walletAddress)
             val ethBal = BigDecimal(ethRaw).divide(WEI_PER_ETH, 18, RoundingMode.HALF_UP)
             val ethUsd = ethBal.multiply(ethPrice).setScale(4, RoundingMode.HALF_UP)
 
-            // Tokens ERC-20 de cada par ativo (LINK, cbETH, DEGEN, etc.)
-            var dexAltTokensUsd = BigDecimal.ZERO
-            for (pair in pairConfigProvider.activePairs()) {
-                if (pair.baseIsNativeEth) continue
-                val price = priceFeed.getLatestPriceFor(pair.cexPriceFeedProductId) ?: continue
-                val raw   = wallet.getErc20BalanceRaw(pair.baseToken.address, wallet.walletAddress)
-                val bal   = BigDecimal(raw).divide(
-                    BigDecimal.TEN.pow(pair.baseToken.decimals),
-                    pair.baseToken.decimals, RoundingMode.HALF_UP,
-                )
-                dexAltTokensUsd = dexAltTokensUsd.add(bal.multiply(price))
-            }
+            // DEX: USDC (capital de compra) + ETH (reserva de gas)
+            val dexTotalUsd = dexUsdc.add(ethUsd).setScale(4, RoundingMode.HALF_UP)
 
-            val dexTotalUsd = dexUsdc.add(ethUsd).add(dexAltTokensUsd)
-                .setScale(4, RoundingMode.HALF_UP)
-
-            // ── CEX ──────────────────────────────────────────────────────────
-            val cexEthBal  = cexSnap?.ethBalance ?: BigDecimal.ZERO
-            val cexUsdtBal = cexSnap?.usdBalance ?: BigDecimal.ZERO
-            val cexEthUsd  = cexEthBal.multiply(ethPrice).setScale(4, RoundingMode.HALF_UP)
-
-            // Tokens altcoin na carteira CEX (LINK, cbETH, etc.)
-            var cexAltTokensUsd = BigDecimal.ZERO
-            for (pair in pairConfigProvider.activePairs()) {
-                if (pair.baseIsNativeEth) continue
-                val price = priceFeed.getLatestPriceFor(pair.cexPriceFeedProductId) ?: continue
-                val bal   = cexInventory.refreshBaseBalance(pair.baseToken.symbol) ?: continue
-                cexAltTokensUsd = cexAltTokensUsd.add(bal.multiply(price))
-            }
-
-            val cexTotalUsd = cexEthUsd.add(cexUsdtBal).add(cexAltTokensUsd)
-                .setScale(4, RoundingMode.HALF_UP)
+            // ── CEX (Perp-only) ───────────────────────────────────────────────
+            // Apenas margem USDT é relevante — contratos perpétuos não exigem
+            // saldo físico de altcoins na CEX. Altcoins na CEX = zero para esta estratégia.
+            val cexUsdtBal  = cexSnap?.usdBalance ?: BigDecimal.ZERO
+            val cexTotalUsd = cexUsdtBal.setScale(4, RoundingMode.HALF_UP)
 
             equityRecorder.record(
                 trigger     = "STARTUP",
                 dexUsdc     = dexUsdc,
                 dexTotalUsd = dexTotalUsd,
-                cexEth      = cexSnap?.ethBalance,
+                cexEth      = null,
                 cexUsdt     = cexSnap?.usdBalance,
                 cexTotalUsd = cexTotalUsd,
                 ethPriceUsd = ethPrice.takeIf { it > BigDecimal.ZERO },

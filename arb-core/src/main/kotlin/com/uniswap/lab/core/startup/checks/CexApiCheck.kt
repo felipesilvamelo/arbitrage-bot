@@ -15,8 +15,9 @@ class CexApiCheck(private val cexInventory: CexInventoryService) : PreflightChec
         val snap = cexInventory.refreshBalances()
             ?: return CheckResult(name, false,
                 "falha ao obter saldos — verifique OKX_API_KEY, OKX_SECRET_KEY, OKX_PASSPHRASE")
+        // Perp-only: apenas USDT de margem é relevante
         CheckResult(name, true,
-            "OKX autenticado | ETH: ${snap.ethBalance.setScale(6, RoundingMode.HALF_UP)} | USDC: \$${snap.usdBalance.setScale(2, RoundingMode.HALF_UP)}")
+            "OKX autenticado | Margem USDT: \$${snap.usdBalance.setScale(2, RoundingMode.HALF_UP)}")
     }.getOrElse { ex ->
         CheckResult(name, false, ex.message ?: "erro desconhecido")
     }
