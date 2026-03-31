@@ -31,7 +31,7 @@ import java.time.Instant
 /**
  * Testes invariantes do Exit Engine.
  *
- * Cobre as 14 invariantes de segurança:
+ * Cobre as 19 invariantes de segurança:
  *  1. closeHedgePosition rejeita status != CLOSING
  *  2. DEX de saída inverte direção
  *  3. CEX de saída inverte lado
@@ -46,6 +46,11 @@ import java.time.Instant
  * 12. PERP fecha de emergência quando funding loss excede limite
  * 13. SPOT não é afetado pelo guard de funding PERP
  * 14. inverse() é involução
+ * 15. staleClosingTimeoutMs default ≥ 300s
+ * 16. DEFAULT_SELF_ARB_THRESHOLD = 0.5%
+ * 17. SHADOW_OPEN é fechado via caminho shadow (sem CAS, sem DEX call)
+ * 18. SHADOW_OPEN PERP não infla o contador openPerpPositions
+ * 19. PnL shadow é calculado a partir dos preços de entrada e saída
  *
  * Nota: HedgeRepository usa fake manual em vez de MockK para evitar problemas
  * com @JvmInline value class HedgeEntryId nos matchers.
@@ -60,6 +65,7 @@ class ExitEngineInvariantTest {
         var casResult: Boolean = false
         var casCallCount: Int = 0
         var closedEntries = mutableListOf<HedgeEntryId>()
+        var lastClosedNetPnl: BigDecimal? = null
 
         override fun save(entry: HedgeEntry): HedgeEntry = entry.also { savedEntries.add(it) }
         override fun findPending(): List<HedgeEntry> = emptyList()
@@ -78,11 +84,14 @@ class ExitEngineInvariantTest {
             return casResult
         }
         override fun markClosed(
-            id: HedgeEntryId,
-            exitDexPrice: BigDecimal,
-            exitCexPrice: BigDecimal,
+            id:             HedgeEntryId,
+            exitDexPrice:   BigDecimal,
+            exitCexPrice:   BigDecimal,
+            exitGasCostUsd: BigDecimal?,
+            netPnlUsd:      BigDecimal?,
         ): HedgeEntry? {
             closedEntries.add(id)
+            lastClosedNetPnl = netPnlUsd
             return null
         }
         override fun addFundingFee(id: HedgeEntryId, fee: BigDecimal): BigDecimal? = null
@@ -94,6 +103,7 @@ class ExitEngineInvariantTest {
             casResult = false
             casCallCount = 0
             closedEntries.clear()
+            lastClosedNetPnl = null
         }
     }
 
@@ -542,5 +552,93 @@ class ExitEngineInvariantTest {
     fun `Invariante 16 - DEFAULT_SELF_ARB_THRESHOLD e 0_5 pct`() {
         assertThat(HedgedExecutionService.DEFAULT_SELF_ARB_THRESHOLD)
             .isEqualByComparingTo(BigDecimal("0.005"))
+    }
+
+    // ─── Invariante 17: SHADOW_OPEN fecha via caminho shadow sem CAS nem DEX ──
+
+    @Test
+    fun `Invariante 17 - SHADOW_OPEN e fechado sem CAS e sem execucao DEX`() {
+        val shadowEntry = openEntry(
+            direction = TradeDirection.DEX_BUY,
+            tradeType = CexTradeType.PERP,
+            status    = HedgeStatus.SHADOW_OPEN,
+        ).copy(
+            entryDexPrice = BigDecimal("2900.0"),
+            avgFillPrice  = BigDecimal("2905.0"),
+        )
+        fakeRepo.openEntries = listOf(shadowEntry)
+        // DEX_BUY exit → DEX_SELL. Spread viável: exitDex(3100) > bestAsk(3095).
+        every { poolReader.fetchDexPrice(any()) } returns BigDecimal("3100.0")
+        every { cexRegistry.getClient("OKX") } returns cex
+        every { cexRegistry.getBook("OKX", any()) } returns OrderBookDepth(
+            bids = listOf(BookLevel(BigDecimal("3090.0"), BigDecimal("1.0"))),
+            asks = listOf(BookLevel(BigDecimal("3095.0"), BigDecimal("1.0"))),
+        )
+
+        exitEngine.evaluate()
+
+        // CAS nunca deve ser chamado para shadow entries
+        assertThat(fakeRepo.casCallCount).isEqualTo(0)
+        // DEX real nunca deve ser chamado para shadow entries
+        verify(exactly = 0) { dex.executePairTrade(any(), any(), any(), any(), any()) }
+        // markClosed deve ter sido chamado
+        assertThat(fakeRepo.closedEntries).hasSize(1)
+        assertThat(fakeRepo.closedEntries[0]).isEqualTo(shadowEntry.id)
+    }
+
+    // ─── Invariante 18: SHADOW_OPEN PERP não infla o contador openPerpPositions ──
+
+    @Test
+    fun `Invariante 18 - SHADOW_OPEN PERP nao infla o contador de PERPs reais`() {
+        val realPerpEntry = openEntry(tradeType = CexTradeType.PERP, status = HedgeStatus.OPEN)
+        val shadowPerpEntry = openEntry(tradeType = CexTradeType.PERP, status = HedgeStatus.SHADOW_OPEN)
+        fakeRepo.openEntries = listOf(realPerpEntry, shadowPerpEntry)
+
+        // Re-inicializa o serviço para que o @PostConstruct initPerpCounter rode
+        hedgedService = HedgedExecutionService(
+            dex            = dex,
+            cex            = cex,
+            hedgeRepo      = fakeRepo,
+            priceFeed      = priceFeed,
+            publisher      = publisher,
+            gasPriceOracle = gasPriceOracle,
+        )
+        hedgedService.initPerpCounter()
+
+        // Apenas a posição OPEN real deve contar — a shadow deve ser ignorada
+        assertThat(hedgedService.openPerpCount()).isEqualTo(1)
+    }
+
+    // ─── Invariante 19: PnL shadow calculado a partir dos preços de entrada/saída ──
+
+    @Test
+    fun `Invariante 19 - PnL shadow e calculado usando precos de entrada e saida reais`() {
+        // Entrada DEX_BUY: comprou 1 ETH a $2900 DEX / $2905 CEX
+        // Saída: DEX_SELL a $3100 (exit DEX), CEX BUY a bestAsk $3095 (fecha short CEX)
+        // dexPnl = (3100 - 2900) * 1 = +$200
+        // cexPnl = (2905 - 3095) * 1 = -$190  (short CEX fecha comprando mais caro)
+        // netPnl = 200 - 190 - 0 (sem funding, sem entryGasCostUsd) = +$10.0000
+        val shadowEntry = openEntry(
+            direction = TradeDirection.DEX_BUY,
+            tradeType = CexTradeType.PERP,
+            status    = HedgeStatus.SHADOW_OPEN,
+        ).copy(
+            entryDexPrice = BigDecimal("2900.0"),
+            avgFillPrice  = BigDecimal("2905.0"),
+        )
+        fakeRepo.openEntries = listOf(shadowEntry)
+        every { poolReader.fetchDexPrice(any()) } returns BigDecimal("3100.0")
+        every { cexRegistry.getClient("OKX") } returns cex
+        every { cexRegistry.getBook("OKX", any()) } returns OrderBookDepth(
+            bids = listOf(BookLevel(BigDecimal("3090.0"), BigDecimal("1.0"))),
+            asks = listOf(BookLevel(BigDecimal("3095.0"), BigDecimal("1.0"))),
+        )
+
+        exitEngine.evaluate()
+
+        assertThat(fakeRepo.lastClosedNetPnl).isNotNull
+        assertThat(fakeRepo.lastClosedNetPnl!!).isGreaterThan(BigDecimal.ZERO)
+        // dexPnl(200) + cexPnl(-190) = 10.0000
+        assertThat(fakeRepo.lastClosedNetPnl!!).isEqualByComparingTo(BigDecimal("10.0000"))
     }
 }

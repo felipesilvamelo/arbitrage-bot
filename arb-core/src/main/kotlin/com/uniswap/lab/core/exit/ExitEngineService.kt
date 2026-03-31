@@ -354,10 +354,26 @@ class ExitEngineService(
     ) {
         // --- Fluxo Especial: SHADOW MODE ---
         if (entry.status == HedgeStatus.SHADOW_OPEN) {
-            val exitDex = viability?.exitDexPrice 
+            val exitDex = viability?.exitDexPrice
                 ?: runCatching { poolReader.fetchDexPrice(pair) }.getOrNull() ?: return
-            val exitCex = viability?.exitCexExpectedPrice ?: exitDex
-            
+
+            // Tenta obter preço CEX real do book para precisão do ledger.
+            // Fallback para DEX apenas como último recurso (loga degradação).
+            val exitCex = viability?.exitCexExpectedPrice
+                ?: runCatching {
+                    val exitDirection = entry.direction.inverse()
+                    val book = cexRegistry.getBook(entry.exchangeId, pair.cexTradingProductId)
+                        ?: cexRegistry.getClient(entry.exchangeId)
+                            ?.getOrderBookDepth(pair.cexTradingProductId, levels = 5)
+                    when (exitDirection) {
+                        TradeDirection.DEX_SELL -> book?.bestAsk
+                        TradeDirection.DEX_BUY  -> book?.bestBid
+                    }
+                }.getOrNull()
+                ?: exitDex.also {
+                    log.warn("[SHADOW-EXIT][{}] CEX price indisponível — usando DEX como proxy (ledger degradado).", entry.pair)
+                }
+
             val shadowPnl = calculateFinalPnl(entry, exitDex, exitCex, viability)
             
             log.info("[SHADOW-EXIT][{}] Simulação de fechamento concluída: reason={} pnl=\${}", 

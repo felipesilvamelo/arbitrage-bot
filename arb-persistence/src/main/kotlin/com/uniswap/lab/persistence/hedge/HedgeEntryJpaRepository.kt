@@ -50,6 +50,7 @@ interface HedgeEntryJpaRepository : JpaRepository<HedgeEntryJpaEntity, UUID> {
             h.netPnlUsd = :netPnlUsd,
             h.resolvedAt = CURRENT_TIMESTAMP
         WHERE h.id = :id
+          AND h.status NOT IN ('CLOSED', 'SHADOW_CLOSED')
     """)
     fun markClosed(
         @Param("id") id: UUID,
