@@ -126,12 +126,14 @@ arbitrage:
   exchanges:
     okx:
       enabled: true   # OKX é sempre a exchange primária; desabilitar remove todos os pares
+      leverage: ${OKX_LEVERAGE:1}
     binance:
       # Habilitar para usar Binance Futures (PERP) como CEX alternativa para ETH/USDC.
       # V16 migration: insere BINANCE/ETHUSDT/PERP em pair_cex_configs para ETH/USDC.
       # Requer: BINANCE_API_KEY + BINANCE_SECRET_KEY (Futures API Key com permissão de Trade).
       # Nota: use API Key criada em Binance Futures (não na conta Spot).
       enabled: ${BINANCE_ENABLED:false}
+      leverage: ${BINANCE_LEVERAGE:1}
       api-key:    ${BINANCE_API_KEY:}
       secret-key: ${BINANCE_SECRET_KEY:}
 

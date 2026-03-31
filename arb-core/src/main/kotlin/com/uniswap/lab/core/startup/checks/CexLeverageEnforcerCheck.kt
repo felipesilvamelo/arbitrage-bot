@@ -19,14 +19,19 @@ import org.springframework.stereotype.Component
  *   2. Leverage = 1x — obrigatório para estratégia delta-neutra (>1x expõe a liquidação)
  *   3. Cross margin — alinhado com a estratégia (1x cross)
  *
+ *
  * Severidade: CRITICAL — se não conseguir configurar, bloqueia o boot.
- * Racional: operar PERP com leverage != 1x ou modo errado causa perda de capital.
+ * Racional: operar PERP com leverage incorreta ou modo errado pode causar perda de capital.
  */
 @Component
 class CexLeverageEnforcerCheck(
     private val pairConfigProvider: PairConfigProvider,
     private val okxTradeClient: OkxTradeClient,
     private val binanceTradeClient: BinanceTradeClient?,
+    @org.springframework.beans.factory.annotation.Value("\${arbitrage.exchanges.okx.leverage:1}")
+    private val okxLeverage: Int,
+    @org.springframework.beans.factory.annotation.Value("\${arbitrage.exchanges.binance.leverage:1}")
+    private val binanceLeverage: Int,
 ) : PreflightCheck {
 
     override val name = "CEX_LEVERAGE"
@@ -54,15 +59,15 @@ class CexLeverageEnforcerCheck(
             if (!okxTradeClient.ensureHedgeMode()) {
                 failures.add("OKX: falha ao configurar hedge mode (long_short_mode)")
             }
-            // 2. Ensure 1x leverage for each PERP instrument
+            // 2. Ensure leverage for each PERP instrument
             for (candidate in okxPerps) {
                 val currentLever = okxTradeClient.getLeverage(candidate.productId)
-                if (currentLever != null && currentLever != 1) {
-                    log.warn("[CEX_LEVERAGE] OKX {} leverage atual={}x — configurando para 1x",
-                        candidate.productId, currentLever)
+                if (currentLever != null && currentLever != okxLeverage) {
+                    log.warn("[CEX_LEVERAGE] OKX {} leverage atual={}x — configurando para {}x",
+                        candidate.productId, currentLever, okxLeverage)
                 }
-                if (!okxTradeClient.setLeverage(candidate.productId, leverage = 1)) {
-                    failures.add("OKX: falha ao setar leverage 1x para ${candidate.productId}")
+                if (!okxTradeClient.setLeverage(candidate.productId, leverage = okxLeverage)) {
+                    failures.add("OKX: falha ao setar leverage ${okxLeverage}x para ${candidate.productId}")
                 }
             }
         }
@@ -78,10 +83,10 @@ class CexLeverageEnforcerCheck(
                 if (!client.ensureHedgeMode()) {
                     failures.add("BINANCE: falha ao configurar hedge mode (dualSidePosition=true)")
                 }
-                // 2. Ensure 1x leverage + cross margin for each symbol
+                // 2. Ensure leverage + cross margin for each symbol
                 for (candidate in binancePerps) {
-                    if (!client.setLeverage(candidate.productId, leverage = 1)) {
-                        failures.add("BINANCE: falha ao setar leverage 1x para ${candidate.productId}")
+                    if (!client.setLeverage(candidate.productId, leverage = binanceLeverage)) {
+                        failures.add("BINANCE: falha ao setar leverage ${binanceLeverage}x para ${candidate.productId}")
                     }
                     if (!client.setMarginType(candidate.productId, marginType = "CROSSED")) {
                         failures.add("BINANCE: falha ao setar margin type CROSSED para ${candidate.productId}")
@@ -94,7 +99,7 @@ class CexLeverageEnforcerCheck(
 
         return if (failures.isEmpty()) {
             val summary = perpCandidates.joinToString(", ") { "${it.exchangeId}:${it.productId}" }
-            CheckResult(name, true, "leverage 1x cross + hedge mode verificado: $summary")
+            CheckResult(name, true, "leverage (OKX=${okxLeverage}x, BINANCE=${binanceLeverage}x) cross + hedge mode: $summary")
         } else {
             CheckResult(name, false,
                 "falha em ${failures.size} configuração(ões): ${failures.joinToString("; ")}")
