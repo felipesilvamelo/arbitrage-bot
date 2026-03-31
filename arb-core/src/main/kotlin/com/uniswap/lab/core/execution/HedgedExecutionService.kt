@@ -60,6 +60,48 @@ class HedgedExecutionService(
     private val log = LoggerFactory.getLogger(HedgedExecutionService::class.java)
 
     /**
+     * Registra uma entrada "fantasma" no banco de dados para simulação do Shadow Mode.
+     * Permite que o ExitEngine acompanhe o P&L da entrada até a reversão.
+     */
+    fun recordShadowEntry(
+        pair:              PairConfig,
+        direction:         TradeDirection,
+        amount:            BigDecimal,
+        dexPrice:          BigDecimal,
+        expectedFillPrice: BigDecimal,
+        expectedMetrics:   TradeMetrics,
+        tradeType:         CexTradeType,
+        exchangeId:        String
+    ): HedgeEntry {
+        val entry = HedgeEntry(
+            id            = HedgeEntryId.generate(),
+            pair          = pair.id,
+            clientOrderId = "SHD_" + UUID.randomUUID().toString().replace("-", "").take(20),
+            cexOrderId    = "SHADOW_ORDER",
+            direction     = direction,
+            sizeBase      = amount,
+            filled        = true, 
+            filledSize    = amount,
+            avgFillPrice  = expectedFillPrice, 
+            createdAt     = Instant.now(),
+            resolvedAt    = Instant.now(),
+            exchangeId    = exchangeId,
+            tradeType     = tradeType,
+            status        = HedgeStatus.SHADOW_OPEN,
+            entryDexPrice   = dexPrice,
+            entryGasCostUsd = expectedMetrics.gasCostUsd
+                .takeIf { it.isNotBlank() }
+                ?.let { raw ->
+                    raw.toBigDecimalOrNull()
+                        ?: run { log.warn("[SHADOW-ENTRY] gasCostUsd inválido: '{}' — registrando null.", raw); null }
+                },
+        )
+        val saved = hedgeRepo.save(entry)
+        log.info("[SHADOW-ENTRY][{}] Posição fantasma persistida para acompanhamento: id={}", pair.id, saved.id.value)
+        return saved
+    }
+
+    /**
      * Contador em memória de posições PERP abertas.
      * Inicializado no startup via [initPerpCounter] a partir do banco.
      * Incrementado ao confirmar fill PERP; decrementado ao fechar posição PERP.
@@ -69,8 +111,9 @@ class HedgedExecutionService(
 
     @PostConstruct
     fun initPerpCounter() {
+        // Filtra posições shadow para não inflar o contador de capital real.
         val count = hedgeRepo.findAllOpen()
-            .count { it.tradeType == com.uniswap.lab.domain.models.CexTradeType.PERP }
+            .count { it.tradeType == com.uniswap.lab.domain.models.CexTradeType.PERP && !it.isShadow }
         openPerpPositions.set(count)
         if (count > 0) log.info("[HEDGE] {} posição(ões) PERP abertas restauradas no contador.", count)
     }
@@ -167,8 +210,10 @@ class HedgedExecutionService(
             createdAt     = Instant.now(),
             resolvedAt    = null,
             exchangeId    = activeCex.exchangeId(),
-            tradeType     = tradeType,   // FIX V15: antes o tradeType não era persistido
+            tradeType     = tradeType,
             status        = HedgeStatus.OPEN,
+            entryDexPrice   = dexPrice,
+            entryGasCostUsd = runCatching { BigDecimal(expectedMetrics?.gasCostUsd) }.getOrNull(),
         ))
 
         // Passo 2+3: Executa DEX de forma síncrona e aguarda confirmação on-chain.

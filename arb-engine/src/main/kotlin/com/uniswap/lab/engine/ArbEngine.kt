@@ -576,19 +576,21 @@ open class ArbEngine(
             )))
 
             // ── Shadow Mode guard ─────────────────────────────────────────────────
-            // Zero I/O: leitura O(1) de AtomicBoolean — sem banco, sem API externa.
-            // Posicionado APÓS toda a matemática de viabilidade e ANTES da execução real,
-            // garantindo que o log [SHADOW_MODE] reflita uma oportunidade 100% validada.
+            // Agora persiste uma posição "fantasma" (SHADOW_OPEN) no hedge_journal.
+            // Permite que o ExitEngine simule a saída e valide a estratégia de ponta a ponta.
             if (toggleService?.isExecutionEnabled == false) {
-                log.info(
-                    "[SHADOW_MODE] Oportunidade bloqueada (execução desabilitada) — " +
-                    "par={} direção={} spread={}% lucroLíquido=\${}",
-                    pair.id,
-                    direction,
-                    freshSpread.multiply(HUNDRED).setScale(4, RoundingMode.HALF_UP),
-                    netProfitUsd,
+                hedged.recordShadowEntry(
+                    pair              = effectivePair,
+                    direction         = direction,
+                    amount            = effectiveTradeSizeBase,
+                    dexPrice          = freshDexPrice,
+                    expectedFillPrice = expectedFillPrice,
+                    expectedMetrics   = expectedMetrics,
+                    tradeType         = winnerTradeType,
+                    exchangeId        = effectiveCexClient.exchangeId()
                 )
                 metrics.recordShadowOpportunity(pair.id)
+                lastTradeTime = System.currentTimeMillis()
                 return
             }
 

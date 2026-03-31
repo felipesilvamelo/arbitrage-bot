@@ -32,6 +32,12 @@ class HedgeEntryJpaEntity(
     @Column(precision = 18, scale = 8) val accumulatedFundingFees: BigDecimal? = null,
     @Column(precision = 18, scale = 8) val exitDexPrice: BigDecimal? = null,
     @Column(precision = 18, scale = 8) val exitCexPrice: BigDecimal? = null,
+
+    // --- Novos campos V18 ---
+    @Column(precision = 18, scale = 8) val entryDexPrice: BigDecimal? = null,
+    @Column(precision = 18, scale = 8) val entryGasCostUsd: BigDecimal? = null,
+    @Column(precision = 18, scale = 8) val exitGasCostUsd: BigDecimal? = null,
+    @Column(precision = 18, scale = 8) val netPnlUsd: BigDecimal? = null,
 ) {
     fun toDomain() = HedgeEntry(
         id            = HedgeEntryId(id),
@@ -53,6 +59,10 @@ class HedgeEntryJpaEntity(
         accumulatedFundingFees = accumulatedFundingFees,
         exitDexPrice           = exitDexPrice,
         exitCexPrice           = exitCexPrice,
+        entryDexPrice          = entryDexPrice,
+        entryGasCostUsd        = entryGasCostUsd,
+        exitGasCostUsd         = exitGasCostUsd,
+        netPnlUsd              = netPnlUsd,
     )
 
     companion object {
@@ -74,6 +84,10 @@ class HedgeEntryJpaEntity(
             accumulatedFundingFees = e.accumulatedFundingFees,
             exitDexPrice           = e.exitDexPrice,
             exitCexPrice           = e.exitCexPrice,
+            entryDexPrice          = e.entryDexPrice,
+            entryGasCostUsd        = e.entryGasCostUsd,
+            exitGasCostUsd         = e.exitGasCostUsd,
+            netPnlUsd              = e.netPnlUsd,
         )
     }
 }
