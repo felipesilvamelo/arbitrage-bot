@@ -20,6 +20,10 @@ local.properties
 application-*.yml
 !application.yml
 !application-supabase.yml
+!application-infra.yml
+!application-arbitrage.yml
+!application-observability.yml
+!application-prod.yml
 # Se o seu application.yml ainda tem chaves hardcoded, use a linha abaixo:
 # application.yml
 

@@ -1,0 +1,27 @@
+# Profile: prod
+# Ativa com: SPRING_PROFILES_ACTIVE=prod (ECS task definition)
+#
+# Sobrescreve apenas o que difere de DEV. Combinado com os imports do application.yml:
+#   application.yml -> application-infra.yml + application-arbitrage.yml + application-observability.yml
+
+spring:
+  jpa:
+    show-sql: false
+
+springdoc:
+  api-docs:
+    enabled: false  # desabilita Swagger em producao
+  swagger-ui:
+    enabled: false
+
+management:
+  endpoint:
+    health:
+      show-details: never  # nao expoe detalhes internos publicamente
+
+logging:
+  level:
+    root:            WARN
+    com.uniswap.lab: INFO
+    org.web3j:       WARN
+    okhttp3:         WARN

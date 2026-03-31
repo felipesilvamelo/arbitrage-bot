@@ -7,7 +7,7 @@ import com.uniswap.lab.core.config.AutoTuneProperties
 import com.uniswap.lab.core.config.PairConfigProvider
 import com.uniswap.lab.core.execution.PoolStateReader
 import com.uniswap.lab.domain.models.PairConfig
-import com.uniswap.lab.engine.ArbEngine.Companion.DEFAULT_PRICE_IMPACT_EST_PCT
+import com.uniswap.lab.engine.BaseArbEngine.Companion.DEFAULT_PRICE_IMPACT_EST_PCT
 import com.uniswap.lab.persistence.pair.PairConfigService
 import org.slf4j.LoggerFactory
 import org.springframework.boot.ApplicationArguments
