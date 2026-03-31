@@ -33,9 +33,11 @@ interface HedgeRepository {
 
     /** Marca a posição como CLOSED com os preços reais de execução. */
     fun markClosed(
-        id: HedgeEntryId,
-        exitDexPrice: BigDecimal,
-        exitCexPrice: BigDecimal,
+        id:             HedgeEntryId,
+        exitDexPrice:   BigDecimal,
+        exitCexPrice:   BigDecimal,
+        exitGasCostUsd: BigDecimal? = null,
+        netPnlUsd:      BigDecimal? = null,
     ): HedgeEntry?
 
     /**

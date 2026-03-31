@@ -16,6 +16,9 @@ interface HedgeEntryJpaRepository : JpaRepository<HedgeEntryJpaEntity, UUID> {
     /** Busca posições por status. Usa índice parcial em status='OPEN'. */
     fun findByStatus(status: String): List<HedgeEntryJpaEntity>
 
+    /** Busca por múltiplos status (ex: OPEN + SHADOW_OPEN). */
+    fun findByStatusIn(statuses: Collection<String>): List<HedgeEntryJpaEntity>
+
     /**
      * Busca posições em CLOSING com createdAt anterior a [before].
      * Usadas pelo ExitEngineService para recuperar CLOSING travados (stale timeout).
@@ -40,16 +43,21 @@ interface HedgeEntryJpaRepository : JpaRepository<HedgeEntryJpaEntity, UUID> {
     @Transactional
     @Query("""
         UPDATE HedgeEntryJpaEntity h
-        SET h.status = 'CLOSED',
+        SET h.status = :status,
             h.exitDexPrice = :exitDexPrice,
             h.exitCexPrice = :exitCexPrice,
+            h.exitGasCostUsd = :exitGasCostUsd,
+            h.netPnlUsd = :netPnlUsd,
             h.resolvedAt = CURRENT_TIMESTAMP
         WHERE h.id = :id
     """)
     fun markClosed(
         @Param("id") id: UUID,
+        @Param("status") status: String,
         @Param("exitDexPrice") exitDexPrice: BigDecimal,
         @Param("exitCexPrice") exitCexPrice: BigDecimal,
+        @Param("exitGasCostUsd") exitGasCostUsd: BigDecimal?,
+        @Param("netPnlUsd") netPnlUsd: BigDecimal?,
     )
 
     @Modifying

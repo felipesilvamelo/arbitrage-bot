@@ -21,8 +21,11 @@ import java.time.Instant
  * A transição OPEN → CLOSING é a trava de idempotência: garante que apenas
  * uma instância do scheduler fecha a posição, mesmo em caso de restart rápido
  * entre o SET CLOSING e a execução das ordens.
+ *
+ * SHADOW_OPEN: Posição simulada criada pelo Shadow Mode (não real).
+ * SHADOW_CLOSED: Posição simulada encerrada (não real).
  */
-enum class HedgeStatus { OPEN, CLOSING, CLOSED, ORPHAN }
+enum class HedgeStatus { OPEN, CLOSING, CLOSED, ORPHAN, SHADOW_OPEN, SHADOW_CLOSED }
 
 data class HedgeEntry(
     val id: HedgeEntryId,
@@ -39,43 +42,40 @@ data class HedgeEntry(
     /** Exchange CEX onde a ordem foi (ou será) executada. Default "OKX" para retrocompatibilidade. */
     val exchangeId: String = "OKX",
     /**
-     * Modelo de execução CEX: SPOT (default) ou PERP.
-     *
-     * CRÍTICO para HedgeReconciliationService: o rollback de uma posição PERP
-     * requer uma ordem de fechamento com posSide oposto (OKX SWAP), não uma
-     * ordem nova SPOT. Sem este campo, o rollback abre nova posição em vez de fechar.
+     * Modelo de execução CEX: [CexTradeType.SPOT] (default) ou [CexTradeType.PERP].
      */
     val tradeType: CexTradeType = CexTradeType.SPOT,
     /**
      * Estado do ciclo de vida da posição.
-     * Máquina de estados: OPEN → CLOSING → CLOSED.
-     * CLOSING é o "compare-and-set" que garante idempotência no ExitEngineService.
      */
     val status: HedgeStatus = HedgeStatus.OPEN,
     /**
      * Acumulado de funding fees pagos desde a abertura (apenas PERP).
-     * Descontado no estimatedExitPnl pelo ExitEngineService.
-     * null = sem pagamentos registrados ou posição SPOT.
      */
     val accumulatedFundingFees: BigDecimal? = null,
     /**
      * Preço DEX on-chain confirmado no fechamento da posição.
-     * null enquanto a posição estiver OPEN ou CLOSING.
      */
     val exitDexPrice: BigDecimal? = null,
     /**
      * Preço médio de fill CEX no fechamento (avgFillPrice da ordem de saída).
-     * null enquanto a posição estiver OPEN ou CLOSING.
      */
     val exitCexPrice: BigDecimal? = null,
+
+    // --- Novos campos de Auditoria Financeira (V18) ---
+    val entryDexPrice: BigDecimal? = null,
+    val entryGasCostUsd: BigDecimal? = null,
+    val exitGasCostUsd: BigDecimal? = null,
+    val netPnlUsd: BigDecimal? = null,
 ) {
     val isPending: Boolean get() = !filled && resolvedAt == null
-    val isOpen: Boolean get() = status == HedgeStatus.OPEN
+    val isOpen:    Boolean get() = status == HedgeStatus.OPEN
     val isClosing: Boolean get() = status == HedgeStatus.CLOSING
+    val isShadow:  Boolean get() = status == HedgeStatus.SHADOW_OPEN || status == HedgeStatus.SHADOW_CLOSED
 
     fun resolve(
-        cexOrderId: String,
-        filledSize: BigDecimal,
+        cexOrderId:   String,
+        filledSize:   BigDecimal,
         avgFillPrice: BigDecimal,
     ): HedgeEntry = copy(
         cexOrderId   = cexOrderId,
@@ -83,7 +83,7 @@ data class HedgeEntry(
         filledSize   = filledSize,
         avgFillPrice = avgFillPrice,
         resolvedAt   = Instant.now(),
-        status       = HedgeStatus.OPEN,
+        status       = if (status == HedgeStatus.SHADOW_OPEN) HedgeStatus.SHADOW_OPEN else HedgeStatus.OPEN,
     )
 
     fun markClosing(): HedgeEntry = copy(status = HedgeStatus.CLOSING)
@@ -92,13 +92,17 @@ data class HedgeEntry(
     fun markOrphan(): HedgeEntry = copy(status = HedgeStatus.ORPHAN, resolvedAt = Instant.now())
 
     fun close(
-        exitDexPrice: BigDecimal,
-        exitCexPrice: BigDecimal,
+        exitDexPrice:    BigDecimal,
+        exitCexPrice:    BigDecimal,
+        exitGasCostUsd:  BigDecimal? = null,
+        netPnlUsd:       BigDecimal? = null,
     ): HedgeEntry = copy(
-        status       = HedgeStatus.CLOSED,
-        exitDexPrice = exitDexPrice,
-        exitCexPrice = exitCexPrice,
-        resolvedAt   = Instant.now(),
+        status         = if (status == HedgeStatus.SHADOW_OPEN) HedgeStatus.SHADOW_CLOSED else HedgeStatus.CLOSED,
+        exitDexPrice   = exitDexPrice,
+        exitCexPrice   = exitCexPrice,
+        exitGasCostUsd = exitGasCostUsd,
+        netPnlUsd      = netPnlUsd,
+        resolvedAt     = Instant.now(),
     )
 
     fun addFundingFee(fee: BigDecimal): HedgeEntry = copy(

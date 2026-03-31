@@ -320,18 +320,65 @@ class ExitEngineService(
         )
     }
 
+    private fun calculateFinalPnl(entry: HedgeEntry, exitDexPrice: BigDecimal, exitCexPrice: BigDecimal, viability: ExitViability?): BigDecimal {
+        val size = entry.filledSize ?: entry.sizeBase
+        val entryDex = entry.entryDexPrice ?: BigDecimal.ZERO
+        val entryCex = entry.avgFillPrice ?: BigDecimal.ZERO
+        
+        // DEX
+        val dexPnl = if (entry.direction == TradeDirection.DEX_BUY) {
+            exitDexPrice.subtract(entryDex).multiply(size)
+        } else {
+            entryDex.subtract(exitDexPrice).multiply(size)
+        }
+        
+        // CEX
+        val cexPnl = if (entry.direction == TradeDirection.DEX_BUY) {
+            entryCex.subtract(exitCexPrice).multiply(size)
+        } else {
+            exitCexPrice.subtract(entryCex).multiply(size)
+        }
+        
+        // Totals
+        return dexPnl.add(cexPnl)
+            .subtract(entry.entryGasCostUsd ?: BigDecimal.ZERO)
+            .subtract(entry.accumulatedFundingFees ?: BigDecimal.ZERO)
+            .setScale(4, RoundingMode.HALF_UP)
+    }
+
     private fun attemptClose(
         entry:     HedgeEntry,
         pair:      PairConfig,
         viability: ExitViability? = null,
         reason:    String,
     ) {
+        // --- Fluxo Especial: SHADOW MODE ---
+        if (entry.status == HedgeStatus.SHADOW_OPEN) {
+            val exitDex = viability?.exitDexPrice 
+                ?: runCatching { poolReader.fetchDexPrice(pair) }.getOrNull() ?: return
+            val exitCex = viability?.exitCexExpectedPrice ?: exitDex
+            
+            val shadowPnl = calculateFinalPnl(entry, exitDex, exitCex, viability)
+            
+            log.info("[SHADOW-EXIT][{}] Simulação de fechamento concluída: reason={} pnl=\${}", 
+                entry.pair, reason, shadowPnl)
+                
+            hedgeRepo.markClosed(
+                id = entry.id,
+                exitDexPrice = exitDex,
+                exitCexPrice = exitCex,
+                netPnlUsd = shadowPnl
+            )
+            return
+        }
+
         val acquired = hedgeRepo.compareAndSetClosing(entry.id)
         if (!acquired) {
             log.debug("[EXIT-ENGINE][{}] CAS falhou — posição já em CLOSING.", entry.pair)
             return
         }
-
+        
+        // ... rest of the method (real close) ...
         val exitDexPrice    = viability?.exitDexPrice
             ?: runCatching { poolReader.fetchDexPrice(pair) }.getOrNull()
             ?: run {
@@ -368,12 +415,25 @@ class ExitEngineService(
         }
 
         if (result.success) {
-            log.info("[EXIT-ENGINE][{}] POSITION_FULLY_CLOSED reason={}", entry.pair, reason)
+            val finalExitDexPrice = result.exitDexPrice ?: exitDexPrice
+            val finalExitCexPrice = result.exitCexPrice ?: exitCexExpected
+            val finalNetPnl = calculateFinalPnl(entry, finalExitDexPrice, finalExitCexPrice, viability)
+
+            log.info("[EXIT-ENGINE][{}] POSITION_FULLY_CLOSED reason={} real_pnl=\${}", 
+                entry.pair, reason, finalNetPnl)
+
+            hedgeRepo.markClosed(
+                id = entry.id,
+                exitDexPrice = finalExitDexPrice,
+                exitCexPrice = finalExitCexPrice,
+                netPnlUsd = finalNetPnl
+            )
+
             telegram.sendTradeNotification(
                 side     = "POSITION_CLOSED[${entry.pair}/$reason]",
                 amount   = (entry.filledSize ?: entry.sizeBase)
                     .multiply(exitDexPrice).setScale(2, RoundingMode.HALF_UP),
-                deltaUsd = BigDecimal.ZERO,
+                deltaUsd = finalNetPnl,
                 totalUsd = BigDecimal.ZERO,
                 txHash   = result.exitDexTxHash ?: "N/A",
             )

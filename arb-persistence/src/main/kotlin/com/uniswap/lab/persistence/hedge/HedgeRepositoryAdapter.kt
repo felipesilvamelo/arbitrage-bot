@@ -31,7 +31,7 @@ class HedgeRepositoryAdapter(private val jpa: HedgeEntryJpaRepository) : HedgeRe
     override fun deleteById(id: HedgeEntryId) = jpa.deleteById(id.value)
 
     override fun findAllOpen(): List<HedgeEntry> =
-        jpa.findByStatus(HedgeStatus.OPEN.name).map { it.toDomain() }
+        jpa.findByStatusIn(listOf(HedgeStatus.OPEN.name, HedgeStatus.SHADOW_OPEN.name)).map { it.toDomain() }
 
     override fun findStaleClosing(before: Instant): List<HedgeEntry> =
         jpa.findByStatusAndCreatedAtBefore(HedgeStatus.CLOSING.name, before).map { it.toDomain() }
@@ -40,11 +40,23 @@ class HedgeRepositoryAdapter(private val jpa: HedgeEntryJpaRepository) : HedgeRe
         jpa.compareAndSetClosing(id.value) == 1
 
     override fun markClosed(
-        id: HedgeEntryId,
-        exitDexPrice: BigDecimal,
-        exitCexPrice: BigDecimal,
+        id:             HedgeEntryId,
+        exitDexPrice:   BigDecimal,
+        exitCexPrice:   BigDecimal,
+        exitGasCostUsd: BigDecimal?,
+        netPnlUsd:      BigDecimal?,
     ): HedgeEntry? {
-        jpa.markClosed(id.value, exitDexPrice, exitCexPrice)
+        val entry = jpa.findById(id.value).orElse(null)?.toDomain() ?: return null
+        val targetStatus = if (entry.status == HedgeStatus.SHADOW_OPEN) HedgeStatus.SHADOW_CLOSED else HedgeStatus.CLOSED
+        
+        jpa.markClosed(
+            id             = id.value,
+            status         = targetStatus.name,
+            exitDexPrice   = exitDexPrice,
+            exitCexPrice   = exitCexPrice,
+            exitGasCostUsd = exitGasCostUsd,
+            netPnlUsd      = netPnlUsd
+        )
         return jpa.findById(id.value).orElse(null)?.toDomain()
     }
 
