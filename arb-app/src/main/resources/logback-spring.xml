@@ -21,24 +21,19 @@
     </appender>
 
     <!-- ─────────────────────────────────────────────────────────
-         Appender 2: JSON estruturado (AWS CloudWatch / prod)
-         Campos extras: traceId, pairId e tradeId do MDC são
-         automaticamente incluídos pelo LogstashEncoder como
-         campos de primeiro nível no JSON.
-         ───────────────────────────────────────────────────────── -->
-    <appender name="JSON_CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
-        <encoder class="net.logstash.logback.encoder.LogstashEncoder">
-            <!-- Campos do MDC relevantes para queries no CloudWatch Insights -->
-            <includeMdcKeyName>tradeId</includeMdcKeyName>
-            <includeMdcKeyName>pairId</includeMdcKeyName>
-            <includeMdcKeyName>direction</includeMdcKeyName>
-        </encoder>
-    </appender>
-
-    <!-- ─────────────────────────────────────────────────────────
          Profile: prod ou aws → JSON para CloudWatch
          ───────────────────────────────────────────────────────── -->
     <springProfile name="prod,aws">
+        <!-- Appender JSON estruturado (AWS CloudWatch / prod)
+             Declarado dentro do springProfile para evitar WARN de
+             appender não referenciado quando rodando fora de prod. -->
+        <appender name="JSON_CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+            <encoder class="net.logstash.logback.encoder.LogstashEncoder">
+                <includeMdcKeyName>tradeId</includeMdcKeyName>
+                <includeMdcKeyName>pairId</includeMdcKeyName>
+                <includeMdcKeyName>direction</includeMdcKeyName>
+            </encoder>
+        </appender>
         <root level="WARN">
             <appender-ref ref="JSON_CONSOLE"/>
         </root>

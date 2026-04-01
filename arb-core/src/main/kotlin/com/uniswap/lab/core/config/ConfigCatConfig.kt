@@ -42,22 +42,26 @@ class ConfigCatConfig(
     @Bean(destroyMethod = "close")
     fun configCatClient(): ConfigCatClient {
         if (sdkKey.isBlank()) {
-            log.warn { "╔══════════════════════════════════════════════════════════════════════╗" }
-            log.warn { "║                    *** SHADOW MODE ATIVADO ***                       ║" }
-            log.warn { "╠══════════════════════════════════════════════════════════════════════╣" }
-            log.warn { "║  CONFIGCAT_SDK_KEY ausente — operando em modo local offline.         ║" }
-            log.warn { "║  Nenhuma ordem real será enviada às corretoras.                      ║" }
-            log.warn { "╠══════════════════════════════════════════════════════════════════════╣" }
-            log.warn { "║  Flags carregadas do application-arbitrage.yml:                      ║" }
-            log.warn { "║    execution_enabled : $executionEnabled${if (executionEnabled) "  ← ordens simuladas, sem execução real" else "  ← execução bloqueada"}".padEnd(70) + "║" }
-            log.warn { "║    spot_enabled      : $spotEnabled${if (spotEnabled) "  ← perna SPOT ativa (simulada)" else "  ← perna SPOT bloqueada"}".padEnd(70) + "║" }
-            log.warn { "║    perp_enabled      : $perpEnabled${if (perpEnabled) "  ← perna PERP ativa (simulada)" else "  ← perna PERP bloqueada"}".padEnd(70) + "║" }
-            log.warn { "╠══════════════════════════════════════════════════════════════════════╣" }
-            log.warn { "║  Para habilitar execução real:                                       ║" }
-            log.warn { "║    1. Configure CONFIGCAT_SDK_KEY no arquivo .env                   ║" }
-            log.warn { "║    2. Ative os flags no dashboard: https://app.configcat.com         ║" }
-            log.warn { "║    3. Reinicie o bot                                                  ║" }
-            log.warn { "╚══════════════════════════════════════════════════════════════════════╝" }
+            log.warn { "[ConfigCat] CONFIGCAT_SDK_KEY ausente — flags carregadas do application-arbitrage.yml (modo offline local)." }
+            if (!executionEnabled) {
+                log.warn { "╔══════════════════════════════════════════════════════════════════════╗" }
+                log.warn { "║                    *** SHADOW MODE ATIVADO ***                       ║" }
+                log.warn { "╠══════════════════════════════════════════════════════════════════════╣" }
+                log.warn { "║  Toggle execution_enabled=false — nenhuma ordem real será enviada.   ║" }
+                log.warn { "╠══════════════════════════════════════════════════════════════════════╣" }
+                log.warn { "║  Flags carregadas do application-arbitrage.yml:                      ║" }
+                log.warn { "║    execution_enabled : false  ← execução bloqueada (shadow mode)    ║" }
+                log.warn { "║    spot_enabled      : $spotEnabled${if (spotEnabled) "  ← perna SPOT ativa (simulada)" else "  ← perna SPOT bloqueada"}".padEnd(70) + "║" }
+                log.warn { "║    perp_enabled      : $perpEnabled${if (perpEnabled) "  ← perna PERP ativa (simulada)" else "  ← perna PERP bloqueada"}".padEnd(70) + "║" }
+                log.warn { "╠══════════════════════════════════════════════════════════════════════╣" }
+                log.warn { "║  Para habilitar execução real:                                       ║" }
+                log.warn { "║    1. Defina execution_enabled=true no application-arbitrage.yml    ║" }
+                log.warn { "║    2. Ou configure CONFIGCAT_SDK_KEY e ative no dashboard remoto    ║" }
+                log.warn { "║    3. Reinicie o bot                                                  ║" }
+                log.warn { "╚══════════════════════════════════════════════════════════════════════╝" }
+            } else {
+                log.info { "[ConfigCat] execution_enabled=true em modo offline — flags: spot=$spotEnabled, perp=$perpEnabled." }
+            }
             return ConfigCatClient.get("local-offline-placeholder") { options ->
                 // Sem SDK Key: modo local com todas as flags habilitadas.
                 // Em produção, configure CONFIGCAT_SDK_KEY para controle remoto real.
