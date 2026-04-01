@@ -48,6 +48,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
+import org.springframework.context.annotation.Lazy
 
 /**
  * Factory de engines para pares alternativos (altcoins).
@@ -86,10 +87,10 @@ class PairEngineConfig(
     private val wallet:         WalletManager,
     private val defaults:       ArbitrageDefaults,
     private val loggingConfig:  ArbitrageLoggingConfig,
-    private val cexFeeProvider: CexFeeProvider,
+    @Lazy private val cexFeeProvider: CexFeeProvider,
     private val okxTradeClient: OkxTradeClient,
     private val exchangeProperties: ExchangeProperties,
-    private val fundingRateService: CexFundingRateService,
+    @Lazy private val fundingRateService: CexFundingRateService,
     private val exitProps: ExitEngineProperties,
     private val gasPriceOracle: GasPriceOracle,
     private val toggleService: TradingModeToggleService,
@@ -108,6 +109,13 @@ class PairEngineConfig(
 
     private val schedulers = mutableListOf<ScheduledExecutorService>()
     private val scheduledFutures = mutableListOf<ScheduledFuture<*>>()
+
+    /**
+     * Referência mutável ao BinanceOrderBookFeed, populada em [altArbEngines] após
+     * conhecer os símbolos ativos do banco. Referenciada como lambda no [cexClientRegistry]
+     * para evitar dependência circular entre beans.
+     */
+    private var binanceBookFeedRef: BinanceOrderBookFeed? = null
 
     /**
      * Pool compartilhado de USDC entre todos os engines de pares ativos.
@@ -131,6 +139,33 @@ class PairEngineConfig(
      */
     @Bean
     fun globalKillSwitch(aggregator: SessionPnlAggregator): com.uniswap.lab.core.risk.GlobalKillSwitch = aggregator
+
+    /**
+     * Expõe o [CexClientRegistry] como bean Spring para que serviços como [CexFeeProvider]
+     * possam ser injetados sem depender de [altArbEngines].
+     *
+     * O book provider da Binance usa [binanceBookFeedRef] via lambda — a referência é nula
+     * até que [altArbEngines] inicialize o feed (após conhecer os símbolos ativos do banco).
+     * Chamadas ao book provider antes desse ponto retornam null (sem crash).
+     */
+    @Bean
+    fun cexClientRegistry(binanceClient: BinanceTradeClient? = null): CexClientRegistry {
+        val cexClientMap    = mutableMapOf<String, CexTradeClient>()
+        val bookProviderMap = mutableMapOf<String, (String) -> OrderBookDepth?>()
+
+        if (exchangeProperties.okx.enabled) {
+            cexClientMap["OKX"]    = okxTradeClient
+            bookProviderMap["OKX"] = { productId -> orderBookFeed.getOrderBook(productId) }
+        }
+
+        if (binanceClient != null) {
+            cexClientMap["BINANCE"]    = binanceClient
+            bookProviderMap["BINANCE"] = { productId -> binanceBookFeedRef?.getOrderBook(productId) }
+        }
+
+        log.info("[MULTI-PAR] CexClientRegistry criado com exchanges: {}", cexClientMap.keys)
+        return CexClientRegistry(cexClientMap, bookProviderMap)
+    }
 
     /**
      * Binance trade client — criado apenas quando [ExchangeProperties.binance.enabled] = true.
@@ -158,6 +193,7 @@ class PairEngineConfig(
         sharedUsdc: SharedUsdcReserve,
         binanceClient: BinanceTradeClient? = null,
         pnlAggregator: SessionPnlAggregator,
+        cexRegistry: CexClientRegistry,
     ): List<BaseArbEngine> {
         val activePairs = pairProps.activePairs()
 
@@ -202,33 +238,21 @@ class PairEngineConfig(
         // Valida que cada par ativo tem pool V4 real on-chain com fee tier correto
         validateActivePairPools(activePairs)
 
-        // ── Constrói o CexClientRegistry global com as exchanges habilitadas ────────
-        // Sem exchange "primária" — todas são candidatas iguais no CexClientRegistry.
-        val cexClientMap    = mutableMapOf<String, CexTradeClient>()
-        val bookProviderMap = mutableMapOf<String, (String) -> OrderBookDepth?>()
-
-        if (exchangeProperties.okx.enabled) {
-            cexClientMap["OKX"]    = okxTradeClient
-            bookProviderMap["OKX"] = { productId -> orderBookFeed.getOrderBook(productId) }
-        }
-
-        // Binance: habilitada condicionalmente + order book feed para pares que a usam
+        // ── Inicializa o BinanceOrderBookFeed com os símbolos ativos do banco ────────
+        // O CexClientRegistry já foi criado como @Bean (cexClientRegistry()). Aqui apenas
+        // populamos a referência ao feed Binance — usada via lambda no book provider do registry.
         val binancePairs = activePairs.filter { pair ->
             pair.cexCandidates.any { it.exchangeId.uppercase() == "BINANCE" }
         }
-        val binanceBookFeed: BinanceOrderBookFeed? = if (binancePairs.isNotEmpty() && binanceClient != null) {
+        if (binancePairs.isNotEmpty() && binanceClient != null) {
             val symbols = binancePairs
                 .flatMap { it.cexCandidates }
                 .filter { it.exchangeId.uppercase() == "BINANCE" }
                 .map { it.productId }
                 .distinct()
             log.info("[MULTI-PAR] Iniciando BinanceOrderBookFeed para {}", symbols)
-            BinanceOrderBookFeed(symbols).also { it.connect() }
-        } else null
+            binanceBookFeedRef = BinanceOrderBookFeed(symbols).also { it.connect() }
 
-        if (binanceClient != null) {
-            cexClientMap["BINANCE"]    = binanceClient
-            bookProviderMap["BINANCE"] = { productId -> binanceBookFeed?.getOrderBook(productId) }
             // Registra símbolos PERP como Futures para roteamento correto de depth/ticker
             activePairs
                 .flatMap { it.cexCandidates }
@@ -241,7 +265,6 @@ class PairEngineConfig(
                 }
         }
 
-        val cexRegistry = CexClientRegistry(cexClientMap, bookProviderMap)
         log.info("[MULTI-PAR] CexClientRegistry ativo com exchanges: {}", cexRegistry.enabledExchangeIds())
 
         // Registra candidatos PERP no serviço de funding rate para polling a cada 60s
