@@ -234,20 +234,29 @@ class OkxTradeClient(
     }
 
     /**
-     * Consulta taxa taker real da OKX para o instType e instId especificados.
-     * Para SPOT usa instType=SPOT; para PERP usa instType=SWAP.
-     * Isso evita usar taxa SPOT incorretamente para contratos SWAP (que geralmente têm fee menor).
+     * Consulta taxa taker real da OKX para o instType especificado.
+     *
+     * OKX API `/api/v5/account/trade-fee` distingue o parâmetro de filtro por instType:
+     *   - SPOT / MARGIN  → parâmetro `instId`     (ex: ETH-USDT)
+     *   - SWAP / FUTURES / OPTION → parâmetro `instFamily` (ex: ETH-USDT)
+     *
+     * Enviar `instId` para instType=SWAP retorna código 50016 ("instId and instType don't match").
      */
     override fun getTakerFeeRate(instType: String, instId: String): BigDecimal? {
+        val queryParam = when (instType.uppercase()) {
+            "SWAP", "FUTURES", "OPTION" -> "instFamily=$instId"
+            else                        -> "instId=$instId"
+        }
         return try {
-            val response = get("/api/v5/account/trade-fee?instType=$instType&instId=$instId")
+            val response = get("/api/v5/account/trade-fee?instType=$instType&$queryParam")
             val root = objectMapper.readValue(response, OkxFeeRateResponse::class.java)
             if (root.code != "0") {
                 log.warn("[CEX] trade-fee retornou code={} msg={}", root.code, root.msg)
                 return null
             }
-            val taker = root.data?.firstOrNull()?.taker?.toBigDecimalOrNull()?.abs()
-            if (taker == null) log.warn("[CEX] trade-fee: campo taker ausente — instType={} instId={}", instType, instId)
+            val feeData = root.data?.firstOrNull()
+            val taker = feeData?.effectiveTaker()?.toBigDecimalOrNull()?.abs()
+            if (taker == null) log.warn("[CEX] trade-fee: taxa taker ausente — instType={} instId={}", instType, instId)
             taker
         } catch (e: Exception) {
             log.warn("[CEX] Falha ao consultar trade-fee instType={}: {}", instType, e.message)
@@ -671,7 +680,13 @@ class OkxTradeClient(
         val data: List<FeeData>? = null,
     ) {
         @JsonIgnoreProperties(ignoreUnknown = true)
-        data class FeeData(val taker: String? = null)
+        data class FeeData(
+            val taker:  String? = null,  // contratos coin-margined (inversos)
+            val takerU: String? = null,  // contratos USDT-margined (lineares, ex: ETH-USDT-SWAP)
+        ) {
+            /** Retorna a taxa taker preferindo USDT-margined quando disponível. */
+            fun effectiveTaker(): String? = takerU?.takeIf { it.isNotBlank() } ?: taker
+        }
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

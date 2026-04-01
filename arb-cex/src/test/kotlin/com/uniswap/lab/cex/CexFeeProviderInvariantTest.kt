@@ -1,8 +1,6 @@
 package com.uniswap.lab.cex
 
-import io.mockk.every
-import io.mockk.mockk
-import io.mockk.verify
+import io.mockk.*
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -14,8 +12,12 @@ import java.math.BigDecimal
  * Invariantes verificadas:
  *  1. getTakerFeeRate(exchangeId) retorna a taxa da exchange correta
  *  2. Taxas de OKX e Binance são independentes — uma não contamina a outra
- *  3. Exchange desconhecida retorna DEFAULT_FEE (0.1%) sem lançar exceção
+ *  3. Exchange desconhecida retorna DEFAULT_FEE (0.05%) sem lançar exceção
  *  4. Cache por exchange: refresh só chama o cliente da exchange solicitada
+ *
+ * Nota: o [CexFeeProvider] chama [CexTradeClient.getTakerFeeRate] com instType e instId
+ * explícitos (ex: instType="SWAP", instId="ETH-USDT" para OKX). Os mocks devem usar
+ * any() para capturar qualquer combinação de argumentos.
  */
 class CexFeeProviderInvariantTest {
 
@@ -40,8 +42,8 @@ class CexFeeProviderInvariantTest {
      */
     @Test
     fun `getTakerFeeRate retorna taxa correta por exchange`() {
-        every { okxClient.getTakerFeeRate() }    returns BigDecimal("0.0005")  // 0.05%
-        every { binanceClient.getTakerFeeRate() } returns BigDecimal("0.001")  // 0.10%
+        every { okxClient.getTakerFeeRate(any(), any()) }    returns BigDecimal("0.0005")  // 0.05%
+        every { binanceClient.getTakerFeeRate(any(), any()) } returns BigDecimal("0.001")  // 0.10%
 
         assertThat(feeProvider.getTakerFeeRate("OKX"))
             .`as`("OKX deve retornar 0.0005")
@@ -58,8 +60,8 @@ class CexFeeProviderInvariantTest {
      */
     @Test
     fun `taxas de OKX e Binance sao independentes`() {
-        every { okxClient.getTakerFeeRate() }    returns BigDecimal("0.0003")
-        every { binanceClient.getTakerFeeRate() } returns BigDecimal("0.0008")
+        every { okxClient.getTakerFeeRate(any(), any()) }    returns BigDecimal("0.0003")
+        every { binanceClient.getTakerFeeRate(any(), any()) } returns BigDecimal("0.0008")
 
         val okxFee    = feeProvider.getTakerFeeRate("OKX")
         val binanceFee = feeProvider.getTakerFeeRate("BINANCE")
@@ -70,15 +72,16 @@ class CexFeeProviderInvariantTest {
     }
 
     /**
-     * Invariante 3 — Exchange desconhecida retorna DEFAULT_FEE (0.001) sem lançar exceção.
+     * Invariante 3 — Exchange desconhecida retorna DEFAULT_FEE (0.05% perp-oriented)
+     * sem lançar exceção.
      */
     @Test
     fun `exchange desconhecida retorna DEFAULT_FEE sem excecao`() {
         val fee = feeProvider.getTakerFeeRate("UNKNOWN")
 
         assertThat(fee)
-            .`as`("exchange desconhecida deve retornar fallback de 0.1%")
-            .isEqualByComparingTo(BigDecimal("0.001"))
+            .`as`("exchange desconhecida deve retornar fallback de 0.05% (perp-oriented)")
+            .isEqualByComparingTo(BigDecimal("0.0005"))
     }
 
     /**
@@ -87,11 +90,11 @@ class CexFeeProviderInvariantTest {
      */
     @Test
     fun `refresh apenas chama o cliente da exchange solicitada`() {
-        every { binanceClient.getTakerFeeRate() } returns BigDecimal("0.0006")
+        every { binanceClient.getTakerFeeRate(any(), any()) } returns BigDecimal("0.0006")
 
         feeProvider.refresh("BINANCE")
 
-        verify(exactly = 1) { binanceClient.getTakerFeeRate() }
-        verify(exactly = 0) { okxClient.getTakerFeeRate() }
+        verify(exactly = 1) { binanceClient.getTakerFeeRate(any(), any()) }
+        verify(exactly = 0) { okxClient.getTakerFeeRate(any(), any()) }
     }
 }
