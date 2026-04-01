@@ -27,8 +27,8 @@ class HedgeEntryJpaEntity(
     @Column(nullable = false) val exchangeId: String = "OKX",
     /** FIX V15: tipo de execução. DEFAULT 'SPOT' retrocompatível. */
     @Column(nullable = false) val tradeType: String = "SPOT",
-    /** Máquina de estados. DEFAULT 'OPEN' retrocompatível. */
-    @Column(nullable = false) val status: String = "OPEN",
+    /** Máquina de estados. DEFAULT 'OPEN' retrocompatível. V20: expandido para 20 chars (SHADOW_CLOSED=12). */
+    @Column(nullable = false, length = 20) val status: String = "OPEN",
     @Column(precision = 18, scale = 8) val accumulatedFundingFees: BigDecimal? = null,
     @Column(precision = 18, scale = 8) val exitDexPrice: BigDecimal? = null,
     @Column(precision = 18, scale = 8) val exitCexPrice: BigDecimal? = null,
