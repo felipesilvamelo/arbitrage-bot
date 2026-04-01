@@ -19,6 +19,10 @@ okx:
 arbitrage:
   configcat:
     sdk-key: ${CONFIGCAT_SDK_KEY:}
+    flags:
+      execution_enabled: true
+      spot_enabled: true
+      perp_enabled: true
 
   exit:
     enabled: true

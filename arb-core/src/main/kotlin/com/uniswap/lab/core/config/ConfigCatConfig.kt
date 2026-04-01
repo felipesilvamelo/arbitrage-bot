@@ -29,7 +29,10 @@ private val log = KotlinLogging.logger {}
  */
 @Configuration
 class ConfigCatConfig(
-    @Value("\${arbitrage.configcat.sdk-key}") private val sdkKey: String
+    @Value("\${arbitrage.configcat.sdk-key}") private val sdkKey: String,
+    @Value("\${arbitrage.configcat.flags.execution_enabled:false}") private val executionEnabled: Boolean,
+    @Value("\${arbitrage.configcat.flags.spot_enabled:false}") private val spotEnabled: Boolean,
+    @Value("\${arbitrage.configcat.flags.perp_enabled:false}") private val perpEnabled: Boolean,
 ) {
 
     companion object {
@@ -50,9 +53,9 @@ class ConfigCatConfig(
                 options.flagOverrides(
                     OverrideDataSourceBuilder.map(
                         mapOf(
-                            "execution_enabled" to true,
-                            "spot_enabled"      to true,
-                            "perp_enabled"      to true,
+                            "execution_enabled" to executionEnabled,
+                            "spot_enabled"      to spotEnabled,
+                            "perp_enabled"      to perpEnabled,
                         )
                     ),
                     OverrideBehaviour.LOCAL_ONLY,
