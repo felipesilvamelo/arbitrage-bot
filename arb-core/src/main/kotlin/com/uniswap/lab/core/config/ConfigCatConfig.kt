@@ -29,7 +29,10 @@ private val log = KotlinLogging.logger {}
  */
 @Configuration
 class ConfigCatConfig(
-    @Value("\${arbitrage.configcat.sdk-key}") private val sdkKey: String
+    @Value("\${arbitrage.configcat.sdk-key}") private val sdkKey: String,
+    @Value("\${arbitrage.configcat.flags.execution_enabled:false}") private val executionEnabled: Boolean,
+    @Value("\${arbitrage.configcat.flags.spot_enabled:false}") private val spotEnabled: Boolean,
+    @Value("\${arbitrage.configcat.flags.perp_enabled:false}") private val perpEnabled: Boolean,
 ) {
 
     companion object {
@@ -39,10 +42,25 @@ class ConfigCatConfig(
     @Bean(destroyMethod = "close")
     fun configCatClient(): ConfigCatClient {
         if (sdkKey.isBlank()) {
-            log.warn {
-                "[ConfigCat] SDK Key não configurada — operando em modo local offline. " +
-                "Todos os flags retornam false (Shadow Mode). " +
-                "Configure CONFIGCAT_SDK_KEY no .env para habilitar execução real."
+            log.warn { "[ConfigCat] CONFIGCAT_SDK_KEY ausente — flags carregadas do application-arbitrage.yml (modo offline local)." }
+            if (!executionEnabled) {
+                log.warn { "╔══════════════════════════════════════════════════════════════════════╗" }
+                log.warn { "║                    *** SHADOW MODE ATIVADO ***                       ║" }
+                log.warn { "╠══════════════════════════════════════════════════════════════════════╣" }
+                log.warn { "║  Toggle execution_enabled=false — nenhuma ordem real será enviada.   ║" }
+                log.warn { "╠══════════════════════════════════════════════════════════════════════╣" }
+                log.warn { "║  Flags carregadas do application-arbitrage.yml:                      ║" }
+                log.warn { "║    execution_enabled : false  ← execução bloqueada (shadow mode)    ║" }
+                log.warn { "║    spot_enabled      : $spotEnabled${if (spotEnabled) "  ← perna SPOT ativa (simulada)" else "  ← perna SPOT bloqueada"}".padEnd(70) + "║" }
+                log.warn { "║    perp_enabled      : $perpEnabled${if (perpEnabled) "  ← perna PERP ativa (simulada)" else "  ← perna PERP bloqueada"}".padEnd(70) + "║" }
+                log.warn { "╠══════════════════════════════════════════════════════════════════════╣" }
+                log.warn { "║  Para habilitar execução real:                                       ║" }
+                log.warn { "║    1. Defina execution_enabled=true no application-arbitrage.yml    ║" }
+                log.warn { "║    2. Ou configure CONFIGCAT_SDK_KEY e ative no dashboard remoto    ║" }
+                log.warn { "║    3. Reinicie o bot                                                  ║" }
+                log.warn { "╚══════════════════════════════════════════════════════════════════════╝" }
+            } else {
+                log.info { "[ConfigCat] execution_enabled=true em modo offline — flags: spot=$spotEnabled, perp=$perpEnabled." }
             }
             return ConfigCatClient.get("local-offline-placeholder") { options ->
                 // Sem SDK Key: modo local com todas as flags habilitadas.
@@ -50,9 +68,9 @@ class ConfigCatConfig(
                 options.flagOverrides(
                     OverrideDataSourceBuilder.map(
                         mapOf(
-                            "execution_enabled" to true,
-                            "spot_enabled"      to true,
-                            "perp_enabled"      to true,
+                            "execution_enabled" to executionEnabled,
+                            "spot_enabled"      to spotEnabled,
+                            "perp_enabled"      to perpEnabled,
                         )
                     ),
                     OverrideBehaviour.LOCAL_ONLY,

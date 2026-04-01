@@ -7,6 +7,7 @@ import com.uniswap.lab.cex.CexFundingRateService
 import com.uniswap.lab.cex.CexInventoryService
 import com.uniswap.lab.cex.PerpMarginService
 import com.uniswap.lab.domain.models.CexTradeType
+import com.uniswap.lab.core.config.ArbitrageDefaults
 import com.uniswap.lab.core.config.ArbitrageLoggingConfig
 import com.uniswap.lab.core.execution.ExecutionService
 import com.uniswap.lab.core.execution.HedgedExecutionService
@@ -105,6 +106,35 @@ class PerpArbEngine(
     // ─────────────────────────────────────────────────────────────────────────
     // Template Method overrides — lógica PERP isolada sem branches condicionais
     // ─────────────────────────────────────────────────────────────────────────
+
+    /**
+     * PERP: posição sintética — token base não precisa estar na carteira DEX.
+     *
+     * Contratos perpétuos operam com margem USDT na CEX; o saldo físico do token
+     * (ex.: LINK, UNI) é irrelevante para a execução. Nunca retorna null:
+     * DEX_SELL em modo PERP nunca é bloqueado por ausência do token na wallet.
+     */
+    override fun resolveBaseForSell(cexExecutionPrice: BigDecimal): BigDecimal? = BigDecimal.ZERO
+
+    /**
+     * PERP: dimensionamento derivado do [PairConfig.tradeSizeUsd] configurado,
+     * não do saldo de token físico na carteira.
+     *
+     * [baseBalance] é ignorado (sempre [BigDecimal.ZERO] em modo PERP).
+     */
+    override fun computeSellTradeSize(
+        baseBalance:       BigDecimal,
+        fixedTradeUsd:     BigDecimal?,
+        cexExecutionPrice: BigDecimal,
+        defaults:          ArbitrageDefaults,
+    ): BigDecimal = if (fixedTradeUsd != null)
+        fixedTradeUsd.divide(cexExecutionPrice, pair.baseToken.decimals, RoundingMode.DOWN)
+    else {
+        val snap = cexInventory.snapshot()
+        val availableUsdt = snap?.usdBalance ?: BigDecimal.ZERO
+        availableUsdt.multiply(defaults.tradeSizeFactor)
+            .divide(cexExecutionPrice, pair.baseToken.decimals, RoundingMode.DOWN)
+    }
 
     /**
      * Calcula o custo de funding rate e valida se está dentro do limite configurado.
