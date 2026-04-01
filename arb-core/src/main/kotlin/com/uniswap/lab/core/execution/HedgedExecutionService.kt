@@ -189,6 +189,12 @@ class HedgedExecutionService(
          * PERP roteia para API de derivativos da exchange selecionada.
          */
         tradeType:         CexTradeType    = CexTradeType.SPOT,
+        /**
+         * sqrtPriceX96 pré-carregado do WebSocket DEX feed.
+         * Quando fornecido, [ExecutionService.executePairTrade] evita o eth_call de getSlot0
+         * por trade. Passado pelo [com.uniswap.lab.engine.BaseArbEngine] quando disponível.
+         */
+        preloadedSqrtPrice: BigInteger? = null,
     ): HedgeResult {
         val activeCex = cexOverride ?: cex
         val tradeStart    = System.currentTimeMillis()
@@ -222,11 +228,12 @@ class HedgedExecutionService(
         val dexStart  = System.currentTimeMillis()
         val dexResult = try {
             dex.executePairTrade(
-                pair            = pair,
-                direction       = direction,
-                amount          = amount,
-                dexPrice        = dexPrice,
-                expectedMetrics = expectedMetrics,
+                pair               = pair,
+                direction          = direction,
+                amount             = amount,
+                dexPrice           = dexPrice,
+                expectedMetrics    = expectedMetrics,
+                preloadedSqrtPrice = preloadedSqrtPrice,
             )
         } catch (e: Exception) {
             log.error("[HEDGE][{}] DEX leg exception: {}", pair.id, e.message, e)

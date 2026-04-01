@@ -52,7 +52,7 @@ arbitrage:
 
   max-consecutive-reverts: 5
   cooldown-minutes: 5
-  cooldown-between-trades-ms: 10000
+  cooldown-between-trades-ms: 30000
 
   rebalance:
     check-interval-ms: 300000

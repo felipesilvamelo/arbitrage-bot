@@ -174,7 +174,7 @@ class PerpArbEngineInvariantTest {
         engine.evaluate()
 
         // Assert: executePairHedgedTrade NUNCA chamado — funding rate tóxico
-        verify(exactly = 0) { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
     }
 
     /**
@@ -220,7 +220,7 @@ class PerpArbEngineInvariantTest {
         engine.evaluate()
 
         // Assert: trade bloqueado por limite de posições
-        verify(exactly = 0) { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
     }
 
     /**
@@ -264,7 +264,7 @@ class PerpArbEngineInvariantTest {
         engine.evaluate()
 
         // Assert: trade bloqueado por margem insuficiente
-        verify(exactly = 0) { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
     }
 
     // ── Invariante 4: PerpMarginService em vez de saldo físico ───────────────

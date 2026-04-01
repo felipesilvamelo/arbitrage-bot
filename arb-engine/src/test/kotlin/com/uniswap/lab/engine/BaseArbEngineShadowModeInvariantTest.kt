@@ -281,7 +281,7 @@ class BaseArbEngineShadowModeInvariantTest {
             hedged.recordShadowEntry(any(), any(), any(), any(), any(), any(), any(), any())
         }
         verify(exactly = 0) {
-            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
         }
     }
 
@@ -310,7 +310,7 @@ class BaseArbEngineShadowModeInvariantTest {
             hedged.recordShadowEntry(any(), any(), any(), any(), any(), any(), any(), any())
         }
         verify(exactly = 0) {
-            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
         }
     }
 
@@ -339,7 +339,7 @@ class BaseArbEngineShadowModeInvariantTest {
             hedged.recordShadowEntry(any(), any(), any(), any(), any(), any(), any(), any())
         }
         verify(exactly = 0) {
-            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
         }
     }
 
@@ -370,7 +370,7 @@ class BaseArbEngineShadowModeInvariantTest {
             hedged.recordShadowEntry(any(), any(), any(), any(), any(), any(), any(), any())
         }
         verify(exactly = 0) {
-            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
         }
     }
 
@@ -391,7 +391,7 @@ class BaseArbEngineShadowModeInvariantTest {
     fun `should_neverRecordShadow_when_executionEnabled_and_tradeDispatched_spot`() {
         every { toggleService.isExecutionEnabled } returns true
         every { cexInventory.hasAdequateBalance(any(), any(), any(), any(), any(), any(), any(), any()) } returns true
-        every { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) } returns
+        every { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) } returns
             HedgeResult(success = true, dexTxHash = "0xabc", cexOrderId = "okx-001", netProfitUsd = BigDecimal("0.50"))
 
         buildSpotEngine().evaluate()
@@ -400,7 +400,7 @@ class BaseArbEngineShadowModeInvariantTest {
             hedged.recordShadowEntry(any(), any(), any(), any(), any(), any(), any(), any())
         }
         verify(exactly = 1) {
-            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
         }
     }
 }

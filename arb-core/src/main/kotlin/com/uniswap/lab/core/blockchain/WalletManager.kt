@@ -12,6 +12,7 @@ import org.web3j.tx.RawTransactionManager
 import java.math.BigDecimal
 import java.math.BigInteger
 import java.math.RoundingMode
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Gestor de carteira — responsabilidade única: saúde financeira da EOA e do Router.
@@ -53,22 +54,68 @@ class WalletManager(
             "115792089237316195423570985008687907853269984665640564039457584007913129639935"
 
         // ── Receipt polling ────────────────────────────────────────────────────
-        private const val RECEIPT_MAX_ATTEMPTS  = 15
-        private const val RECEIPT_POLL_INTERVAL = 2_000L  // ms
+        private const val RECEIPT_MAX_ATTEMPTS   = 15
+        private const val RECEIPT_POLL_INITIAL_MS = 500L   // primeiro delay; dobra até cap
+        private const val RECEIPT_POLL_MAX_MS     = 5_000L // cap de backoff
 
         // ── Rescue thresholds ──────────────────────────────────────────────────
         /** Ignora resgate de USDC abaixo de $1,00 (poeira). */
         private val MIN_USDC_RESCUE_WEI = BigInteger.valueOf(1_000_000L)
+
+        // ── Cache de saldo ETH por endereço ────────────────────────────────────
+        /** TTL do cache de saldo ETH nativo. Saldo muda só após confirmação de tx. */
+        private const val ETH_BALANCE_CACHE_TTL_MS = 5_000L
+
+        // ── Cache de allowance ─────────────────────────────────────────────────
+        /**
+         * Threshold para considerar allowance "efetivamente infinito".
+         * O bot sempre faz approve(MAX_UINT256); qualquer valor acima deste
+         * threshold nunca será consumido e pode ser cacheado indefinidamente.
+         */
+        private val INFINITE_ALLOWANCE_THRESHOLD: BigInteger =
+            BigInteger(MAX_UINT256).divide(BigInteger.TWO)
     }
+
+    // ── Cache de saldo ETH por endereço ──────────────────────────────────────
+    // Chave: endereço em lowercase. Valor: par (saldo, timestamp).
+    private data class BalanceCacheEntry(val balance: BigInteger, val timestamp: Long)
+    private val ethBalanceCache = ConcurrentHashMap<String, BalanceCacheEntry>()
+
+    // ── Cache de allowance (owner implícito = credentials.address) ────────────
+    // Chave: "$tokenAddress:$spenderAddress" (ambos lowercase).
+    // Allowance MAX_UINT256 nunca expira; demais entradas são usadas apenas
+    // como otimização de ciclo e são re-verificadas a cada chamada.
+    private val allowanceCache = ConcurrentHashMap<String, BigInteger>()
 
     // ─── Balance reads ────────────────────────────────────────────────────────
 
     /**
      * Saldo ETH nativo de [address] em wei (unidade mínima).
      * Aceita qualquer endereço — útil para verificar o Router além da EOA.
+     *
+     * Resultado cacheado por [ETH_BALANCE_CACHE_TTL_MS] (5 s) para reduzir chamadas RPC.
+     * Use [invalidateEthBalanceCache] para forçar refresh imediato após uma transação confirmada.
      */
-    fun getEthBalanceRaw(address: String): BigInteger =
-        web3j.ethGetBalance(address, DefaultBlockParameterName.LATEST).send().balance
+    fun getEthBalanceRaw(address: String): BigInteger {
+        val key = address.lowercase()
+        val now = System.currentTimeMillis()
+        val cached = ethBalanceCache[key]
+        if (cached != null && now - cached.timestamp < ETH_BALANCE_CACHE_TTL_MS) {
+            return cached.balance
+        }
+        val balance = web3j.ethGetBalance(address, DefaultBlockParameterName.LATEST).send().balance
+        ethBalanceCache[key] = BalanceCacheEntry(balance, now)
+        return balance
+    }
+
+    /**
+     * Invalida o cache de saldo ETH de [address] (ou de todos os endereços se null).
+     * Deve ser chamado após a confirmação on-chain de qualquer transação que altere o saldo.
+     */
+    fun invalidateEthBalanceCache(address: String? = null) {
+        if (address == null) ethBalanceCache.clear()
+        else ethBalanceCache.remove(address.lowercase())
+    }
 
     /**
      * Saldo de um token ERC-20 para [address] na unidade mínima do token.
@@ -87,8 +134,15 @@ class WalletManager(
 
     /**
      * Allowance de [credentials.address] para [spenderAddress] no token [tokenAddress].
+     *
+     * Resultado cacheado quando o allowance é "efetivamente infinito" (≥ MAX_UINT256/2),
+     * o que é sempre o caso após [ensureApprovals] / [ensureStartupApprovals].
+     * Allowances finitos não são cacheados — re-verificados a cada chamada.
      */
     fun getTokenAllowance(tokenAddress: String, spenderAddress: String): BigInteger {
+        val key = "${tokenAddress.lowercase()}:${spenderAddress.lowercase()}"
+        allowanceCache[key]?.let { cached -> return cached }
+
         val selector   = Hash.sha3("allowance(address,address)".toByteArray()).copyOf(4)
         val ownerPad   = credentials.address.removePrefix("0x").lowercase().padStart(64, '0')
         val spenderPad = spenderAddress.removePrefix("0x").lowercase().padStart(64, '0')
@@ -97,7 +151,20 @@ class WalletManager(
         val resp       = web3j.ethCall(tx, DefaultBlockParameterName.LATEST).send()
         if (resp.hasError()) return BigInteger.ZERO
         val raw = resp.value?.removePrefix("0x")?.takeIf { it.isNotEmpty() } ?: return BigInteger.ZERO
-        return BigInteger(raw, 16)
+        val allowance = BigInteger(raw, 16)
+        if (allowance >= INFINITE_ALLOWANCE_THRESHOLD) {
+            allowanceCache[key] = allowance
+        }
+        return allowance
+    }
+
+    /**
+     * Invalida o cache de allowance para o par (token, spender).
+     * Deve ser chamado após execução de um `approve` para forçar re-leitura on-chain.
+     */
+    fun invalidateAllowanceCache(tokenAddress: String, spenderAddress: String) {
+        val key = "${tokenAddress.lowercase()}:${spenderAddress.lowercase()}"
+        allowanceCache.remove(key)
     }
 
     // ─── Approval management ──────────────────────────────────────────────────
@@ -439,13 +506,21 @@ class WalletManager(
         return "0x" + sel.joinToString("") { "%02x".format(it) } + spenderPad + amountPad
     }
 
-    /** Aguarda recibo de [txHash] por até 30 s (15 tentativas × 2 s). */
+    /**
+     * Aguarda recibo de [txHash] com backoff exponencial (500 ms → 1 s → 2 s → … → 5 s).
+     * Máximo de [RECEIPT_MAX_ATTEMPTS] tentativas (~40 s worst-case vs 30 s com delay fixo).
+     */
     private fun pollReceipt(txHash: String): TransactionReceipt? {
+        var delay = RECEIPT_POLL_INITIAL_MS
         for (attempt in 1..RECEIPT_MAX_ATTEMPTS) {
             val opt = web3j.ethGetTransactionReceipt(txHash).send().transactionReceipt
             if (opt.isPresent) return opt.get()
-            log.debug("[WALLET] Aguardando confirmação txHash={} tentativa={}/{}", txHash, attempt, RECEIPT_MAX_ATTEMPTS)
-            if (attempt < RECEIPT_MAX_ATTEMPTS) Thread.sleep(RECEIPT_POLL_INTERVAL)
+            log.debug("[WALLET] Aguardando confirmação txHash={} tentativa={}/{} próximo={}ms",
+                txHash, attempt, RECEIPT_MAX_ATTEMPTS, delay)
+            if (attempt < RECEIPT_MAX_ATTEMPTS) {
+                Thread.sleep(delay)
+                delay = minOf(delay * 2, RECEIPT_POLL_MAX_MS)
+            }
         }
         return null
     }

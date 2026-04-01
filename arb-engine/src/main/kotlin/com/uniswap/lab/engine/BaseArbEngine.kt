@@ -118,7 +118,7 @@ abstract class BaseArbEngine(
         private val WEI_PER_ETH = BigDecimal("1e18")
         private val HUNDRED     = BigDecimal("100")
 
-        private const val LIQUIDITY_TTL_MS = 5_000L
+        private const val LIQUIDITY_TTL_MS = 30_000L
 
         val DEFAULT_CEX_BALANCE_BUFFER = BigDecimal("1.005")
 
@@ -661,16 +661,17 @@ abstract class BaseArbEngine(
 
             val hedgeResult = try {
                 hedged.executePairHedgedTrade(
-                    pair              = effectivePair,
-                    direction         = direction,
-                    amount            = effectiveTradeSizeBase,
-                    dexPrice          = freshDexPrice,
-                    cexAsk            = cexAsk,
-                    cexBid            = cexBid,
-                    expectedFillPrice = expectedFillPrice,
-                    expectedMetrics   = expectedMetrics,
-                    cexOverride       = effectiveCexClient,
-                    tradeType         = winnerTradeType,
+                    pair               = effectivePair,
+                    direction          = direction,
+                    amount             = effectiveTradeSizeBase,
+                    dexPrice           = freshDexPrice,
+                    cexAsk             = cexAsk,
+                    cexBid             = cexBid,
+                    expectedFillPrice  = expectedFillPrice,
+                    expectedMetrics    = expectedMetrics,
+                    cexOverride        = effectiveCexClient,
+                    tradeType          = winnerTradeType,
+                    preloadedSqrtPrice = dexFeed.latestSqrtPriceFor(effectivePair),
                 )
             } catch (e: Exception) {
                 log.error(objectMapper.writeValueAsString(TradeEvent(
