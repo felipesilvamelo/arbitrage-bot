@@ -18,7 +18,7 @@ okx:
 
 arbitrage:
   configcat:
-    sdk-key: ${CONFIGCAT_SDK_KEY}
+    sdk-key: ${CONFIGCAT_SDK_KEY:}
 
   exit:
     enabled: true

@@ -22,6 +22,7 @@ import com.uniswap.lab.domain.models.TokenDescriptor
 import com.uniswap.lab.domain.models.TradeDirection
 import com.uniswap.lab.monitor.OkxPriceFeed
 import com.uniswap.lab.monitor.UniswapDexPriceFeed
+import com.uniswap.lab.cex.PerpMarginService
 import io.mockk.*
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.BeforeEach
@@ -62,8 +63,9 @@ class AltArbEngineHftGuardsInvariantTest {
     private val binanceClient   = mockk<CexTradeClient>(relaxed = true)
     private val cexFeeProvider  = mockk<CexFeeProvider>(relaxed = true)
     private val wallet          = mockk<WalletManager>(relaxed = true)
-    private val fundingRateSvc  = mockk<CexFundingRateService>(relaxed = true)
-    private val gasOracle       = mockk<GasPriceOracle>(relaxed = true)
+    private val fundingRateSvc    = mockk<CexFundingRateService>(relaxed = true)
+    private val gasOracle         = mockk<GasPriceOracle>(relaxed = true)
+    private val perpMarginService = mockk<PerpMarginService>(relaxed = true)
 
     private val defaults = ArbitrageDefaults(
         tradeSizeFactor = BigDecimal("0.30"),
@@ -184,6 +186,44 @@ class AltArbEngineHftGuardsInvariantTest {
         )
     }
 
+    /**
+     * Constrói um [PerpArbEngine] para o [pair] PERP-only fornecido.
+     * Testes 5 e 6 usam este builder — guards PERP estão isolados em PerpArbEngine
+     * após a separação PERP/SPOT na PR #54 (Template Method Pattern).
+     */
+    private fun buildPerpEngine(pair: PairConfig): PerpArbEngine {
+        val sharedUsdc = SharedUsdcReserve().also { it.update(BigDecimal("500")) }
+        val inventory  = PairInventoryService(
+            pair       = pair,
+            wallet     = wallet,
+            priceFeed  = mockk<PriceFeed>(relaxed = true),
+            defaults   = defaults,
+            sharedUsdc = sharedUsdc,
+        )
+        every { perpMarginService.hasAdequatePerpMargin(any(), any(), any(), any(), any()) } returns true
+        return PerpArbEngine(
+            pair                    = pair,
+            execution               = execution,
+            poolReader              = poolReader,
+            hedged                  = hedged,
+            pairInventory           = inventory,
+            cexInventory            = cexInventory,
+            priceFeed               = priceFeed,
+            dexFeed                 = dexFeed,
+            metrics                 = metrics,
+            telegram                = telegram,
+            objectMapper            = objectMapper,
+            cexFeeProvider          = cexFeeProvider,
+            cexRegistry             = cexRegistry,
+            cooldownBetweenTradesMs = 0L,
+            gasPriceGwei            = 0.1,
+            loggingConfig           = ArbitrageLoggingConfig(skipLogsEnabled = false),
+            fundingRateService      = fundingRateSvc,
+            gasPriceOracle          = gasOracle,
+            perpMarginService       = perpMarginService,
+        )
+    }
+
     // ── Invariante 4 — Sizing sintético DEX_SELL via saldo USDC da CEX ────────
 
     /**
@@ -290,7 +330,7 @@ class AltArbEngineHftGuardsInvariantTest {
         // Para DEX_SELL (LONG na CEX): fundingRate > 0 é adverso — pagamos funding
         every { fundingRateSvc.getLatestFundingRate("OKX", "LINK-USDT-SWAP") } returns BigDecimal("0.005")
 
-        buildAltEngine(linkPerpPair).evaluate()
+        buildPerpEngine(linkPerpPair).evaluate()
 
         // Motor deve bloquear no guard TOXIC_FUNDING_RATE — antes de qualquer execução
         verify(exactly = 0) {
@@ -332,17 +372,14 @@ class AltArbEngineHftGuardsInvariantTest {
         // Sem funding rate adverso → guard de funding não interfere
         every { fundingRateSvc.getLatestFundingRate(any(), any()) } returns null
 
-        // Saldo USDT insuficiente para 2× margem:
-        //   tradeSizeUsd = $50 → marginRequired = $100.00
-        //   usdBalance = $80 < $100 → bloqueado pelo guard PERP_MARGIN_BUFFER
-        val insufficientSnap = CexSnapshot(ethBalance = BigDecimal("0.0"), usdBalance = BigDecimal("80.0"))
-        every { cexInventory.snapshot() }       returns insufficientSnap
-        every { cexInventory.refreshBalances() } returns insufficientSnap
-
         // openPerpCount < maxConcurrentPerpPositions → guard de posições simultâneas não dispara
         every { hedged.openPerpCount() } returns 0
 
-        buildAltEngine(linkPerpPair).evaluate()
+        // PerpArbEngine delega verificação de margem ao PerpMarginService (não via snapshot SPOT).
+        // Simulamos margem insuficiente retornando false — dispara guard PERP_MARGIN_BUFFER.
+        val engine = buildPerpEngine(linkPerpPair)
+        every { perpMarginService.hasAdequatePerpMargin(any(), any(), any(), any(), any()) } returns false
+        engine.evaluate()
 
         // Motor deve bloquear no guard PERP_MARGIN_BUFFER — antes de qualquer execução
         verify(exactly = 0) {

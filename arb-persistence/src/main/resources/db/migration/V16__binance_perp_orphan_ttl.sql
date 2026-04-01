@@ -44,7 +44,7 @@ ALTER TABLE hedge_journal
 -- sem impacto em operação. Executado uma vez na migration — o TTL real deve ser
 -- implementado via pg_cron ou tarefa agendada para remoção contínua.
 DELETE FROM startup_runs
-WHERE created_at < NOW() - INTERVAL '90 days';
+WHERE started_at < NOW() - INTERVAL '90 days';
 
 -- ── Comentários ──────────────────────────────────────────────────────────────
 COMMENT ON CONSTRAINT chk_hedge_journal_status ON hedge_journal

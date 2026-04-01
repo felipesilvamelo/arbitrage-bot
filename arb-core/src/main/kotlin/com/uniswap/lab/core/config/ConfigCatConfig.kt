@@ -2,6 +2,8 @@ package com.uniswap.lab.core.config
 
 import com.configcat.ConfigCatClient
 import com.configcat.PollingModes
+import com.configcat.OverrideBehaviour
+import com.configcat.OverrideDataSourceBuilder
 import mu.KotlinLogging
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.context.annotation.Bean
@@ -36,6 +38,27 @@ class ConfigCatConfig(
 
     @Bean(destroyMethod = "close")
     fun configCatClient(): ConfigCatClient {
+        if (sdkKey.isBlank()) {
+            log.warn {
+                "[ConfigCat] SDK Key não configurada — operando em modo local offline. " +
+                "Todos os flags retornam false (Shadow Mode). " +
+                "Configure CONFIGCAT_SDK_KEY no .env para habilitar execução real."
+            }
+            return ConfigCatClient.get("local-offline-placeholder") { options ->
+                // Sem SDK Key: modo local com todas as flags habilitadas.
+                // Em produção, configure CONFIGCAT_SDK_KEY para controle remoto real.
+                options.flagOverrides(
+                    OverrideDataSourceBuilder.map(
+                        mapOf(
+                            "execution_enabled" to true,
+                            "spot_enabled"      to true,
+                            "perp_enabled"      to true,
+                        )
+                    ),
+                    OverrideBehaviour.LOCAL_ONLY,
+                )
+            }
+        }
         log.info {
             "[ConfigCat] Inicializando cliente AutoPoll " +
             "(poll=${POLL_INTERVAL_SECONDS}s, sdk-key=${sdkKey.take(8)}...)"

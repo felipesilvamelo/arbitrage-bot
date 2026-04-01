@@ -35,12 +35,12 @@ class CexFeeProvider(private val registry: CexClientRegistry) {
             // Binance: instType="FUTURES" → contratos perpétuos USDM.
             // O instId padrão de cada cliente (ETH-USDT-SWAP / ETHUSDT) é suficiente —
             // a exchange retorna o fee tier da conta para o tipo de instrumento.
-            val instType = when (exchangeId.uppercase()) {
-                "OKX"     -> "SWAP"
-                "BINANCE" -> "FUTURES"
-                else      -> "SPOT" // fallback genérico
+            val (instType, instId) = when (exchangeId.uppercase()) {
+                "OKX"     -> "SWAP"    to "ETH-USDT"  // instFamily para SWAP na OKX
+                "BINANCE" -> "FUTURES" to "ETHUSDT"
+                else      -> "SPOT"    to "ETH-USDT"
             }
-            val fee = client.getTakerFeeRate(instType)
+            val fee = client.getTakerFeeRate(instType, instId)
             if (fee != null && fee > BigDecimal.ZERO) {
                 cache[exchangeId] = fee to System.currentTimeMillis()
                 log.info("[FEE] {} taker fee ({}): {}%",
