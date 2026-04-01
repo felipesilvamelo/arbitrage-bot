@@ -374,6 +374,148 @@ class BaseArbEngineShadowModeInvariantTest {
         }
     }
 
+    // ── Invariante 5 — ERC-20 DEX_BUY: shadow bypassa checagem de USDC DEX ────
+
+    /**
+     * Par UNI/USDC para o cenário DEX_BUY: CEX bid (9.0) > DEX price (8.0).
+     *
+     * UNI (0x1f98...) < USDC (0x8335...) → UNI=token0 → baseIsToken0=true.
+     * tradeSizeUsd=$100 → fornece o saldo fictício em shadow mode.
+     */
+    private val uniDexBuyPair = PairConfig(
+        id                    = "UNI/USDC",
+        baseToken             = TokenDescriptor("UNI", "0x1f9840a85d5aF5bf1D1762F925BDADdC4201F984", 18),
+        quoteToken            = TokenDescriptor("USDC", "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", 6),
+        poolFee               = 3000,
+        poolTickSpacing       = 60,
+        cexTradingProductId   = "UNI-USDT",
+        cexPriceFeedProductId = "UNI-USDT",
+        gasReserveEth         = BigDecimal("0.01"),
+        minQuoteToBuy         = BigDecimal("20"),
+        minCexQuoteReserve    = BigDecimal("20"),
+        minCexBaseReserve     = BigDecimal("1.0"),
+        tickIntervalMs        = 2000L,
+        tradeSizeUsd          = BigDecimal("100"),
+        cexBaseDecimals       = 2,
+        enabled               = true,
+        cexCandidates         = listOf(CexExchangeConfig("OKX", "UNI-USDT")),
+    )
+
+    /**
+     * Book com spread robusto para DEX_BUY:
+     *   cexBid = 9.0, dexPrice = 8.0 → direction = DEX_BUY, spread = 12.5%
+     * Liquidez suficiente para o tamanho sintético de ~12.5 UNI.
+     */
+    private val validBookForDexBuy = OrderBookDepth(
+        bids = listOf(BookLevel(BigDecimal("9.0"), BigDecimal("500"))),
+        asks = listOf(BookLevel(BigDecimal("9.1"), BigDecimal("500"))),
+    )
+
+    private fun buildAltEngineWithZeroUsdcBalance(): AltArbEngine {
+        val sharedUsdc = SharedUsdcReserve().also { it.update(BigDecimal.ZERO) }
+        val inventory  = PairInventoryService(
+            pair       = uniDexBuyPair,
+            wallet     = mockk<WalletManager> {
+                every { walletAddress }           returns "0xBot"
+                every { getEthBalanceRaw(any()) } returns
+                    BigDecimal("1.0").multiply(BigDecimal("1e18")).toBigInteger()
+            },
+            priceFeed  = mockk<PriceFeed>(relaxed = true),
+            defaults   = defaults,
+            sharedUsdc = sharedUsdc,
+        )
+        return AltArbEngine(
+            pair                    = uniDexBuyPair,
+            execution               = execution,
+            poolReader              = poolReader,
+            hedged                  = hedged,
+            pairInventory           = inventory,
+            cexInventory            = cexInventory,
+            priceFeed               = priceFeed,
+            dexFeed                 = dexFeed,
+            metrics                 = metrics,
+            telegram                = telegram,
+            objectMapper            = objectMapper,
+            cexFeeProvider          = cexFeeProvider,
+            cexRegistry             = cexRegistry,
+            cooldownBetweenTradesMs = 0L,
+            gasPriceGwei            = 0.1,
+            loggingConfig           = ArbitrageLoggingConfig(skipLogsEnabled = false),
+            fundingRateService      = fundingRate,
+            gasPriceOracle          = gasOracle,
+            toggleService           = toggleService,
+        )
+    }
+
+    /**
+     * Inv5 — Shadow Mode ERC-20 DEX_BUY registra shadow entry mesmo com USDC=0 na carteira DEX.
+     *
+     * Reproduz o bug de produção onde [AltArbEngine] (UNI/USDC) bloqueava em shadow mode
+     * com "DEX sem USDC suficiente" porque a verificação de saldo DEX_BUY ocorria ANTES
+     * do bypass shadow (linha 387 vs. linha 529 em [BaseArbEngine]).
+     *
+     * Cenário:
+     *   execution_enabled = false
+     *   Carteira DEX: USDC = $0.00 (mín: $20.00)
+     *   CEX bid (9.0) > DEX price (8.0) → direction = DEX_BUY, spread = 12.5%
+     *   Shadow usa saldo fictício = pair.tradeSizeUsd = $100
+     *
+     * Invariante: [HedgedExecutionService.recordShadowEntry] chamado 1×;
+     *             o check "DEX sem USDC suficiente" NÃO bloqueia shadow entry.
+     *             A verificação real de saldo continua válida em modo execução (Inv5b).
+     */
+    @Test
+    fun `should_recordShadowEntry_when_shadowModeActive_and_dexUsdcInsufficient_altErc20DexBuy`() {
+        every { toggleService.isExecutionEnabled }  returns false
+        every { cex.getOrderBookDepth(any(), any()) } returns validBookForDexBuy
+        every { poolReader.fetchDexPrice(any()) }  returns BigDecimal("8.0")
+        every { dexFeed.latestPriceFor(any()) }    returns BigDecimal("8.0")
+        // AltArbEngine busca preço ETH separadamente para o cálculo de gas
+        every { priceFeed.getLatestPriceFor("ETH-USDT") } returns BigDecimal("3000")
+        every { cexInventory.snapshot() } returns CexSnapshot(BigDecimal("0.0"), BigDecimal("500.0"))
+
+        buildAltEngineWithZeroUsdcBalance().evaluate()
+
+        verify(exactly = 1) {
+            hedged.recordShadowEntry(any(), any(), any(), any(), any(), any(), any(), any())
+        }
+        verify(exactly = 0) {
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+        }
+    }
+
+    /**
+     * Inv5b — Em execução real, a verificação de USDC DEX permanece íntegra para DEX_BUY.
+     *
+     * Garantia de que o fix do Inv5 não afeta o hot-path real:
+     * quando execution_enabled=true e USDC=0 na DEX, o trade é bloqueado normalmente.
+     *
+     * Cenário:
+     *   execution_enabled = true
+     *   Carteira DEX: USDC = $0.00 (mín: $20.00) → deve bloquear
+     *
+     * Invariante: nem [recordShadowEntry] nem [executePairHedgedTrade] são chamados.
+     */
+    @Test
+    fun `should_blockTrade_when_executionEnabled_and_dexUsdcInsufficient_altErc20DexBuy`() {
+        every { toggleService.isExecutionEnabled }  returns true
+        every { toggleService.isSpotEnabled }       returns true
+        every { cex.getOrderBookDepth(any(), any()) } returns validBookForDexBuy
+        every { poolReader.fetchDexPrice(any()) }  returns BigDecimal("8.0")
+        every { dexFeed.latestPriceFor(any()) }    returns BigDecimal("8.0")
+        every { priceFeed.getLatestPriceFor("ETH-USDT") } returns BigDecimal("3000")
+        every { cexInventory.snapshot() } returns CexSnapshot(BigDecimal("0.0"), BigDecimal("500.0"))
+
+        buildAltEngineWithZeroUsdcBalance().evaluate()
+
+        verify(exactly = 0) {
+            hedged.recordShadowEntry(any(), any(), any(), any(), any(), any(), any(), any())
+        }
+        verify(exactly = 0) {
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+        }
+    }
+
     // ── Invariante 4 — SPOT: execução real não registra shadow ───────────────
 
     /**

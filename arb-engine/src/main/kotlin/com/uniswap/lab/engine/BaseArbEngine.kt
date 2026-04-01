@@ -383,8 +383,16 @@ abstract class BaseArbEngine(
                 baseBalance = resolveBaseForSell(cexExecutionPrice) ?: return
             }
             TradeDirection.DEX_BUY -> {
-                usdcBalance = pairInventory.currentUsdcBalance()
-                if (usdcBalance < pair.minQuoteToBuy) {
+                val isShadowMode = toggleService?.isExecutionEnabled == false
+                usdcBalance = if (isShadowMode) {
+                    // Shadow: saldo fictício — simula o tamanho de trade configurado sem exigir
+                    // USDC real na carteira DEX. Espelha o comportamento de DEX_SELL sintético
+                    // (PerpArbEngine/AltArbEngine retornam ZERO para baseBalance sem bloquear).
+                    pair.tradeSizeUsd ?: cexInventory.snapshot()?.usdBalance ?: BigDecimal("1000")
+                } else {
+                    pairInventory.currentUsdcBalance()
+                }
+                if (!isShadowMode && usdcBalance < pair.minQuoteToBuy) {
                     logStatusIfDue("DEX sem USDC suficiente — saldo: \$${usdcBalance.setScale(2, RoundingMode.DOWN)} (mín: \$${pair.minQuoteToBuy.setScale(2, RoundingMode.HALF_UP)})")
                     return
                 }
