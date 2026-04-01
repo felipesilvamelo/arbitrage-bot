@@ -507,6 +507,21 @@ abstract class BaseArbEngine(
             return
         }
 
+        // ─── Hook: buffer de margem/alavancagem ──────────────────────────────────
+        // calculateRequiredLeverageBalance() é sobrescrito por PerpArbEngine para
+        // validar o buffer 2× USDT (proteção contra liquidação).
+        // Para ArbEngine (SPOT), retorna null (sem requisito de leverage).
+        //
+        // Em shadow mode este check é bypassed — a simulação assume que capital existe.
+        // Em execução real a verificação permanece aqui (antes do freshPriceGuard e
+        // TRADE_DISPATCHING) para evitar RPC desnecessário quando margem é insuficiente.
+        if (toggleService?.isExecutionEnabled != false) {
+            calculateRequiredLeverageBalance(tradeSizeUsd)?.let { reason ->
+                logSkipIfDue("PERP_MARGIN_BUFFER", reason)
+                return
+            }
+        }
+
         // ── Fresh DEX price guard (pré-execução — garante spread ainda válido) ──────
         val freshDexPrice = execution.withRetry("fetchDexPrice.guard[${pair.id}]") {
             poolReader.fetchDexPrice(effectivePair)
@@ -570,17 +585,6 @@ abstract class BaseArbEngine(
         }
 
         // ── Verificações operacionais de saldo (apenas execução real) ─────────────
-
-        // ─── Hook: buffer de margem/alavancagem ──────────────────────────────────
-        // calculateRequiredLeverageBalance() é sobrescrito por PerpArbEngine para
-        // validar o buffer 2× USDT (proteção contra liquidação).
-        // Para ArbEngine (SPOT), retorna null (sem requisito de leverage).
-        // Fica APÓS o shadow block — em shadow mode simula-se que o capital existe.
-        calculateRequiredLeverageBalance(tradeSizeUsd)?.let { reason ->
-            logSkipIfDue("PERP_MARGIN_BUFFER", reason)
-            return
-        }
-
         if (!checkCexBalance(direction, effectiveTradeSizeBase, cexAsk, winnerTradeType)) {
             log.warn("[{}] CEX sem saldo suficiente — trade pulado.", pair.id)
             return
