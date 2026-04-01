@@ -501,17 +501,9 @@ abstract class BaseArbEngine(
         // evaluatePositionLimits() é sobrescrito por PerpArbEngine para verificar o
         // contador atômico openPerpCount — sem I/O, O(1).
         // Para ArbEngine (SPOT), retorna null (sem limite).
+        // Bloqueia shadow mode — é um limite estrutural de risco, não de capital.
         evaluatePositionLimits()?.let { reason ->
             logSkipIfDue("MAX_PERP_POSITIONS", reason)
-            return
-        }
-
-        // ─── Hook: buffer de margem/alavancagem ──────────────────────────────────
-        // calculateRequiredLeverageBalance() é sobrescrito por PerpArbEngine para
-        // validar o buffer 2× USDT (proteção contra liquidação).
-        // Para ArbEngine (SPOT), retorna null (sem requisito de leverage).
-        calculateRequiredLeverageBalance(tradeSizeUsd)?.let { reason ->
-            logSkipIfDue("PERP_MARGIN_BUFFER", reason)
             return
         }
 
@@ -578,6 +570,17 @@ abstract class BaseArbEngine(
         }
 
         // ── Verificações operacionais de saldo (apenas execução real) ─────────────
+
+        // ─── Hook: buffer de margem/alavancagem ──────────────────────────────────
+        // calculateRequiredLeverageBalance() é sobrescrito por PerpArbEngine para
+        // validar o buffer 2× USDT (proteção contra liquidação).
+        // Para ArbEngine (SPOT), retorna null (sem requisito de leverage).
+        // Fica APÓS o shadow block — em shadow mode simula-se que o capital existe.
+        calculateRequiredLeverageBalance(tradeSizeUsd)?.let { reason ->
+            logSkipIfDue("PERP_MARGIN_BUFFER", reason)
+            return
+        }
+
         if (!checkCexBalance(direction, effectiveTradeSizeBase, cexAsk, winnerTradeType)) {
             log.warn("[{}] CEX sem saldo suficiente — trade pulado.", pair.id)
             return

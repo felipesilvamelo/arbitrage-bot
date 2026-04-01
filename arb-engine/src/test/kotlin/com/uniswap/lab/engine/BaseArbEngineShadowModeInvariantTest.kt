@@ -46,9 +46,12 @@ import java.math.BigDecimal
  *    [com.uniswap.lab.core.inventory.PairInventoryService.reserveUsdc].
  *    Uma oportunidade estrategicamente válida (spread > floor) deve ser registrada
  *    como shadow entry mesmo quando o capital operacional é insuficiente.
- *  - Shadow Mode **NÃO bypassa** checagens estratégicas:
- *    [BaseArbEngine.evaluatePositionLimits] e [BaseArbEngine.calculateRequiredLeverageBalance].
- *    Limites que protegem a lógica de portfólio continuam bloqueando shadow entries.
+ *  - Shadow Mode **bypassa** o buffer de margem PERP:
+ *    [BaseArbEngine.calculateRequiredLeverageBalance] (2× USDT) está após o bloco shadow —
+ *    a simulação ocorre mesmo com USDT=0 na conta CEX.
+ *  - Shadow Mode **NÃO bypassa** limites estruturais de risco:
+ *    [BaseArbEngine.evaluatePositionLimits] bloqueia shadow entries quando o número máximo
+ *    de posições PERP simultâneas já foi atingido.
  *
  * Eixos de cobertura (Matriz de Testes — CLAUDE.md §5):
  *  - [ArbEngine] SPOT (ETH nativo, OKX Spot)
@@ -333,6 +336,37 @@ class BaseArbEngineShadowModeInvariantTest {
         buildPerpEngine(maxConcurrentPositions = 3).evaluate()
 
         verify(exactly = 0) {
+            hedged.recordShadowEntry(any(), any(), any(), any(), any(), any(), any(), any())
+        }
+        verify(exactly = 0) {
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+        }
+    }
+
+    // ── Invariante 3b — PERP: shadow bypassa calculateRequiredLeverageBalance ─
+
+    /**
+     * Inv3b — Shadow Mode bypassa o check de buffer de margem PERP (USDT=0 na conta CEX).
+     *
+     * Cenário reproduz exatamente o que ocorre em produção com conta OKX sem margem:
+     *   execution_enabled = false
+     *   cexInventory.snapshot().usdBalance = 0.00 → sem margem USDT
+     *   [PerpArbEngine.calculateRequiredLeverageBalance] retornaria "PERP margin buffer insuficiente"
+     *   (o SKIP[PERP_MARGIN_BUFFER] observado nos logs)
+     *
+     * Após o fix (mover calculateRequiredLeverageBalance para após o shadow block):
+     *   Invariante: [HedgedExecutionService.recordShadowEntry] chamado 1×;
+     *               o buffer de margem NÃO bloqueia a shadow entry.
+     */
+    @Test
+    fun `should_recordShadowEntry_when_shadowModeActive_and_perpMarginBufferInsufficient`() {
+        every { toggleService.isExecutionEnabled } returns false
+        // Conta OKX com USDT=0 — reproduz o cenário real de produção
+        every { cexInventory.snapshot() } returns CexSnapshot(BigDecimal("0.0"), BigDecimal("0.00"))
+
+        buildPerpEngine().evaluate()
+
+        verify(exactly = 1) {
             hedged.recordShadowEntry(any(), any(), any(), any(), any(), any(), any(), any())
         }
         verify(exactly = 0) {
