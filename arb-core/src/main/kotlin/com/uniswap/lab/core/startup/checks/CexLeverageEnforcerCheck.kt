@@ -77,7 +77,7 @@ class CexLeverageEnforcerCheck(
         if (binanceCandidates.isNotEmpty()) {
             val client = binanceTradeClient
             if (client == null) {
-                failures.add("BINANCE: pares configurados mas BinanceTradeClient não disponível")
+                log.warn("[CEX_LEVERAGE] BINANCE: pares configurados no banco mas BINANCE_API_KEY não definido — exchange ignorada (não habilitada).")
             } else {
                 // 1. Ensure hedge mode
                 if (!client.ensureHedgeMode()) {
