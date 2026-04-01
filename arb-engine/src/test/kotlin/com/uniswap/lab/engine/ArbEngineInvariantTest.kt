@@ -24,6 +24,7 @@ import com.uniswap.lab.domain.models.TradeDirection
 import com.uniswap.lab.monitor.OkxPriceFeed
 import com.uniswap.lab.monitor.UniswapDexPriceFeed
 import io.mockk.*
+import com.uniswap.lab.cex.PerpMarginService
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -45,8 +46,9 @@ class ArbEngineInvariantTest {
     private val cex            = mockk<CexTradeClient>(relaxed = true)
     private val cexFeeProvider = mockk<CexFeeProvider>(relaxed = true)
     private val wallet         = mockk<WalletManager>(relaxed = true)
-    private val fundingRate    = mockk<CexFundingRateService>(relaxed = true)
-    private val gasOracle      = mockk<GasPriceOracle>(relaxed = true)
+    private val fundingRate       = mockk<CexFundingRateService>(relaxed = true)
+    private val gasOracle         = mockk<GasPriceOracle>(relaxed = true)
+    private val perpMarginService = mockk<PerpMarginService>(relaxed = true)
 
     private val pair = PairConfig(
         id                    = "ETH/USDC",
@@ -733,7 +735,7 @@ class ArbEngineInvariantTest {
         every { poolReader.fetchDexPrice(any()) } returns BigDecimal("4.60")
     }
 
-    private fun buildPerpEngine(fundingRateService: CexFundingRateService): ArbEngine {
+    private fun buildPerpEngine(fundingRateService: CexFundingRateService): PerpArbEngine {
         val perpPair = pair.copy(
             cexCandidates = listOf(
                 CexExchangeConfig(
@@ -751,7 +753,8 @@ class ArbEngineInvariantTest {
             defaults   = defaults,
             sharedUsdc = sharedUsdc,
         )
-        return ArbEngine(
+        every { perpMarginService.hasAdequatePerpMargin(any(), any(), any(), any(), any()) } returns true
+        return PerpArbEngine(
             pair                    = perpPair,
             execution               = execution,
             poolReader              = poolReader,
@@ -770,6 +773,7 @@ class ArbEngineInvariantTest {
             loggingConfig           = ArbitrageLoggingConfig(skipLogsEnabled = false),
             fundingRateService      = fundingRateService,
             gasPriceOracle          = gasOracle,
+            perpMarginService       = perpMarginService,
         )
     }
 
@@ -1169,8 +1173,8 @@ class ArbEngineInvariantTest {
     // ─────────────────────────────────────────────────────────────────────────
     @Test
     fun `LIQUIDITY_TTL_MS e 5 segundos`() {
-        // Reflexão para validar a constante
-        val field = ArbEngine::class.java.getDeclaredField("LIQUIDITY_TTL_MS")
+        // Constante movida para BaseArbEngine após separação PERP/SPOT (PR #54)
+        val field = BaseArbEngine::class.java.getDeclaredField("LIQUIDITY_TTL_MS")
         field.isAccessible = true
         val ttl = field.getLong(null)
         assertThat(ttl).isEqualTo(5_000L)
@@ -1184,7 +1188,8 @@ class ArbEngineInvariantTest {
     // ─────────────────────────────────────────────────────────────────────────
     @Test
     fun `REAL_PNL_CHECK_WINDOW e 3`() {
-        val field = ArbEngine::class.java.getDeclaredField("REAL_PNL_CHECK_WINDOW")
+        // Constante movida para BaseArbEngine após separação PERP/SPOT (PR #54)
+        val field = BaseArbEngine::class.java.getDeclaredField("REAL_PNL_CHECK_WINDOW")
         field.isAccessible = true
         val window = field.getInt(engine)
         assertThat(window).isEqualTo(3)
