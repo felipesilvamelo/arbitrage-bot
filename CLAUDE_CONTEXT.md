@@ -3,31 +3,73 @@
 ## Contexto e Objetivo
 O objetivo deste refactoring foi melhorar a confiabilidade e auditoria do motor de arbitragem, especificamente no **Shadow Mode** (simulação) e nos **Pre-Flight Checks** (validações de startup).
 
+## Plano de Implementação (v3)
+
+Abaixo está o plano completo que serviu de guia para as alterações:
+
+---
+
+### 1. Shadow Mode — Root Cause
+
+O Shadow Mode é ativado quando `toggleService?.isExecutionEnabled == false`.
+O `recordShadowEntry` estava posicionado **depois** de verificações de saldo real, então a shadow entry nunca era criada quando não havia saldo.
+
+**Fix**: Mover o branch shadow para **antes** das três checagens operacionais de saldo (`checkCexBalance`, `checkPairTradeBalance`, `reserveUsdc`).
+`evaluatePositionLimits` e `calculateRequiredLeverageBalance` ficam onde estão — validam a lógica estratégica (não de capital) e devem continuar bloqueando shadow.
+
+---
+
+### 2. Preflight Checks — Abordagem adaptativa por par
+
+Um deployment pode ter pares SPOT e PERP ao mesmo tempo. A abordagem correta: **cada check inspeciona os tipos reais dos pares ativos** e adapta seu comportamento e output por par.
+
+Detectar o tipo via:
+```kotlin
+pair.cexCandidates.any { it.tradeType == CexTradeType.PERP }
+pair.cexCandidates.any { it.tradeType == CexTradeType.SPOT }
+```
+
+| Check | Problema | Solução |
+|---|---|---|
+| `WalletHealthCheck` | Verifica `minUsdc` DEX globalmente | Verificar USDC apenas se houver pares SPOT ativos |
+| `TradeSizeViabilityCheck` | Gas estático; margem mistura SPOT/PERP | Por par: detectar tipo e exibir lógica adequada (Margem 2x para PERP) |
+| `PriceFeedCheck` | Valida apenas `ETH-USDT` hardcoded | Validar feed de cada par ativo |
+
+---
+
+### 3. Logs do Preflight Estruturados
+
+- **Objetivo**: Tornar o output de startup legível e categorizado.
+- **Log individual por par**: O `PAIR_VIABILITY` agora emite uma linha por par no log, em vez de um bloco multiline colapsado.
+- **Seções**: Conectividade, Exchange CEX, Carteira DEX, Pares, Reconciliação.
+
+---
+
 ## O que foi feito (Branch: `feature/shadow-mode-preflight-refactor`)
 
-### 1. Shadow Mode Bypass de Saldo
-- **Problema**: O Shadow Mode falhava ao registrar oportunidades ("shadow entries") se o saldo real da conta fosse insuficiente, pois as checagens de saldo ocorriam antes do branch de simulação.
-- **Solução**: Reposicionamos o bloco de Shadow Mode no `BaseArbEngine.kt` para ocorrer **antes** das verificações operacionais de saldo (`checkCexBalance`, `checkPairTradeBalance`, `reserveUsdc`).
-- **Resultado**: Agora, se o sinal estratégico (spread, floor, limites de posição) for válido, a simulação será registrada independente do capital real disponível.
+### 1. BaseArbEngine.kt
+- Reposicionamos o bloco de Shadow Mode para ocorrer **antes** das verificações operacionais de saldo.
+- Movido o log `TRADE_DISPATCHING` e o `freshPriceGuard` para garantir que a simulação use dados consistentes.
 
-### 2. Pre-Flight Checks Adaptativos
-Transformamos os checks de startup em componentes inteligentes que se adaptam conforme os pares ativos (SPOT vs PERP):
-- **`WalletHealthCheck.kt`**: Agora ignora a validação de USDC mínimo na DEX se o bot estiver operando apenas com pares PERP (onde o capital de margem reside na CEX). ETH para gas continua obrigatório.
-- **`TradeSizeViabilityCheck.kt`**:
-    - Implementado cálculo de custo de gas dinâmico via `GasPriceOracle` (EIP-1559).
-    - Ajustado o cálculo de margem mínima: PERP agora exige `2x tradeSizeUsd` como buffer, enquanto SPOT mantém `tradeSize + reserve`.
-    - Melhorado o logging para exibir cada par em uma linha dedicada com labels claras (`[PERP]` ou `[SPOT]`).
-- **`PriceFeedCheck.kt`**: Estendido para validar o feed de preço de **todos** os pares ativos, não apenas do ETH-USDT.
+### 2. WalletHealthCheck.kt
+- Agora adaptativo: Ignora a validação de USDC mínimo na DEX se o bot estiver operando apenas com pares PERP.
 
-### 3. Logging Estruturado (Startup)
-- **`StartupHealthCheck.kt`**: Reescrito para organizar os checks em seções visuais (Conectividade, Exchange CEX, Carteira DEX, Pares, Reconciliação).
-- Adicionado suporte para mensagens multiline (como os detalhes por par da viabilidade), garantindo que o log de startup seja legível e profissional.
+### 3. TradeSizeViabilityCheck.kt
+- Implementado cálculo de custo de gas dinâmico via `GasPriceOracle` (EIP-1559).
+- Ajustado o cálculo de margem mínima: PERP exige `2x tradeSizeUsd`; SPOT mantém `tradeSize + reserve`.
+- Logging por linha dedicada com labels `[PERP]` ou `[SPOT]`.
 
-## Instruções para Próximos Passos (Claude Code)
-1. **Validação de Build**: Execute `./gradlew build` para garantir que as alterações de injeção de dependência (como o `GasPriceOracle` no `TradeSizeViabilityCheck`) estão corretas.
-2. **Teste de Execução**: Verifique se o bot inicia corretamente e se o log de startup reflete as novas seções estruturadas.
-3. **Simulação Shadow**: Teste o disparador de shadow mode (com `execution_enabled: false` no Config/YAML) em uma conta sem saldo para confirmar o bypass.
+### 4. PriceFeedCheck.kt
+- Valida feed de preço de **todos** os pares ativos.
+
+### 5. StartupHealthCheck.kt
+- Organiza os checks em seções visuais e lida com mensagens de múltiplas linhas de forma legível.
+
+## Próximos Passos (Claude Code)
+1. **Validação de Build**: Execute `./gradlew build`.
+2. **Teste de Execução**: Verifique se o log de startup reflete as novas seções estruturadas.
+3. **Simulação Shadow**: Teste `execution_enabled: false` em conta sem saldo.
 
 ## Áreas de Atenção
-- O `BaseArbEngine.kt` teve uma reestruturação significativa no método `evaluate()`. Certifique-se de que o fluxo de `freshPriceGuard` e o log `TRADE_DISPATCHING` estão consistentes.
-- Verifique se a injeção do `GasPriceOracle` em `TradeSizeViabilityCheck` não causa conflitos de bean circular, embora não deva ocorrer dada a hierarquia atual.
+- Verifique a injeção do `GasPriceOracle` em `TradeSizeViabilityCheck`.
+- O fluxo de `evaluate()` no `BaseArbEngine.kt` foi alterado; revise a ordem lógica se houver erros de execução.
