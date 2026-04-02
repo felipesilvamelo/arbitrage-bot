@@ -86,7 +86,10 @@ class OkxOrderBookFeed(
 
             override fun onOpen(ws: WebSocket, response: Response) {
                 reconnectAttempt = 0
-                val args = subscribedProducts.map { mapOf("channel" to "books", "instId" to it) }
+                // books5: snapshots completos de 5 níveis a cada atualização — sem protocolo
+                // incremental. Evita corrupção de book causada por updates parciais (action="update")
+                // que substituíam o book inteiro com apenas os níveis modificados.
+                val args = subscribedProducts.map { mapOf("channel" to "books5", "instId" to it) }
                 val subscribeMsg = mapper.writeValueAsString(mapOf("op" to "subscribe", "args" to args))
                 ws.send(subscribeMsg)
                 log.info("[ORDER BOOK FEED] OKX WebSocket conectado — inscrito em {}", subscribedProducts)

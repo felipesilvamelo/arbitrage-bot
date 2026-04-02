@@ -268,7 +268,7 @@ class AltArbEngineHftGuardsInvariantTest {
         every {
             hedged.executePairHedgedTrade(
                 any(), any(), capture(amountSlot), any(), any(), any(), any(), any(),
-                captureNullable(cexOverrideSlot), any(),
+                captureNullable(cexOverrideSlot), any(), any(),
             )
         } returns HedgeResult(
             success      = true,
@@ -281,7 +281,7 @@ class AltArbEngineHftGuardsInvariantTest {
 
         verify(exactly = 1) {
             hedged.executePairHedgedTrade(
-                any(), eq(TradeDirection.DEX_SELL), any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), eq(TradeDirection.DEX_SELL), any(), any(), any(), any(), any(), any(), any(), any(), any(),
             )
         }
         assertThat(cexOverrideSlot.captured)
@@ -334,7 +334,7 @@ class AltArbEngineHftGuardsInvariantTest {
 
         // Motor deve bloquear no guard TOXIC_FUNDING_RATE — antes de qualquer execução
         verify(exactly = 0) {
-            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
         }
     }
 
@@ -383,7 +383,7 @@ class AltArbEngineHftGuardsInvariantTest {
 
         // Motor deve bloquear no guard PERP_MARGIN_BUFFER — antes de qualquer execução
         verify(exactly = 0) {
-            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
         }
     }
 }

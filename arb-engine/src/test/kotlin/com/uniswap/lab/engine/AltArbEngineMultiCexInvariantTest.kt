@@ -176,13 +176,13 @@ class AltArbEngineMultiCexInvariantTest {
 
         val cexOverrideSlot = slot<CexTradeClient?>()
         every {
-            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), captureNullable(cexOverrideSlot), any())
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), captureNullable(cexOverrideSlot), any(), any())
         } returns HedgeResult(success = true, dexTxHash = "0x", cexOrderId = "b1", netProfitUsd = BigDecimal("0.50"))
 
         engine.evaluate()
 
         verify(exactly = 1) {
-            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
         }
         assertThat(cexOverrideSlot.captured)
             .`as`("cexOverride deve ser binanceClient quando Binance tem melhor bid")
@@ -219,13 +219,13 @@ class AltArbEngineMultiCexInvariantTest {
 
         val cexOverrideSlot = slot<CexTradeClient?>()
         every {
-            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), captureNullable(cexOverrideSlot), any())
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), captureNullable(cexOverrideSlot), any(), any())
         } returns HedgeResult(success = true, dexTxHash = "0x", cexOrderId = "o1", netProfitUsd = BigDecimal("0.40"))
 
         engine.evaluate()
 
         verify(exactly = 1) {
-            hedged.executePairHedgedTrade(any(), eq(TradeDirection.DEX_BUY), any(), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), eq(TradeDirection.DEX_BUY), any(), any(), any(), any(), any(), any(), any(), any(), any())
         }
         assertThat(cexOverrideSlot.captured)
             .`as`("cexOverride deve ser okxClient quando OKX tem melhor ask")
@@ -263,7 +263,7 @@ class AltArbEngineMultiCexInvariantTest {
 
         val cexOverrideSlot = slot<CexTradeClient?>()
         every {
-            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), captureNullable(cexOverrideSlot), any())
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), captureNullable(cexOverrideSlot), any(), any())
         } returns HedgeResult(success = true, dexTxHash = "0x", cexOrderId = "b2", netProfitUsd = BigDecimal("1.00"))
 
         engine.evaluate()
@@ -320,7 +320,7 @@ class AltArbEngineMultiCexInvariantTest {
         every { okxClient.getOrderBookDepth(any(), any()) } returns okxBook
 
         every {
-            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
         } returns HedgeResult(success = true, dexTxHash = "0x", cexOrderId = "o1", netProfitUsd = BigDecimal("0.30"))
 
         engineSemBinance.evaluate()
@@ -328,7 +328,7 @@ class AltArbEngineMultiCexInvariantTest {
         // Binance nunca deve ser consultada
         verify(exactly = 0) { binanceClient.getOrderBookDepth(any(), any()) }
         verify(exactly = 1) {
-            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
         }
     }
 }

@@ -1,0 +1,31 @@
+-- ──────────────────────────────────────────────────────────────────────────────
+-- V21: Desabilitar UNI/USDC — pool V4 na Base inicializado com preço errado
+--
+-- Contexto (2026-04):
+--   O pool Uniswap V4 UNI/USDC (fee=500, tickSpacing=10) na Base mainnet possui
+--   sqrtPriceX96 correspondente a dexPrice = $0.20/UNI, completamente desconectado
+--   do preço de mercado (~$8-9). O pool nunca recebeu liquidez real suficiente para
+--   ser arbitrado até o preço justo.
+--
+--   Impacto observado em shadow mode:
+--     - DEX_BUY a $0.20 vs CEX ~$8 → spread fictício de ~3900%
+--     - grossProfitUsd fantasma de ~$15.500 por tick
+--
+--   Em modo real, seria catastrófico:
+--     - DEX_SELL a $0.20 quando CEX custa ~$8 → perda de $7.80/UNI
+--     - DEX_BUY a $0.20 parece lucrativo, mas pool illíquido:
+--       uma ordem de $50 moveria o preço vários milhares de pontos percentuais
+--
+--   Token UNI na Base (0xc3de830ea07524a0761646a6a4e4be0e114a3c83) está correto —
+--   é o UNI bridged via Optimism Superchain. O problema é exclusivamente o pool V4.
+--
+-- Para reabilitar:
+--   1. Verifique se o pool V4 UNI/USDC na Base possui liquidez real e preço próximo
+--      ao de mercado: GET /api/v1/sizing/UNI%2FUSDC?consecutiveTrades=1
+--   2. Confirme que liquidity.adequateForTradeSize = true
+--   3. Confirme que dexPrice retornado pelo UniswapDexPriceFeed está dentro de
+--      5% do preço CEX UNI-USDT antes de reabilitar
+--   4. Execute: UPDATE pair_configs SET enabled = true WHERE id = 'UNI/USDC';
+--   5. Reinicie o bot
+-- ──────────────────────────────────────────────────────────────────────────────
+UPDATE pair_configs SET enabled = false WHERE id = 'UNI/USDC';

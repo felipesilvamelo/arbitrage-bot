@@ -20,8 +20,8 @@ arbitrage:
   configcat:
     sdk-key: ${CONFIGCAT_SDK_KEY:}
     flags:
-      execution_enabled: true
-      spot_enabled: true
+      execution_enabled: false
+      spot_enabled: false
       perp_enabled: true
 
   exit:
@@ -52,7 +52,7 @@ arbitrage:
 
   max-consecutive-reverts: 5
   cooldown-minutes: 5
-  cooldown-between-trades-ms: 10000
+  cooldown-between-trades-ms: 30000
 
   rebalance:
     check-interval-ms: 300000

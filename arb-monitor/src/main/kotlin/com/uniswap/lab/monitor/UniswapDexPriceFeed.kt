@@ -51,6 +51,7 @@ class UniswapDexPriceFeed(
 
     // ── Estado por pool ───────────────────────────────────────────────────────
     private val prices          = ConcurrentHashMap<String, BigDecimal>() // poolIdHex → preço
+    private val sqrtPrices      = ConcurrentHashMap<String, BigInteger>() // poolIdHex → sqrtPriceX96 raw
     private val lastUpdateMs    = ConcurrentHashMap<String, Long>()       // poolIdHex → timestamp
     private val poolIdToPair    = ConcurrentHashMap<String, PairConfig>() // poolIdHex → par
     private val pairIdToPoolId  = ConcurrentHashMap<String, String>()     // pair.id   → poolIdHex
@@ -175,6 +176,7 @@ class UniswapDexPriceFeed(
 
                     log.debug("[DEX-FEED][{}] Swap: sqrtPriceX96={} → preço={}", pair.id, sqrtPriceX96, price)
                     prices[incomingPoolId]       = price
+                    sqrtPrices[incomingPoolId]   = sqrtPriceX96
                     lastUpdateMs[incomingPoolId] = System.currentTimeMillis()
 
                 } catch (ex: Exception) {
@@ -233,6 +235,19 @@ class UniswapDexPriceFeed(
         val poolIdHex = pairIdToPoolId[pair.id] ?: return null
         if (isStaleFor(pair)) return null
         return prices[poolIdHex]?.takeIf { it > BigDecimal.ZERO }
+    }
+
+    /**
+     * sqrtPriceX96 raw (uint160) do último Swap on-chain recebido via WebSocket para [pair].
+     * Retorna null se nenhum swap foi recebido ainda ou se o feed está stale.
+     *
+     * Pode ser passado diretamente para [com.uniswap.lab.core.execution.ExecutionService.executePairTrade]
+     * via [preloadedSqrtPrice] para evitar um segundo eth_call de getSlot0 por trade.
+     */
+    fun latestSqrtPriceFor(pair: PairConfig): BigInteger? {
+        val poolIdHex = pairIdToPoolId[pair.id] ?: return null
+        if (isStaleFor(pair)) return null
+        return sqrtPrices[poolIdHex]?.takeIf { it > BigInteger.ZERO }
     }
 
     /**

@@ -189,7 +189,7 @@ class ArbEngineHftGuardsInvariantTest {
         every {
             hedged.executePairHedgedTrade(
                 any(), any(), any(), any(), any(), any(), any(), any(),
-                captureNullable(cexOverrideSlot), any(),
+                captureNullable(cexOverrideSlot), any(), any(),
             )
         } returns HedgeResult(success = true, dexTxHash = "0xabc", cexOrderId = "okx-001", netProfitUsd = BigDecimal("0.55"))
 
@@ -197,7 +197,7 @@ class ArbEngineHftGuardsInvariantTest {
 
         verify(exactly = 1) {
             hedged.executePairHedgedTrade(
-                any(), eq(TradeDirection.DEX_SELL), any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), eq(TradeDirection.DEX_SELL), any(), any(), any(), any(), any(), any(), any(), any(), any(),
             )
         }
         assertThat(cexOverrideSlot.captured)
@@ -245,7 +245,7 @@ class ArbEngineHftGuardsInvariantTest {
 
         var capturedCexOverride: CexTradeClient? = null
         every {
-            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
         } answers {
             // Captura o cexOverride (9º parâmetro, índice 8) antes de lançar o timeout
             capturedCexOverride = arg<CexTradeClient?>(8)
@@ -259,7 +259,7 @@ class ArbEngineHftGuardsInvariantTest {
 
         // Engine tentou exatamente 1 vez antes do timeout
         verify(exactly = 1) {
-            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
         }
         assertThat(capturedCexOverride)
             .`as`("SOR deve ter selecionado Binance (bid=3800) antes do timeout")
@@ -269,7 +269,7 @@ class ArbEngineHftGuardsInvariantTest {
         // O engine não entrou em cooldown com 1 revert apenas (maxReverts=5)
         org.junit.jupiter.api.Assertions.assertDoesNotThrow { engine.evaluate() }
         verify(exactly = 2) {
-            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
         }
     }
 
@@ -324,7 +324,7 @@ class ArbEngineHftGuardsInvariantTest {
 
         // Gas de $38.050 destrói qualquer margem em trade de $22.50 — jamais deve chegar ao hot-path
         verify(exactly = 0) {
-            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
         }
     }
 }

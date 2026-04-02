@@ -46,9 +46,12 @@ import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.boot.context.properties.EnableConfigurationProperties
+import org.springframework.boot.context.event.ApplicationReadyEvent
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.context.annotation.Lazy
+import org.springframework.context.event.EventListener
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Factory de engines para pares alternativos (altcoins).
@@ -106,6 +109,22 @@ class PairEngineConfig(
     private val gasPriceGwei: Double,
 ) {
     private val log = LoggerFactory.getLogger(PairEngineConfig::class.java)
+
+    /**
+     * Gate de pre-flight: engine loops só executam após todos os [ApplicationRunner]s
+     * completarem (incluindo [com.uniswap.lab.core.startup.StartupHealthCheck]).
+     *
+     * [ApplicationReadyEvent] é publicado pelo Spring Boot após TODOS os ApplicationRunners
+     * terminarem com sucesso. Se o StartupHealthCheck lançar (checks críticos falharam),
+     * o evento nunca dispara e o bot não inicia — comportamento correto.
+     */
+    private val preflightDone = AtomicBoolean(false)
+
+    @EventListener(ApplicationReadyEvent::class)
+    fun onApplicationReady() {
+        preflightDone.set(true)
+        log.info("[MULTI-PAR] Pre-flight concluído — engines liberados para execução.")
+    }
 
     private val schedulers = mutableListOf<ScheduledExecutorService>()
     private val scheduledFutures = mutableListOf<ScheduledFuture<*>>()
@@ -433,8 +452,13 @@ class PairEngineConfig(
     /**
      * Wrapper de execução do engine: captura exceções não tratadas para
      * evitar que o scheduler cancele o agendamento por erro inesperado.
+     *
+     * O gate [preflightDone] impede execução antes de todos os pre-flight checks
+     * completarem. Os primeiros ticks que chegam antes de [ApplicationReadyEvent]
+     * são descartados silenciosamente.
      */
     private fun runEngine(engine: BaseArbEngine) {
+        if (!preflightDone.get()) return
         try {
             engine.evaluate()
         } catch (e: Exception) {

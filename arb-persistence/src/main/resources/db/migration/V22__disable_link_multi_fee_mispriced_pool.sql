@@ -1,0 +1,27 @@
+-- ──────────────────────────────────────────────────────────────────────────────
+-- V22: Desabilitar multi_fee_enabled para LINK/USDC — pool fee=3000 mispriced
+--
+-- Contexto (2026-04):
+--   O SOR DEX (multi_fee_enabled=TRUE, habilitado na V9) escaneia todos os fee
+--   tiers V4 conhecidos e seleciona o de maior spread líquido a cada ciclo.
+--
+--   Problema observado:
+--     O pool LINK/USDC fee=3000 (0.3%) tickSpacing=60 na Base mainnet possui
+--     sqrtPriceX96 correspondente a dexPrice = $19.34, completamente desconectado
+--     do preço de mercado real (~$9 — confirmado via OKX LINK-USDT-SWAP).
+--     O SOR sempre seleciona fee=3000 por ter spread fictício de ~115%, gerando
+--     grossProfitUsd de ~$115 por tick em shadow mode.
+--
+--   Pool correto:
+--     LINK/USDC fee=100 (0.01%) tickSpacing=1 → dexPrice=$9.0175 → spread=0.34%
+--     (CEX $8.9870). Saudável e próximo do mercado.
+--
+--   Com multi_fee_enabled=FALSE, o engine usa exclusivamente o pool configurado
+--   (fee=100, tick=1), eliminando a seleção do pool mispriced.
+--
+-- Para reabilitar:
+--   Somente após verificar que todos os pools V4 LINK/USDC na Base estão com
+--   sqrtPriceX96 dentro de 5% do preço CEX:
+--   UPDATE pair_configs SET multi_fee_enabled = TRUE WHERE id = 'LINK/USDC';
+-- ──────────────────────────────────────────────────────────────────────────────
+UPDATE pair_configs SET multi_fee_enabled = FALSE WHERE id = 'LINK/USDC';

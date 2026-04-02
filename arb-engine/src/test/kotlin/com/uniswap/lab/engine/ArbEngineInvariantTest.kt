@@ -149,7 +149,7 @@ class ArbEngineInvariantTest {
         every { cexInventory.refreshBalances() } returns CexSnapshot(ethBalance = BigDecimal("10.0"), usdBalance = BigDecimal("500.0"))
         every { execution.withRetry(any(), any(), any<() -> Any>()) } answers { thirdArg<() -> Any>()() }
         every { poolReader.fetchDexPrice(any()) } returns BigDecimal("4.60")
-        every { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) } returns
+        every { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) } returns
             HedgeResult(success = true, dexTxHash = "0x", cexOrderId = "c1", netProfitUsd = BigDecimal("0.5"))
 
         engine.evaluate()
@@ -191,7 +191,7 @@ class ArbEngineInvariantTest {
 
         engine.evaluate()
 
-        verify(exactly = 0) { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
     }
 
     /**
@@ -214,7 +214,7 @@ class ArbEngineInvariantTest {
 
         engine.evaluate()
 
-        verify(exactly = 0) { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
     }
 
     /**
@@ -239,7 +239,7 @@ class ArbEngineInvariantTest {
 
         engine.evaluate()
 
-        verify(exactly = 0) { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
     }
 
     /**
@@ -296,7 +296,7 @@ class ArbEngineInvariantTest {
         every { poolReader.fetchDexPrice(any()) } returns BigDecimal("4.60")
 
         // HedgeResult de sucesso
-        every { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) } returns
+        every { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) } returns
             HedgeResult(
                 success         = true,
                 dexTxHash       = "0xabc",
@@ -308,7 +308,7 @@ class ArbEngineInvariantTest {
         engine.evaluate()
 
         verify(exactly = 1) {
-            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
         }
     }
 
@@ -361,7 +361,7 @@ class ArbEngineInvariantTest {
             hedged.executePairHedgedTrade(
                 any(), any(), any(), any(), any(), any(),
                 capture(fillPriceSlot),
-                any(), any(), any()
+                any(), any(), any(), any()
             )
         } returns HedgeResult(
             success = true, dexTxHash = "0xabc", cexOrderId = "order123",
@@ -415,7 +415,7 @@ class ArbEngineInvariantTest {
 
         // Cada trade retorna P&L negativo
         every {
-            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
         } returns HedgeResult(
             success      = true,
             dexTxHash    = "0xabc",
@@ -431,7 +431,7 @@ class ArbEngineInvariantTest {
         engine.evaluate()
 
         // O 11º trade não deve ter disparado o hedged (cooldown ativo)
-        verify(exactly = 0) { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
     }
 
     /**
@@ -471,7 +471,7 @@ class ArbEngineInvariantTest {
 
         // Hedged throws: 5 falhas de DEX_SELL
         every {
-            hedged.executePairHedgedTrade(any(), eq(TradeDirection.DEX_SELL), any(), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), eq(TradeDirection.DEX_SELL), any(), any(), any(), any(), any(), any(), any(), any(), any())
         } throws RuntimeException("Simulated DEX_SELL revert")
 
         repeat(5) { engine.evaluate() }
@@ -486,7 +486,7 @@ class ArbEngineInvariantTest {
         every { poolReader.fetchDexPrice(any()) } returns BigDecimal("4.50")
 
         every {
-            hedged.executePairHedgedTrade(any(), eq(TradeDirection.DEX_BUY), any(), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), eq(TradeDirection.DEX_BUY), any(), any(), any(), any(), any(), any(), any(), any(), any())
         } returns HedgeResult(
             success = true, dexTxHash = "0xbuy", cexOrderId = "buy123",
             netProfitUsd = BigDecimal("0.50"),
@@ -498,7 +498,7 @@ class ArbEngineInvariantTest {
 
         // DEX_BUY deve ter sido executado — circuit breaker de DEX_SELL não contaminou DEX_BUY
         verify(exactly = 1) {
-            hedged.executePairHedgedTrade(any(), eq(TradeDirection.DEX_BUY), any(), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), eq(TradeDirection.DEX_BUY), any(), any(), any(), any(), any(), any(), any(), any(), any())
         }
     }
 
@@ -535,7 +535,7 @@ class ArbEngineInvariantTest {
         }
         every { poolReader.fetchDexPrice(any()) } returns BigDecimal("4.60")
         every {
-            hedged.executePairHedgedTrade(any(), eq(TradeDirection.DEX_SELL), any(), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), eq(TradeDirection.DEX_SELL), any(), any(), any(), any(), any(), any(), any(), any(), any())
         } throws RuntimeException("Simulated DEX_SELL revert")
 
         repeat(5) { engine.evaluate() }  // aciona cooldown DEX_SELL
@@ -543,7 +543,7 @@ class ArbEngineInvariantTest {
         // Próximo tick DEX_SELL deve ser bloqueado pelo cooldown direcional
         clearMocks(hedged, answers = false, recordedCalls = true)
         engine.evaluate()
-        verify(exactly = 0) { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
     }
 
     /**
@@ -609,7 +609,7 @@ class ArbEngineInvariantTest {
         every { cexInventory.hasAdequateBalance(any(), any(), any(), any(), any(), any(), any(), any()) } returns false
 
         engineHighBuffer.evaluate()
-        verify(exactly = 0) { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
     }
 
     /**
@@ -641,7 +641,7 @@ class ArbEngineInvariantTest {
 
         val pairConfigSlot = slot<PairConfig>()
         every {
-            hedged.executePairHedgedTrade(capture(pairConfigSlot), any(), any(), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(capture(pairConfigSlot), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
         } returns HedgeResult(success = true, dexTxHash = "0x", cexOrderId = "c1", netProfitUsd = BigDecimal("0.5"))
 
         engine.evaluate()
@@ -793,7 +793,7 @@ class ArbEngineInvariantTest {
         setupPerpBuyScenario()
         buildPerpEngine(fundingRateService).evaluate()
 
-        verify(exactly = 0) { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
     }
 
     /**
@@ -815,7 +815,7 @@ class ArbEngineInvariantTest {
         setupPerpSellScenario()
         buildPerpEngine(fundingRateService).evaluate()
 
-        verify(exactly = 0) { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
     }
 
     /**
@@ -834,13 +834,13 @@ class ArbEngineInvariantTest {
 
         setupPerpSellScenario()
         every {
-            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
         } returns HedgeResult(success = true, dexTxHash = "0x", cexOrderId = "c1", netProfitUsd = BigDecimal("0.5"))
 
         buildPerpEngine(fundingRateService).evaluate()
 
         verify(exactly = 1) {
-            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
         }
     }
 
@@ -860,13 +860,13 @@ class ArbEngineInvariantTest {
 
         setupPerpSellScenario()
         every {
-            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
         } returns HedgeResult(success = true, dexTxHash = "0x", cexOrderId = "c1", netProfitUsd = BigDecimal("0.5"))
 
         buildPerpEngine(fundingRateService).evaluate()
 
         verify(exactly = 1) {
-            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
         }
     }
 
@@ -921,18 +921,18 @@ class ArbEngineInvariantTest {
 
         // 1º trade: retorna prejuízo de $6 (acima do limite de $5)
         every {
-            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
         } returns HedgeResult(success = true, dexTxHash = "0x", cexOrderId = "c1", netProfitUsd = BigDecimal("-6.00"))
         every { hedged.openPerpCount() } returns 0
 
         lossLimitEngine.evaluate()
-        verify(exactly = 1) { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
+        verify(exactly = 1) { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
 
         // 2º evaluate: engine deve estar em cooldown permanente — nenhum trade adicional
         clearMocks(hedged, answers = false, recordedCalls = true)
         every { hedged.openPerpCount() } returns 0
         lossLimitEngine.evaluate()
-        verify(exactly = 0) { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -996,7 +996,7 @@ class ArbEngineInvariantTest {
         perpEngine.evaluate()
 
         // Trade NÃO deve ser executado — limite de PERP atingido
-        verify(exactly = 0) { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
     }
 
     /**
@@ -1089,7 +1089,7 @@ class ArbEngineInvariantTest {
         // Captura os argumentos passados ao hedged.executePairHedgedTrade
         val metricsSlot = slot<com.uniswap.lab.domain.models.TradeMetrics>()
         every {
-            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), capture(metricsSlot), any())
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), capture(metricsSlot), any(), any(), any())
         } returns HedgeResult(success = true, dexTxHash = "0x", cexOrderId = "c1", netProfitUsd = BigDecimal("0.01"))
 
         fundingEngine.evaluate()
@@ -1157,7 +1157,7 @@ class ArbEngineInvariantTest {
         // Simula saldo ETH/base suficiente para não abortar cedo
         every { wallet.getEthBalanceRaw(any()) } returns
             BigDecimal("1.0").multiply(BigDecimal("1e18")).toBigInteger()
-        every { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) } returns
+        every { hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) } returns
             HedgeResult(success = true, dexTxHash = "0x", cexOrderId = "c1", netProfitUsd = BigDecimal("0.5"))
 
         oracleEngine.evaluate()
@@ -1167,9 +1167,10 @@ class ArbEngineInvariantTest {
     }
 
     // ─────────────────────────────────────────────────────────────────────────
-    // Invariante 20 — LIQUIDITY_TTL_MS é 5s (não 30s)
+    // Invariante 20 — LIQUIDITY_TTL_MS é 30s (otimização de RPC)
     //
-    // Garante que dados de liquidez stale (> 5s) são rejeitados.
+    // Liquidez em-range muda apenas quando LPs adicionam/removem posições,
+    // não a cada swap. 30s é seguro e reduz chamadas RPC em 85%.
     // ─────────────────────────────────────────────────────────────────────────
     @Test
     fun `LIQUIDITY_TTL_MS e 5 segundos`() {
@@ -1177,7 +1178,7 @@ class ArbEngineInvariantTest {
         val field = BaseArbEngine::class.java.getDeclaredField("LIQUIDITY_TTL_MS")
         field.isAccessible = true
         val ttl = field.getLong(null)
-        assertThat(ttl).isEqualTo(5_000L)
+        assertThat(ttl).isEqualTo(30_000L)
     }
 
     // ─────────────────────────────────────────────────────────────────────────

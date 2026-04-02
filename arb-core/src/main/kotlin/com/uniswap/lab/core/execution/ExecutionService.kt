@@ -97,7 +97,8 @@ class ExecutionService(
             "115792089237316195423570985008687907853269984665640564039457584007913129639935"
 
         // ── Receipt polling ────────────────────────────────────────────────────
-        private const val RECEIPT_POLL_INTERVAL = 2_000L  // ms
+        private const val RECEIPT_POLL_INITIAL_MS = 500L   // primeiro delay; dobra até cap
+        private const val RECEIPT_POLL_MAX_MS     = 5_000L // cap de backoff
     }
 
     // ─── RPC resilience ───────────────────────────────────────────────────────
@@ -122,15 +123,24 @@ class ExecutionService(
         return null
     }
 
+    /**
+     * Aguarda recibo de [txHash] com backoff exponencial (500 ms → 1 s → 2 s → … → 5 s).
+     * Falha mais rápido em transações genuinamente perdidas sem sacrificar confiabilidade
+     * nas tentativas iniciais.
+     */
     private fun pollReceipt(txHash: String): TransactionReceipt? {
+        var delay = RECEIPT_POLL_INITIAL_MS
         for (attempt in 1..receiptMaxAttempts) {
             val opt = dispatchWeb3j.ethGetTransactionReceipt(txHash).send().transactionReceipt
             if (opt.isPresent) return opt.get()
             log.debug(
-                "TRADE AGUARDANDO RECIBO  txHash={}  tentativa={}/{}",
-                txHash, attempt, receiptMaxAttempts
+                "TRADE AGUARDANDO RECIBO  txHash={}  tentativa={}/{}  próximo={}ms",
+                txHash, attempt, receiptMaxAttempts, delay
             )
-            if (attempt < receiptMaxAttempts) Thread.sleep(RECEIPT_POLL_INTERVAL)
+            if (attempt < receiptMaxAttempts) {
+                Thread.sleep(delay)
+                delay = minOf(delay * 2, RECEIPT_POLL_MAX_MS)
+            }
         }
         return null
     }
@@ -169,6 +179,9 @@ class ExecutionService(
         dexPrice:        BigDecimal,
         expectedMetrics: TradeMetrics? = null,
         slippageOverrideBps: Int? = null,
+        /** sqrtPriceX96 pré-carregado do WebSocket (evita eth_call de getSlot0).
+         *  Quando fornecido e não-nulo, [fetchExecPoolSqrtPrice] é ignorado. */
+        preloadedSqrtPrice: BigInteger? = null,
     ): PairTradeResult {
         val side             = direction.label
         val slippageBps = slippageOverrideBps ?: defaults.slippageBps
@@ -202,14 +215,19 @@ class ExecutionService(
             }.getOrNull()
         } else null
 
-        // ── Pin de bloco (sqrtPrice + simulação no mesmo bloco) ───────────────
+        // ── Pin de bloco para simulação ───────────────────────────────────────
         val simBlock = DefaultBlockParameter.valueOf(
             web3j.ethBlockNumber().send().blockNumber
         )
-        val execSqrtPrice = fetchExecPoolSqrtPrice(pair, simBlock) ?: run {
-            log.warn("[EXEC][{}] Pool de execução vazia ou não inicializada.", pair.id)
-            return PairTradeResult(success = false, revertReason = "Pool não inicializada")
-        }
+
+        // Usa sqrtPriceX96 pré-carregado do WebSocket (zero eth_call) quando disponível;
+        // cai para eth_call de getSlot0 apenas se não fornecido ou se a pool não estiver ativa.
+        val execSqrtPrice = preloadedSqrtPrice?.takeIf { it > BigInteger.ZERO }
+            ?: fetchExecPoolSqrtPrice(pair, simBlock)
+            ?: run {
+                log.warn("[EXEC][{}] Pool de execução vazia ou não inicializada.", pair.id)
+                return PairTradeResult(success = false, revertReason = "Pool não inicializada")
+            }
 
         // ── Calldata ─────────────────────────────────────────────────────────
         val encoded  = txFactory.encodeSwapArgs(

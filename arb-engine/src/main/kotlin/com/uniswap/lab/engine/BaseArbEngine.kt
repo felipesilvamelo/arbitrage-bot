@@ -118,7 +118,7 @@ abstract class BaseArbEngine(
         private val WEI_PER_ETH = BigDecimal("1e18")
         private val HUNDRED     = BigDecimal("100")
 
-        private const val LIQUIDITY_TTL_MS = 5_000L
+        private const val LIQUIDITY_TTL_MS = 30_000L
 
         val DEFAULT_CEX_BALANCE_BUFFER = BigDecimal("1.005")
 
@@ -383,8 +383,16 @@ abstract class BaseArbEngine(
                 baseBalance = resolveBaseForSell(cexExecutionPrice) ?: return
             }
             TradeDirection.DEX_BUY -> {
-                usdcBalance = pairInventory.currentUsdcBalance()
-                if (usdcBalance < pair.minQuoteToBuy) {
+                val isShadowMode = toggleService?.isExecutionEnabled == false
+                usdcBalance = if (isShadowMode) {
+                    // Shadow: saldo fictício — simula o tamanho de trade configurado sem exigir
+                    // USDC real na carteira DEX. Espelha o comportamento de DEX_SELL sintético
+                    // (PerpArbEngine/AltArbEngine retornam ZERO para baseBalance sem bloquear).
+                    pair.tradeSizeUsd ?: cexInventory.snapshot()?.usdBalance ?: BigDecimal("1000")
+                } else {
+                    pairInventory.currentUsdcBalance()
+                }
+                if (!isShadowMode && usdcBalance < pair.minQuoteToBuy) {
                     logStatusIfDue("DEX sem USDC suficiente — saldo: \$${usdcBalance.setScale(2, RoundingMode.DOWN)} (mín: \$${pair.minQuoteToBuy.setScale(2, RoundingMode.HALF_UP)})")
                     return
                 }
@@ -501,6 +509,7 @@ abstract class BaseArbEngine(
         // evaluatePositionLimits() é sobrescrito por PerpArbEngine para verificar o
         // contador atômico openPerpCount — sem I/O, O(1).
         // Para ArbEngine (SPOT), retorna null (sem limite).
+        // Bloqueia shadow mode — é um limite estrutural de risco, não de capital.
         evaluatePositionLimits()?.let { reason ->
             logSkipIfDue("MAX_PERP_POSITIONS", reason)
             return
@@ -510,11 +519,76 @@ abstract class BaseArbEngine(
         // calculateRequiredLeverageBalance() é sobrescrito por PerpArbEngine para
         // validar o buffer 2× USDT (proteção contra liquidação).
         // Para ArbEngine (SPOT), retorna null (sem requisito de leverage).
-        calculateRequiredLeverageBalance(tradeSizeUsd)?.let { reason ->
-            logSkipIfDue("PERP_MARGIN_BUFFER", reason)
+        //
+        // Em shadow mode bypassed — a simulação assume que capital existe.
+        // Em execução real verifica aqui (antes de qualquer RPC) para evitar
+        // chamadas desnecessárias quando margem é insuficiente.
+        if (toggleService?.isExecutionEnabled != false) {
+            calculateRequiredLeverageBalance(tradeSizeUsd)?.let { reason ->
+                logSkipIfDue("PERP_MARGIN_BUFFER", reason)
+                return
+            }
+        }
+
+        // ── Shadow Mode — caminho independente ─────────────────────────────────────
+        // Bypassa checkCexBalance, checkPairTradeBalance e reserveUsdc.
+        // Usa freshDexPrice próprio para auditar a oportunidade sem afetar o
+        // caminho de execução real (que preserva a ordem original dos checks).
+        if (toggleService?.isExecutionEnabled == false) {
+            val freshDexPriceShadow = execution.withRetry("fetchDexPrice.shadow[${pair.id}]") {
+                poolReader.fetchDexPrice(effectivePair)
+            }
+            if (freshDexPriceShadow == null) {
+                log.warn("[{}] Shadow: DEX price indisponível.", pair.id)
+                return
+            }
+            val freshSpreadShadow = when (direction) {
+                TradeDirection.DEX_SELL ->
+                    freshDexPriceShadow.subtract(cexAsk).divide(cexAsk, 8, RoundingMode.HALF_UP)
+                TradeDirection.DEX_BUY  ->
+                    cexBid.subtract(freshDexPriceShadow).divide(freshDexPriceShadow, 8, RoundingMode.HALF_UP)
+            }
+            if (TradeDirection.from(cexMidPrice, freshDexPriceShadow) != direction || freshSpreadShadow <= dynamicFloor) {
+                log.warn("[{}] Shadow: spread expirou {}% → {}% (min={}%)", pair.id,
+                    spread.multiply(HUNDRED).setScale(4, RoundingMode.HALF_UP),
+                    freshSpreadShadow.multiply(HUNDRED).setScale(4, RoundingMode.HALF_UP),
+                    dynamicFloor.multiply(HUNDRED).setScale(4, RoundingMode.HALF_UP))
+                return
+            }
+            log.info(objectMapper.writeValueAsString(TradeEvent(
+                event    = "TRADE_DISPATCHING",
+                stage    = "STRATEGY[SHADOW]",
+                pair     = pair.id,
+                side     = side,
+                sizeBase = effectiveTradeSizeBase.setScale(6, RoundingMode.HALF_UP).toPlainString(),
+                metrics  = expectedMetrics,
+                context  = TradeContext(
+                    wallet            = "Bot",
+                    ethBalanceBefore  = if (pair.baseIsNativeEth) baseBalance.toPlainString() else ethBalance.toPlainString(),
+                    usdcBalanceBefore = if (direction == TradeDirection.DEX_BUY) usdcBalance.toPlainString()
+                                        else pairInventory.currentUsdcBalance().setScale(2, RoundingMode.HALF_UP).toPlainString(),
+                    usdcAllowance     = "N/A",
+                    dexPrice          = freshDexPriceShadow.toPlainString(),
+                    poolFee           = effectivePair.poolFee,
+                    poolTickSpacing   = effectivePair.poolTickSpacing,
+                ),
+            )))
+            hedged.recordShadowEntry(
+                pair              = effectivePair,
+                direction         = direction,
+                amount            = effectiveTradeSizeBase,
+                dexPrice          = freshDexPriceShadow,
+                expectedFillPrice = expectedFillPrice,
+                expectedMetrics   = expectedMetrics,
+                tradeType         = winnerTradeType,
+                exchangeId        = effectiveCexClient.exchangeId()
+            )
+            metrics.recordShadowOpportunity(pair.id)
+            lastTradeTime = System.currentTimeMillis()
             return
         }
 
+        // ── Verificações operacionais de saldo (apenas execução real) ─────────────
         if (!checkCexBalance(direction, effectiveTradeSizeBase, cexAsk, winnerTradeType)) {
             log.warn("[{}] CEX sem saldo suficiente — trade pulado.", pair.id)
             return
@@ -549,6 +623,7 @@ abstract class BaseArbEngine(
                 .add(cexSnapPre?.usdBalance ?: BigDecimal.ZERO)
                 .setScale(4, RoundingMode.HALF_UP)
 
+            // ── Fresh DEX price guard (garante spread ainda válido imediatamente antes da execução) ──
             val freshDexPrice = execution.withRetry("fetchDexPrice.guard[${pair.id}]") {
                 poolReader.fetchDexPrice(effectivePair)
             }
@@ -562,8 +637,7 @@ abstract class BaseArbEngine(
                 TradeDirection.DEX_BUY  ->
                     cexBid.subtract(freshDexPrice).divide(freshDexPrice, 8, RoundingMode.HALF_UP)
             }
-            val freshDirection = TradeDirection.from(cexMidPrice, freshDexPrice)
-            if (freshDirection != direction || freshSpread <= dynamicFloor) {
+            if (TradeDirection.from(cexMidPrice, freshDexPrice) != direction || freshSpread <= dynamicFloor) {
                 log.warn("[{}] Guard: spread expirou {}% → {}% (min={}%)", pair.id,
                     spread.multiply(HUNDRED).setScale(4, RoundingMode.HALF_UP),
                     freshSpread.multiply(HUNDRED).setScale(4, RoundingMode.HALF_UP),
@@ -590,37 +664,22 @@ abstract class BaseArbEngine(
                 ),
             )))
 
-            if (toggleService?.isExecutionEnabled == false) {
-                hedged.recordShadowEntry(
-                    pair              = effectivePair,
-                    direction         = direction,
-                    amount            = effectiveTradeSizeBase,
-                    dexPrice          = freshDexPrice,
-                    expectedFillPrice = expectedFillPrice,
-                    expectedMetrics   = expectedMetrics,
-                    tradeType         = winnerTradeType,
-                    exchangeId        = effectiveCexClient.exchangeId()
-                )
-                metrics.recordShadowOpportunity(pair.id)
-                lastTradeTime = System.currentTimeMillis()
-                return
-            }
-
             metrics.recordTrade(latencyMs)
             lastTradeTime = System.currentTimeMillis()
 
             val hedgeResult = try {
                 hedged.executePairHedgedTrade(
-                    pair              = effectivePair,
-                    direction         = direction,
-                    amount            = effectiveTradeSizeBase,
-                    dexPrice          = freshDexPrice,
-                    cexAsk            = cexAsk,
-                    cexBid            = cexBid,
-                    expectedFillPrice = expectedFillPrice,
-                    expectedMetrics   = expectedMetrics,
-                    cexOverride       = effectiveCexClient,
-                    tradeType         = winnerTradeType,
+                    pair               = effectivePair,
+                    direction          = direction,
+                    amount             = effectiveTradeSizeBase,
+                    dexPrice           = freshDexPrice,
+                    cexAsk             = cexAsk,
+                    cexBid             = cexBid,
+                    expectedFillPrice  = expectedFillPrice,
+                    expectedMetrics    = expectedMetrics,
+                    cexOverride        = effectiveCexClient,
+                    tradeType          = winnerTradeType,
+                    preloadedSqrtPrice = dexFeed.latestSqrtPriceFor(effectivePair),
                 )
             } catch (e: Exception) {
                 log.error(objectMapper.writeValueAsString(TradeEvent(
