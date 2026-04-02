@@ -9,6 +9,7 @@ import com.uniswap.lab.core.config.ArbitrageLoggingConfig
 import com.uniswap.lab.core.execution.ExecutionService
 import com.uniswap.lab.core.execution.HedgeResult
 import com.uniswap.lab.core.execution.HedgedExecutionService
+import com.uniswap.lab.core.execution.DexAdapterRegistry
 import com.uniswap.lab.core.execution.PoolStateReader
 import com.uniswap.lab.core.inventory.PairInventoryService
 import com.uniswap.lab.core.inventory.SharedUsdcReserve
@@ -46,6 +47,7 @@ class ArbEngineHftGuardsInvariantTest {
     // ── Dependências mockadas ──────────────────────────────────────────────────
     private val execution      = mockk<ExecutionService>(relaxed = true)
     private val poolReader     = mockk<PoolStateReader>(relaxed = true)
+    private val dexRegistry   = mockk<DexAdapterRegistry>(relaxed = true)
     private val hedged         = mockk<HedgedExecutionService>(relaxed = true)
     private val cexInventory   = mockk<CexInventoryService>(relaxed = true)
     private val priceFeed      = mockk<OkxPriceFeed>(relaxed = true)
@@ -132,6 +134,7 @@ class ArbEngineHftGuardsInvariantTest {
             pair                    = pair,
             execution               = execution,
             poolReader              = poolReader,
+            dexRegistry             = dexRegistry,
             hedged                  = hedged,
             pairInventory           = inventory,
             cexInventory            = cexInventory,

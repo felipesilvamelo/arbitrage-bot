@@ -9,6 +9,7 @@ import com.uniswap.lab.core.config.ArbitrageLoggingConfig
 import com.uniswap.lab.core.execution.ExecutionService
 import com.uniswap.lab.core.execution.HedgeResult
 import com.uniswap.lab.core.execution.HedgedExecutionService
+import com.uniswap.lab.core.execution.DexAdapterRegistry
 import com.uniswap.lab.core.execution.PoolStateReader
 import com.uniswap.lab.core.inventory.PairInventoryService
 import com.uniswap.lab.core.inventory.SharedUsdcReserve
@@ -35,6 +36,7 @@ class ArbEngineInvariantTest {
 
     private val execution      = mockk<ExecutionService>(relaxed = true)
     private val poolReader     = mockk<PoolStateReader>(relaxed = true)
+    private val dexRegistry   = mockk<DexAdapterRegistry>(relaxed = true)
     private val hedged         = mockk<HedgedExecutionService>(relaxed = true)
     private val cexInventory   = mockk<CexInventoryService>(relaxed = true)
     private val priceFeed      = mockk<OkxPriceFeed>(relaxed = true)
@@ -93,6 +95,7 @@ class ArbEngineInvariantTest {
             pair                    = pair,
             execution               = execution,
             poolReader              = poolReader,
+            dexRegistry             = dexRegistry,
             hedged                  = hedged,
             pairInventory           = pairInventory,
             cexInventory            = cexInventory,
@@ -582,6 +585,7 @@ class ArbEngineInvariantTest {
             pair                    = pairWithHighBuffer,
             execution               = execution,
             poolReader              = poolReader,
+            dexRegistry             = dexRegistry,
             hedged                  = hedged,
             pairInventory           = PairInventoryService(
                 pair       = pairWithHighBuffer,
@@ -678,6 +682,7 @@ class ArbEngineInvariantTest {
                 pair                    = pairWithNullImpact,
                 execution               = execution,
                 poolReader              = poolReader,
+            dexRegistry             = dexRegistry,
                 hedged                  = hedged,
                 pairInventory           = pairInventory,
                 cexInventory            = cexInventory,
@@ -758,6 +763,7 @@ class ArbEngineInvariantTest {
             pair                    = perpPair,
             execution               = execution,
             poolReader              = poolReader,
+            dexRegistry             = dexRegistry,
             hedged                  = hedged,
             pairInventory           = perpInventory,
             cexInventory            = cexInventory,
@@ -882,6 +888,7 @@ class ArbEngineInvariantTest {
             pair                       = pair,
             execution                  = execution,
             poolReader                 = poolReader,
+               dexRegistry                = dexRegistry,
             hedged                     = hedged,
             pairInventory              = pairInventory,
             cexInventory               = cexInventory,
@@ -952,6 +959,7 @@ class ArbEngineInvariantTest {
             pair                       = perpPair,
             execution                  = execution,
             poolReader                 = poolReader,
+               dexRegistry                = dexRegistry,
             hedged                     = hedged,
             pairInventory              = PairInventoryService(
                 pair       = perpPair,
@@ -1055,6 +1063,7 @@ class ArbEngineInvariantTest {
             pair                       = perpPair,
             execution                  = execution,
             poolReader                 = poolReader,
+               dexRegistry                = dexRegistry,
             hedged                     = hedged,
             pairInventory              = pairInventory,
             cexInventory               = cexInventory,
@@ -1124,6 +1133,7 @@ class ArbEngineInvariantTest {
             pair                       = pair,
             execution                  = execution,
             poolReader                 = poolReader,
+               dexRegistry                = dexRegistry,
             hedged                     = hedged,
             pairInventory              = pairInventory,
             cexInventory               = cexInventory,

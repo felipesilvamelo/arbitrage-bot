@@ -148,6 +148,17 @@ data class PairConfig(
     val selfArbThresholdPct: BigDecimal? = null,
 
     /**
+     * Protocolo DEX desta pool.
+     *
+     * Determina qual adapter de execução e leitura de preço será usado pelo DexAdapterRegistry.
+     * Padrão [DexProtocol.UNISWAP_V4] para retrocompatibilidade com todos os pares existentes.
+     *
+     * [DexProtocol.UNISWAP_V3] requer `blockchain.uniswap-v3.enabled=true` no application.yml —
+     * caso contrário o startup falha com mensagem clara antes de qualquer execução.
+     */
+    val dexProtocol: DexProtocol = DexProtocol.UNISWAP_V4,
+
+    /**
      * Multiplicador de margem aplicado na VERIFICAÇÃO de saldo USDT da CEX antes de uma DEX_SELL.
      * Protege contra variação de preço entre a verificação e a execução da ordem.
      *

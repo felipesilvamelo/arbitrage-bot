@@ -14,9 +14,11 @@ import com.uniswap.lab.core.config.ArbitrageDefaults
 import com.uniswap.lab.core.config.ArbitrageLoggingConfig
 import com.uniswap.lab.core.config.ExitEngineProperties
 import com.uniswap.lab.core.config.PairConfigProvider
+import com.uniswap.lab.core.execution.DexAdapterRegistry
 import com.uniswap.lab.core.execution.ExecutionService
 import com.uniswap.lab.core.execution.HedgedExecutionService
 import com.uniswap.lab.core.execution.PoolStateReader
+import com.uniswap.lab.domain.models.DexProtocol
 import com.uniswap.lab.core.inventory.PairInventoryService
 import com.uniswap.lab.core.inventory.SharedUsdcReserve
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
@@ -79,6 +81,7 @@ class PairEngineConfig(
     private val pairProps:      PairConfigProvider,
     private val execution:      ExecutionService,
     private val poolReader:     PoolStateReader,
+    private val dexRegistry:    DexAdapterRegistry,
     private val hedged:         HedgedExecutionService,
     private val cexInventory:   CexInventoryService,
     private val priceFeed:      OkxPriceFeed,
@@ -324,6 +327,7 @@ class PairEngineConfig(
                         pair                       = pair,
                         execution                  = execution,
                         poolReader                 = poolReader,
+                        dexRegistry                = dexRegistry,
                         hedged                     = hedged,
                         pairInventory              = pairInventory,
                         cexInventory               = cexInventory,
@@ -352,6 +356,7 @@ class PairEngineConfig(
                     pair                       = pair,
                     execution                  = execution,
                     poolReader                 = poolReader,
+                    dexRegistry                = dexRegistry,
                     hedged                     = hedged,
                     pairInventory              = pairInventory,
                     cexInventory               = cexInventory,
@@ -378,6 +383,7 @@ class PairEngineConfig(
                     pair                       = pair,
                     execution                  = execution,
                     poolReader                 = poolReader,
+                    dexRegistry                = dexRegistry,
                     hedged                     = hedged,
                     pairInventory              = pairInventory,
                     cexInventory               = cexInventory,
@@ -481,11 +487,31 @@ class PairEngineConfig(
      */
     private fun validateActivePairPools(activePairs: List<PairConfig>) {
         if (activePairs.isEmpty()) return
-        log.info("[MULTI-PAR] Validando pools V4 para {} par(es) ativo(s)...", activePairs.size)
+        log.info("[MULTI-PAR] Validando pools para {} par(es) ativo(s)...", activePairs.size)
 
         val failures = mutableListOf<String>()
 
+        // Guard fail-fast: pares V3 ativos quando blockchain.uniswap-v3.enabled=false
+        val activeProtocols = dexRegistry.activeProtocols()
+        val v3PairsWithoutAdapter = activePairs.filter { it.dexProtocol == DexProtocol.UNISWAP_V3
+            && DexProtocol.UNISWAP_V3 !in activeProtocols }
+        if (v3PairsWithoutAdapter.isNotEmpty()) {
+            throw IllegalStateException(
+                "[MULTI-PAR] ${v3PairsWithoutAdapter.size} par(es) com dex_protocol=UNISWAP_V3 ativo(s), " +
+                "mas blockchain.uniswap-v3.enabled=false. " +
+                "Pares afetados: ${v3PairsWithoutAdapter.map { it.id }}. " +
+                "Defina UNISWAP_V3_ENABLED=true ou desative os pares V3 no banco."
+            )
+        }
+
         for (pair in activePairs) {
+            // Pares V3: roteia descoberta via DexAdapterRegistry
+            if (pair.dexProtocol == DexProtocol.UNISWAP_V3) {
+                validateV3Pool(pair, failures)
+                continue
+            }
+
+            // Pares V4: lógica original via PoolStateReader
             val discovery = try {
                 poolReader.discoverActivePool(pair)
             } catch (e: Exception) {
@@ -588,5 +614,43 @@ class PairEngineConfig(
         log.info("[MULTI-PAR] Verificando aprovações para tokens: {}",
             tokensToApprove.map { it.first })
         wallet.ensureStartupApprovalsForTokens(tokensToApprove)
+    }
+
+    /**
+     * Valida que a pool V3 do par existe on-chain via factory.getPool().
+     * Adiciona falha em [failures] se a pool não for encontrada.
+     */
+    private fun validateV3Pool(pair: PairConfig, failures: MutableList<String>) {
+        log.info("[MULTI-PAR][{}] Validando pool V3 (fee={})...", pair.id, pair.poolFee)
+        val discovery = try {
+            dexRegistry.forPair(pair).discoverPool(pair)
+        } catch (e: Exception) {
+            log.error("[MULTI-PAR][{}] Falha ao consultar factory V3: {}", pair.id, e.message)
+            failures.add("${pair.id}: V3 factory RPC error — ${e.message}")
+            return
+        }
+        when {
+            discovery == null -> {
+                log.error(
+                    "[MULTI-PAR][{}] POOL V3 NÃO ENCONTRADA — fee={} não tem pool ativa na UniswapV3Factory. " +
+                    "Verifique se a pool existe e se o fee tier está correto.",
+                    pair.id, pair.poolFee,
+                )
+                failures.add("${pair.id}: pool V3 ausente para fee=${pair.poolFee}")
+            }
+            discovery.feeTier != pair.poolFee -> {
+                log.info(
+                    "[MULTI-PAR][{}] Pool V3 encontrada em fee tier diferente (configurado={} on-chain={}) — " +
+                    "atualize pool_fee no banco para o valor correto.",
+                    pair.id, pair.poolFee, discovery.feeTier,
+                )
+                failures.add("${pair.id}: pool V3 fee divergente — config=${pair.poolFee} on-chain=${discovery.feeTier}")
+            }
+            else -> log.info(
+                "[MULTI-PAR][{}] Pool V3 OK — fee={}  preço={} USDC",
+                pair.id, discovery.feeTier,
+                discovery.price.setScale(4, RoundingMode.HALF_UP),
+            )
+        }
     }
 }

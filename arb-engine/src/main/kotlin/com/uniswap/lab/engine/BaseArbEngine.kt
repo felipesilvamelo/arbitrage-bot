@@ -9,9 +9,12 @@ import com.uniswap.lab.cex.CexTradeClient
 import com.uniswap.lab.cex.OrderBookDepth
 import com.uniswap.lab.core.config.ArbitrageDefaults
 import com.uniswap.lab.core.config.ArbitrageLoggingConfig
+import com.uniswap.lab.core.execution.DexAdapterRegistry
 import com.uniswap.lab.core.execution.ExecutionService
 import com.uniswap.lab.core.execution.PoolStateReader
 import com.uniswap.lab.core.execution.HedgedExecutionService
+import com.uniswap.lab.domain.dex.PoolPriceOffer
+import com.uniswap.lab.domain.models.DexProtocol
 import com.uniswap.lab.core.inventory.PairInventoryService
 import com.uniswap.lab.cex.CexInventoryService
 import com.uniswap.lab.cex.CexRouter
@@ -57,6 +60,8 @@ abstract class BaseArbEngine(
     val pair:                    PairConfig,
     private val execution:       ExecutionService,
     private val poolReader:      PoolStateReader,
+    /** Registry de adapters DEX — roteia preço, liquidez e saldo por protocolo. */
+    private val dexRegistry:     DexAdapterRegistry,
     protected val hedged:        HedgedExecutionService,
     protected val pairInventory: PairInventoryService,
     protected val cexInventory:  CexInventoryService,
@@ -126,6 +131,53 @@ abstract class BaseArbEngine(
 
         private val CEX_ROUTER = BestBookCexRouter()
     }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Routing DEX por protocolo
+    // ─────────────────────────────────────────────────────────────────────────
+
+    /**
+     * Busca o preço DEX roteando para o adapter correto por [PairConfig.dexProtocol].
+     * V4 usa [PoolStateReader] diretamente; outros protocolos usam [DexAdapterRegistry].
+     */
+    private fun fetchDexPriceForPair(targetPair: PairConfig): BigDecimal? =
+        if (targetPair.dexProtocol == DexProtocol.UNISWAP_V4) poolReader.fetchDexPrice(targetPair)
+        else dexRegistry.forPair(targetPair).fetchPrice(targetPair)
+
+    /**
+     * Busca todas as pools ativas para SOR, roteando por protocolo.
+     */
+    private fun fetchAllActivePricesForPair(targetPair: PairConfig) =
+        if (targetPair.dexProtocol == DexProtocol.UNISWAP_V4)
+            poolReader.fetchAllActivePrices(targetPair).map {
+                com.uniswap.lab.domain.dex.PoolPriceOffer(it.feeTier, it.tickSpacing, it.price)
+            }
+        else dexRegistry.forPair(targetPair).fetchAllActivePrices(targetPair)
+
+    /**
+     * Verifica saldo pré-trade roteando por protocolo.
+     */
+    private fun checkDexBalance(
+        targetPair:     PairConfig,
+        direction:      TradeDirection,
+        amount:         BigDecimal,
+        dexPrice:       BigDecimal,
+        ethBalance:     BigDecimal,
+        preloadedBase:  BigDecimal? = null,
+        preloadedQuote: BigDecimal? = null,
+    ): Boolean =
+        if (targetPair.dexProtocol == DexProtocol.UNISWAP_V4)
+            execution.checkPairTradeBalance(targetPair, direction, amount, dexPrice,
+                ethBalance, preloadedBase, preloadedQuote)
+        else dexRegistry.forPair(targetPair).checkBalance(targetPair, direction, amount,
+            dexPrice, ethBalance, preloadedBase, preloadedQuote)
+
+    /**
+     * Busca liquidez da pool roteando por protocolo.
+     */
+    private fun fetchPoolLiquidityForPair(targetPair: PairConfig): BigInteger? =
+        if (targetPair.dexProtocol == DexProtocol.UNISWAP_V4) poolReader.fetchPoolLiquidity(targetPair)
+        else dexRegistry.forPair(targetPair).fetchLiquidity(targetPair)
 
     // ─────────────────────────────────────────────────────────────────────────
     // Template Method hooks — sobrescritos pelas subclasses especializadas
@@ -296,7 +348,7 @@ abstract class BaseArbEngine(
         val direction: TradeDirection
 
         if (pair.multiFeeEnabled) {
-            val poolOffers = poolReader.fetchAllActivePrices(pair)
+            val poolOffers = fetchAllActivePricesForPair(pair)
             if (poolOffers.isEmpty()) {
                 logSkipIfDue("NO_DEX_PRICE", "nenhuma pool V4 ativa — multi-fee SOR vazio para ${pair.id}")
                 return
@@ -328,7 +380,7 @@ abstract class BaseArbEngine(
                 best.direction.label)
         } else {
             dexPrice  = dexFeed.latestPriceFor(pair)
-                ?: execution.withRetry("fetchDexPrice[${pair.id}]") { poolReader.fetchDexPrice(pair) }
+                ?: execution.withRetry("fetchDexPrice[${pair.id}]") { fetchDexPriceForPair(pair) }
                 ?: run { logSkipIfDue("NO_DEX_PRICE", "preço DEX indisponível — sem dado WebSocket nem RPC"); return }
             direction = TradeDirection.from(cexMidPrice, dexPrice)
         }
@@ -536,7 +588,7 @@ abstract class BaseArbEngine(
         // caminho de execução real (que preserva a ordem original dos checks).
         if (toggleService?.isExecutionEnabled == false) {
             val freshDexPriceShadow = execution.withRetry("fetchDexPrice.shadow[${pair.id}]") {
-                poolReader.fetchDexPrice(effectivePair)
+                fetchDexPriceForPair(effectivePair)
             }
             if (freshDexPriceShadow == null) {
                 log.warn("[{}] Shadow: DEX price indisponível.", pair.id)
@@ -594,8 +646,8 @@ abstract class BaseArbEngine(
             return
         }
 
-        if (!execution.checkPairTradeBalance(
-                pair           = pair,
+        if (!checkDexBalance(
+                targetPair     = pair,
                 direction      = direction,
                 amount         = effectiveTradeSizeBase,
                 dexPrice       = dexPrice,
@@ -625,7 +677,7 @@ abstract class BaseArbEngine(
 
             // ── Fresh DEX price guard (garante spread ainda válido imediatamente antes da execução) ──
             val freshDexPrice = execution.withRetry("fetchDexPrice.guard[${pair.id}]") {
-                poolReader.fetchDexPrice(effectivePair)
+                fetchDexPriceForPair(effectivePair)
             }
             if (freshDexPrice == null) {
                 log.warn("[{}] Guard: DEX price indisponível.", pair.id)
@@ -828,7 +880,7 @@ abstract class BaseArbEngine(
         val now = System.currentTimeMillis()
         if (now - liquidityFetchedAtMs < LIQUIDITY_TTL_MS) return
         try {
-            cachedLiquidity      = poolReader.fetchPoolLiquidity(pair)
+            cachedLiquidity      = fetchPoolLiquidityForPair(pair)
             liquidityFetchedAtMs = now
         } catch (e: Exception) {
             log.debug("[{}] fetchPoolLiquidity falhou (usando cache): {}", pair.id, e.message)

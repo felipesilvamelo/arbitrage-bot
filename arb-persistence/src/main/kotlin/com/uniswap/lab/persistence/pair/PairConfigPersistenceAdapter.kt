@@ -65,6 +65,7 @@ class PairConfigPersistenceAdapter(
             selfArbThresholdPct    = selfArbThresholdPct,
             cexBalanceBufferPct    = cexBalanceBufferPct,
             multiFeeEnabled        = multiFeeEnabled,
+            dexProtocol            = dexProtocol.name,
             updatedAt              = Instant.now(),
             cexConfigs             = cexEntities,
         )

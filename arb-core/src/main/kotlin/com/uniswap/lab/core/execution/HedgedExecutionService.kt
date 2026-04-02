@@ -6,11 +6,13 @@ import com.uniswap.lab.core.event.HedgeClosedEvent
 import com.uniswap.lab.core.event.TradeResultEvent
 import com.uniswap.lab.core.event.TradeStatus
 import com.uniswap.lab.core.monitor.PriceFeed
+import com.uniswap.lab.domain.dex.DexSwapResult
 import com.uniswap.lab.domain.hedge.HedgeEntry
 import com.uniswap.lab.domain.hedge.HedgeEntryId
 import com.uniswap.lab.domain.hedge.HedgeRepository
 import com.uniswap.lab.domain.hedge.HedgeStatus
 import com.uniswap.lab.domain.models.CexTradeType
+import com.uniswap.lab.domain.models.DexProtocol
 import com.uniswap.lab.domain.models.PairConfig
 import com.uniswap.lab.domain.models.TradeDirection
 import com.uniswap.lab.domain.models.TradeMetrics
@@ -48,12 +50,14 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 @Service
 class HedgedExecutionService(
-    private val dex:       ExecutionService,
-    private val cex:       CexTradeClient,
-    private val hedgeRepo: HedgeRepository,
-    private val priceFeed: PriceFeed,
-    private val publisher: ApplicationEventPublisher,
+    private val dex:         ExecutionService,
+    private val cex:         CexTradeClient,
+    private val hedgeRepo:   HedgeRepository,
+    private val priceFeed:   PriceFeed,
+    private val publisher:   ApplicationEventPublisher,
     private val gasPriceOracle: com.uniswap.lab.core.blockchain.GasPriceOracle,
+    /** Registry de adapters DEX — roteia execução por protocolo (V4, V3, etc.). */
+    private val dexRegistry: DexAdapterRegistry,
     @Value("\${blockchain.gas-price-gwei:0.1}")
     private val gasPriceGwei: Double = 0.1,
 ) {
@@ -226,15 +230,8 @@ class HedgedExecutionService(
         // Timeout protegido no nível do OkHttp (callTimeout=45s no BlockchainConfig)
         // + receipt polling com 15 tentativas × 2s = 30s max.
         val dexStart  = System.currentTimeMillis()
-        val dexResult = try {
-            dex.executePairTrade(
-                pair               = pair,
-                direction          = direction,
-                amount             = amount,
-                dexPrice           = dexPrice,
-                expectedMetrics    = expectedMetrics,
-                preloadedSqrtPrice = preloadedSqrtPrice,
-            )
+        val dexResult: DexSwapResult = try {
+            executeDexLeg(pair, direction, amount, dexPrice, expectedMetrics, preloadedSqrtPrice)
         } catch (e: Exception) {
             log.error("[HEDGE][{}] DEX leg exception: {}", pair.id, e.message, e)
             hedgeRepo.deleteById(pendingEntry.id)
@@ -574,13 +571,8 @@ class HedgedExecutionService(
 
         // ── Perna DEX (saída) ─────────────────────────────────────────────────
         val dexStart  = System.currentTimeMillis()
-        val dexResult = try {
-            dex.executePairTrade(
-                pair      = pair,
-                direction = exitDirection,
-                amount    = sizeToClose,
-                dexPrice  = exitDexPrice,
-            )
+        val dexResult: DexSwapResult = try {
+            executeDexLeg(pair, exitDirection, sizeToClose, exitDexPrice)
         } catch (e: Exception) {
             log.error("[HEDGE-EXIT][{}] DEX de saída falhou: {}", entry.pair, e.message, e)
             return HedgeCloseResult(
@@ -753,6 +745,52 @@ class HedgedExecutionService(
         log.error("[HEDGE][{}] CEX esgotada após {} retries — SPLIT FILL iminente.",
             pair.id, CEX_RETRY_COUNT)
         return null
+    }
+
+    // ─── Routing DEX por protocolo ────────────────────────────────────────────
+
+    /**
+     * Roteia a execução DEX para o adapter correto com base em [PairConfig.dexProtocol].
+     *
+     * - [DexProtocol.UNISWAP_V4]: delega ao [ExecutionService] legado, preservando a otimização
+     *   de [preloadedSqrtPrice] (evita um eth_call de getSlot0 por trade).
+     * - Outros protocolos: delega ao [DexAdapterRegistry] → adapter específico.
+     *
+     * Retorna [DexSwapResult] unificado para que o caller não precise distinguir protocolos.
+     */
+    private fun executeDexLeg(
+        pair:               PairConfig,
+        direction:          TradeDirection,
+        amount:             BigDecimal,
+        dexPrice:           BigDecimal,
+        expectedMetrics:    TradeMetrics?  = null,
+        preloadedSqrtPrice: BigInteger?    = null,
+    ): DexSwapResult {
+        return if (pair.dexProtocol == DexProtocol.UNISWAP_V4) {
+            val r = dex.executePairTrade(
+                pair               = pair,
+                direction          = direction,
+                amount             = amount,
+                dexPrice           = dexPrice,
+                expectedMetrics    = expectedMetrics,
+                preloadedSqrtPrice = preloadedSqrtPrice,
+            )
+            DexSwapResult(
+                success            = r.success,
+                txHash             = r.txHash,
+                revertReason       = r.revertReason,
+                gasUsed            = r.gasUsed,
+                actualOutputAmount = r.actualOutputAmount,
+            )
+        } else {
+            dexRegistry.forPair(pair).executeSwap(
+                pair                = pair,
+                direction           = direction,
+                amount              = amount,
+                dexPrice            = dexPrice,
+                slippageOverrideBps = null,
+            )
+        }
     }
 }
 

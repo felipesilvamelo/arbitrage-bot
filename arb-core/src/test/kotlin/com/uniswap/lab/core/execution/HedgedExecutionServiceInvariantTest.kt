@@ -79,6 +79,7 @@ class HedgedExecutionServiceInvariantTest {
             priceFeed      = priceFeed,
             publisher      = publisher,
             gasPriceOracle = gasOracle,
+            dexRegistry    = mockk(relaxed = true),
         )
         every { cex.exchangeId() } returns "OKX"
         every { hedgeRepo.save(any()) } returns mockHedgeEntry
