@@ -88,12 +88,85 @@ graph TD
     APP --> CEX[arb-cex\nOkxTradeClient\nBinanceTradeClient\nCexFundingRateService\nFundingFeeAccumulatorService]
     APP --> PER[arb-persistence\nFlyway migrations\nJPA entities]
     ENG --> CEX
-    ENG --> CORE[arb-core\nHedgedExecutionService\nExecutionService\nGasPriceOracle\nNonceManager\nPairInventoryService\nSharedUsdcReserve]
-    ENG --> DOM[arb-domain\nPairConfig\nCexExchangeConfig\nTradeDirection]
+    ENG --> CORE[arb-core\nHedgedExecutionService\nExecutionService\nDexAdapterRegistry\nUniswapV4DexAdapter\nUniswapV3DexAdapter\nGasPriceOracle\nNonceManager]
+    ENG --> DOM[arb-domain\nPairConfig · DexProtocol\nDexSwapPort · DexSwapResult\nCexExchangeConfig · TradeDirection]
     CEX --> DOM
     CORE --> DOM
     MON[arb-monitor\nOkxPriceFeed\nUniswapDexPriceFeed] --> DOM
     ENG --> MON
+```
+
+---
+
+## Arquitetura DEX Multi-Protocol
+
+O bot suporta múltiplos protocolos DEX através do padrão **Port & Adapter** (Arquitetura Hexagonal).
+Cada protocolo DEX é um bean Spring isolado que implementa `DexSwapPort`.
+O `DexAdapterRegistry` roteia automaticamente cada par para o adapter correto sem modificar os engines.
+
+```mermaid
+flowchart TD
+    AE[ArbEngine / AltArbEngine / PerpArbEngine]
+    HES[HedgedExecutionService]
+    BAE[BaseArbEngine.fetchDexPriceForPair\ncheckDexBalance · fetchPoolLiquidity]
+
+    AE --> BAE
+    BAE --> REG[DexAdapterRegistry\n.forPair pair]
+    HES --> |executeDexLeg| REG
+
+    REG --> |UNISWAP_V4| V4[UniswapV4DexAdapter\ndelega ExecutionService\n+ PoolStateReader]
+    REG --> |UNISWAP_V3| V3[UniswapV3DexAdapter\nSwapRouter02.exactInputSingle\nslot0 direto no pool]
+    REG --> |AERODROME 🔜| AER[AerodromeDexAdapter\nAerodromeRouter.swapExactTokensForTokens\ngetAmountOut para price]
+
+    V4 --> ES[ExecutionService\nexecutePairTrade\npreloadedSqrtPrice ✓]
+    V4 --> PSR[PoolStateReader\nfetchDexPrice]
+    V3 --> RPC[Web3j RPC\nSwapRouter02 0x2626664c\nFactory 0x33128a8f]
+    AER -.-> RPC2[Web3j RPC\nAerodromeRouter\nVelodrome V2 compatible]
+```
+
+### Invariantes da Arquitetura DEX
+
+| Invariante | Implementação |
+|---|---|
+| **Zero Legging Risk** | CEX só é chamada após `DexSwapResult.success == true` — router não muda esse contrato |
+| **Zero Fee Leakage** | `actualOutputAmount` é calculado via delta de saldo on-chain, não pelo `amount` teórico |
+| **ETH nativo no V3** | `UniswapV3DexAdapter` retorna `DexSwapResult(success=false)` — falha segura, sem exceção no hot-path |
+| **Fail-fast no boot** | `PairEngineConfig` rejeita boot se par usa `UNISWAP_V3` e `uniswap-v3.enabled=false` |
+| **preloadedSqrtPrice** | Otimização V4 preservada — `executeDexLeg()` passa o parâmetro diretamente via `ExecutionService` |
+| **Extensibilidade zero-friction** | Novo protocolo = novo bean `: DexSwapPort`; registry auto-descobre; zero mudança nos engines |
+
+---
+
+## Roadmap — Aerodrome Finance
+
+O próximo adapter planejado é o **Aerodrome Finance** — AMM nativo da Base com o maior TVL da rede.
+
+### Diferenças em relação ao V3 que exigem adapter próprio
+
+| Aspecto | Uniswap V3 | Aerodrome V2 (Volatile) | Aerodrome CL (Concentrated) |
+|---|---|---|---|
+| Router | SwapRouter02 | AerodromeRouter | AerodromeRouter (CL) |
+| Função de swap | `exactInputSingle(struct)` | `swapExactTokensForTokens(amounts, routes[])` | `exactInputSingle(struct)` similar V3 |
+| ABI selector | `0x04e45aaf` | diferente | diferente |
+| Precificação | `slot0()` direto no pool | `getAmountOut(amount, tokenIn, stable, factory)` no router | `slot0()` no pool CL |
+| Pool discovery | `factory.getPool(tA, tB, fee)` | `factory.getPool(tA, tB, stable)` | `factory.getPool(tA, tB, tickSpacing)` |
+| Fee tier | `uint24 fee` (100/500/3000/10000) | 0.02% (volatile) / 0.01% (stable) — fixo por pool | variável |
+
+### Impacto no código
+
+```kotlin
+// Apenas isso é necessário para suportar Aerodrome:
+@Bean
+@ConditionalOnProperty("blockchain.aerodrome.enabled", havingValue = "true")
+fun aerodromeDexAdapter(...): AerodromeDexAdapter = AerodromeDexAdapter(...)
+
+// DexAdapterRegistry registra automaticamente
+// BaseArbEngine, HedgedExecutionService — zero mudança
+```
+
+```sql
+-- Ativar um par em Aerodrome
+UPDATE pair_configs SET dex_protocol = 'AERODROME' WHERE id = 'USDC/USDbC';
 ```
 
 ---
