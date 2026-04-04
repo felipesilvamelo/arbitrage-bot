@@ -294,6 +294,7 @@ abstract class BaseArbEngine(
         var effectivePair: PairConfig = pair
         val dexPrice: BigDecimal
         val direction: TradeDirection
+        var dexPriceFromRpc = false
 
         if (pair.multiFeeEnabled) {
             val poolOffers = poolReader.fetchAllActivePrices(pair)
@@ -327,9 +328,13 @@ abstract class BaseArbEngine(
                 best.netSpread.multiply(BigDecimal("100")).setScale(4, RoundingMode.HALF_UP),
                 best.direction.label)
         } else {
-            dexPrice  = dexFeed.latestPriceFor(pair)
+            // dexPriceFromRpc=true quando WebSocket está stale e o preço veio de eth_call
+            // getSlot0. Nesse caso, o shadow path reutiliza o mesmo valor sem novo RPC.
+            val wsDexPrice = dexFeed.latestPriceFor(pair)
+            dexPrice = wsDexPrice
                 ?: execution.withRetry("fetchDexPrice[${pair.id}]") { poolReader.fetchDexPrice(pair) }
                 ?: run { logSkipIfDue("NO_DEX_PRICE", "preço DEX indisponível — sem dado WebSocket nem RPC"); return }
+            dexPriceFromRpc = wsDexPrice == null
             direction = TradeDirection.from(cexMidPrice, dexPrice)
         }
 
@@ -535,7 +540,12 @@ abstract class BaseArbEngine(
         // Usa freshDexPrice próprio para auditar a oportunidade sem afetar o
         // caminho de execução real (que preserva a ordem original dos checks).
         if (toggleService?.isExecutionEnabled == false) {
-            val freshDexPriceShadow = execution.withRetry("fetchDexPrice.shadow[${pair.id}]") {
+            // Se dexPrice já veio de RPC (WebSocket stale), reutiliza diretamente —
+            // uma segunda chamada getSlot0 retornaria o mesmo sqrtPriceX96 on-chain
+            // e dobraria a latência sem benefício. Só refetch quando o preço inicial
+            // veio do cache WebSocket (pode ter envelhecido durante a avaliação).
+            val freshDexPriceShadow = if (dexPriceFromRpc) dexPrice
+            else execution.withRetry("fetchDexPrice.shadow[${pair.id}]") {
                 poolReader.fetchDexPrice(effectivePair)
             }
             if (freshDexPriceShadow == null) {
