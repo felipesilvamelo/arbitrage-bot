@@ -72,6 +72,7 @@ O projeto é dividido em módulos Gradle para garantir separação de responsabi
 | Banco de dados | PostgreSQL | 16 | Persistência de trades |
 | Feature Flags | ConfigCat | 9.4.2 | Shadow Mode e Kill-switches |
 | Observabilidade | Prometheus + Grafana | — | Métricas e Dashboards |
+| Analytics SQL | Metabase | 0.59+ | Dashboard de validação de estratégia (shadow mode) |
 
 ---
 
@@ -96,7 +97,11 @@ docker compose -f docker/docker-compose.x86.yml up -d
 # ARM64 (Apple Silicon / AWS Graviton)
 docker compose -f docker/docker-compose.arm.yml up -d
 ```
-Serviços: PostgreSQL (`5432`), Prometheus (`9090`), Grafana (`3000`).
+Serviços: PostgreSQL (`5432`), Prometheus (`9090`), Grafana (`3000`), Metabase (`3100`).
+
+> **Metabase** — dashboard SQL de validação de estratégia em shadow mode.
+> Acesse `http://localhost:3100` (credenciais no `.env`: `METABASE_EMAIL` / `METABASE_PASSWORD`).
+> O dashboard cbBTC/USDC (`/dashboard/2`) expõe P&L, basis perp vs DEX, dominância de funding e hold time.
 
 ### 2. Variáveis de Ambiente (`.env`)
 
@@ -132,6 +137,6 @@ Configurado para graceful shutdown (30s) e health probes:
 ---
 
 ## Segurança e Proteção
-- **Shadow Mode**: Valide a estratégia sem risco de capital real (veja [arb-core](arb-core/README.md)).
+- **Shadow Mode**: Valide a estratégia sem risco de capital real (veja [arb-core](arb-core/README.md)). Script de validação SQL: [`docs/cbbtc_strategy_validation.sql`](docs/cbbtc_strategy_validation.sql).
 - **Kill-switch**: Desativação automática após N reverts (veja [arb-engine](arb-engine/README.md)).
 - **Reserva de Gás**: Mantém saldo mínimo de ETH intocável.
