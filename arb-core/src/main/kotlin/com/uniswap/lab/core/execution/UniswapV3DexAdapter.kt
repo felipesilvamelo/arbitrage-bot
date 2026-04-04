@@ -17,7 +17,6 @@ import org.web3j.crypto.Hash
 import org.web3j.crypto.RawTransaction
 import org.web3j.crypto.TransactionEncoder
 import org.web3j.protocol.Web3j
-import org.web3j.protocol.core.DefaultBlockParameter
 import org.web3j.protocol.core.DefaultBlockParameterName
 import org.web3j.protocol.core.methods.request.Transaction
 import org.web3j.utils.Numeric
@@ -159,11 +158,6 @@ class UniswapV3DexAdapter(
             }.getOrNull()
         } else null
 
-        // Pino de bloco — simulação e envio no mesmo bloco
-        val simBlock = DefaultBlockParameter.valueOf(
-            web3j.ethBlockNumber().send().blockNumber
-        )
-
         // Codifica calldata exactInputSingle
         val calldata = encodeExactInputSingle(
             tokenIn          = tokenIn,
@@ -182,7 +176,7 @@ class UniswapV3DexAdapter(
             gasParams.maxFeePerGas, TX_GAS_LIMIT_CAP,
             routerAddress, BigInteger.ZERO, calldata
         )
-        val simResult = web3j.ethCall(simTx, simBlock).send()
+        val simResult = web3j.ethCall(simTx, DefaultBlockParameterName.LATEST).send()
         if (simResult.hasError() || isRevertData(simResult.value)) {
             val reason = decodeRevertReason(simResult)
             log.warn("[V3][{}] Simulação reverteu: {}", pair.id, reason)
