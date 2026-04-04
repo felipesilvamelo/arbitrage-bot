@@ -104,6 +104,11 @@ abstract class BaseArbEngine(
     @Volatile private var cachedLiquidity:      BigInteger? = null
     @Volatile private var liquidityFetchedAtMs: Long        = 0L
 
+    // Cache do preço DEX obtido via RPC (fallback quando WebSocket está stale).
+    // Evita um eth_call getSlot0 por tick em pools de baixa atividade on-chain.
+    @Volatile private var cachedRpcDexPrice:      BigDecimal? = null
+    @Volatile private var rpcDexPriceFetchedAtMs: Long        = 0L
+
     private val fallbackGasPrice: BigInteger =
         BigDecimal(gasPriceGwei.toString()).multiply(BigDecimal("1000000000")).toBigInteger()
 
@@ -118,7 +123,11 @@ abstract class BaseArbEngine(
         private val WEI_PER_ETH = BigDecimal("1e18")
         private val HUNDRED     = BigDecimal("100")
 
-        private const val LIQUIDITY_TTL_MS = 30_000L
+        private const val LIQUIDITY_TTL_MS      = 30_000L
+        // Tempo máximo de reuso do preço DEX obtido via RPC.
+        // Pools com WebSocket stale (poucos swaps on-chain) fariam um eth_call por tick;
+        // o cache elimina chamadas redundantes em ticks consecutivos.
+        private const val RPC_DEX_PRICE_TTL_MS = 8_000L
 
         val DEFAULT_CEX_BALANCE_BUFFER = BigDecimal("1.005")
 
@@ -331,8 +340,7 @@ abstract class BaseArbEngine(
             // dexPriceFromRpc=true quando WebSocket está stale e o preço veio de eth_call
             // getSlot0. Nesse caso, o shadow path reutiliza o mesmo valor sem novo RPC.
             val wsDexPrice = dexFeed.latestPriceFor(pair)
-            dexPrice = wsDexPrice
-                ?: execution.withRetry("fetchDexPrice[${pair.id}]") { poolReader.fetchDexPrice(pair) }
+            dexPrice = wsDexPrice ?: fetchRpcDexPriceCached()
                 ?: run { logSkipIfDue("NO_DEX_PRICE", "preço DEX indisponível — sem dado WebSocket nem RPC"); return }
             dexPriceFromRpc = wsDexPrice == null
             direction = TradeDirection.from(cexMidPrice, dexPrice)
@@ -832,6 +840,24 @@ abstract class BaseArbEngine(
         if (remaining > BigDecimal.ZERO) return null
 
         return totalCost.divide(tradeSizeBase, 8, RoundingMode.HALF_UP)
+    }
+
+    /**
+     * Retorna o preço DEX via RPC, reutilizando o cache se ainda válido.
+     *
+     * Pools com WebSocket stale (ex: cbBTC/USDC fee=100 com swaps esparsos) causariam
+     * um eth_call getSlot0 a cada tick. O cache de [RPC_DEX_PRICE_TTL_MS] elimina
+     * chamadas redundantes: ticks intermediários reutilizam o último valor sem I/O.
+     */
+    private fun fetchRpcDexPriceCached(): BigDecimal? {
+        val now = System.currentTimeMillis()
+        val cached = cachedRpcDexPrice
+        if (cached != null && (now - rpcDexPriceFetchedAtMs) < RPC_DEX_PRICE_TTL_MS) return cached
+        val fresh = execution.withRetry("fetchDexPrice[${pair.id}]") { poolReader.fetchDexPrice(pair) }
+            ?: return null
+        cachedRpcDexPrice      = fresh
+        rpcDexPriceFetchedAtMs = now
+        return fresh
     }
 
     private fun refreshLiquidityIfStale() {
