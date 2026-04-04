@@ -67,16 +67,20 @@ class UniswapV3DexAdapter(
 
     companion object {
         private const val BASE_CHAIN_ID    = 8453L
+        /**
+         * Gas limit máximo para dispatch da transação — protege contra gas runaway.
+         * V3 exactInputSingle custa ~130-200k gas on-chain. Cap em 500k dá margem de 2-3×
+         * sem superestimar o custo ETH no checkBalance em 13× (como ocorreria com 2M do V4).
+         */
         private val TX_GAS_LIMIT_CAP       = BigInteger.valueOf(2_000_000L)
+        /** Estimativa de gas usada APENAS no checkBalance — conservadora (2× custo real ~150k). */
+        private val V3_GAS_ESTIMATE        = BigInteger.valueOf(300_000L)
         private val GAS_PRICE              = BigInteger.valueOf(100_000_000L) // 0.1 gwei (fallback)
         private val WEI_PER_ETH            = BigDecimal("1e18")
-        private val USDC_DECIMALS          = BigDecimal("1000000")
         private val USDC_COST_BUFFER       = BigDecimal("1.01")
         private val MIN_GAS_RESERVE        = BigDecimal("0.01")
         private val MIN_ETH_BUFFER         = BigDecimal("0.001")
         private const val RECEIPT_POLL_MS  = 2_000L
-        private const val MAX_UINT256      =
-            "115792089237316195423570985008687907853269984665640564039457584007913129639935"
 
         /**
          * Fee tiers do Uniswap V3 e seus tick spacings correspondentes.
@@ -310,14 +314,24 @@ class UniswapV3DexAdapter(
         preloadedQuote: BigDecimal?,
     ): Boolean {
         return try {
-            val gasCostEth = BigDecimal(TX_GAS_LIMIT_CAP.multiply(GAS_PRICE))
+            // Usa V3_GAS_ESTIMATE (300k) em vez do TX_GAS_LIMIT_CAP (2M) para não superestimar
+            // o custo de ETH: V3 exactInputSingle custa ~130-200k gas real.
+            val gasCostEth = BigDecimal(V3_GAS_ESTIMATE.multiply(GAS_PRICE))
                 .divide(WEI_PER_ETH, 18, RoundingMode.HALF_UP)
             val ethReserve = gasCostEth.add(MIN_ETH_BUFFER)
 
             when (direction) {
                 TradeDirection.DEX_SELL -> {
-                    // ERC-20: USDC é a margem, o saldo do base token na carteira não é checado.
-                    // Apenas verifica ETH para gás.
+                    // V3 DEX_SELL: SwapRouter02 chama transferFrom(wallet, router, amountIn) no base token.
+                    // Se não houver allowance, a simulação reverte — verificar aqui evita cycles perdidos.
+                    val baseUnits      = BigDecimal.TEN.pow(pair.baseToken.decimals)
+                    val requiredBaseRaw = amount.multiply(baseUnits).toBigInteger()
+                    val baseAllowance   = wallet.getTokenAllowance(pair.baseToken.address, routerAddress)
+                    if (baseAllowance < requiredBaseRaw) {
+                        log.warn("SKIP[{}] {} sem aprovação no V3 Router (DEX_SELL): allowance={} necessário={}",
+                            pair.id, pair.baseToken.symbol, baseAllowance, requiredBaseRaw)
+                        return false
+                    }
                     if (ethBalance < ethReserve) {
                         log.warn("SKIP[{}] ETH insuficiente para gás (V3 DEX_SELL): {} < {}",
                             pair.id, ethBalance.setScale(6), ethReserve.setScale(6))

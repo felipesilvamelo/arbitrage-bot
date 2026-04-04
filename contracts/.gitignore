@@ -1,0 +1,11 @@
+# Artefatos de build Foundry
+/out/
+/cache/
+
+# Forge dependencies instaladas localmente
+# lib/ é rastreado exceto .gitkeep — submodules são adicionados com 'forge install'
+/lib/forge-std/
+/lib/v4-core/
+
+# Variáveis de ambiente
+.env
