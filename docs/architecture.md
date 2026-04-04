@@ -76,6 +76,7 @@ flowchart LR
     FFA[FundingFeeAccumulatorService] -->|@Scheduled 30min| OKXBILLS[OKX /account/bills type=8]
     FFA -->|acumula accumulated_funding_fees| HJ[hedge_journal PostgreSQL]
     HJ -->|desconta funding fees| EXIT[ExitEngineService — calcExitViability]
+    HJ -->|leitura SQL nativa| MB[Metabase :3100\nDashboard cbBTC/USDC\nP&L · basis · funding · hold time]
 ```
 
 ---

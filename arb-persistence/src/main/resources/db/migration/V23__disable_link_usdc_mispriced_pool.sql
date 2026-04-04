@@ -1,0 +1,31 @@
+-- ──────────────────────────────────────────────────────────────────────────────
+-- V23: Desabilitar LINK/USDC — pool V4 fee=100 desconectado do mercado
+--
+-- Contexto (2026-04):
+--   A V22 desabilitou o multi-fee SOR para LINK/USDC (pool fee=3000 a $19.34).
+--   O pool "correto" fee=100 (tickSpacing=1) foi mantido ativo com dexPrice=$9.0175.
+--
+--   Problema observado em shadow mode (2026-04-03):
+--     - Pool fee=100 ilíquido — raramente recebe swaps on-chain
+--     - Preço DEX preso em $9.0175 enquanto CEX caiu de $8.99 para $8.65 (~4.2%)
+--     - entry_dex_price = exit_dex_price = $9.0175 em 100% dos ~320 trades shadow
+--     - Sinal DEX_SELL constante durante ~5 horas (11:54 → 17:01)
+--     - ~90 trades fechados com PnL 100% negativo: -$0.28 a -$0.97 por trade
+--     - Perda simulada total: ~-$62 USD
+--
+--   Raiz do problema:
+--     Pool fee=100 LINK/USDC na Base não tem liquidez suficiente para manter
+--     o preço atualizado. O WebSocket DEX vai stale em <30s e o fallback RPC
+--     (getSlot0) retorna o preço congelado on-chain — criando spread artificial.
+--     Mesma dinâmica do UNI/USDC (V21), apenas com magnitude menor (~4% vs ~3900%).
+--
+-- Para reabilitar:
+--   Somente após verificar TODAS as condições abaixo:
+--   1. dexPrice retornado pelo fetchDexPrice está dentro de 1% do CEX LINK-USDT
+--   2. Pool recebe swaps frequentes — WebSocket DEX atualiza em <30s
+--   3. Liquidez adequada: GET /api/v1/sizing/LINK%2FUSDC?consecutiveTrades=1
+--      → adequateForTradeSize = true para $100 USD
+--   4. Execute: UPDATE pair_configs SET enabled = true WHERE id = 'LINK/USDC';
+--   5. Reinicie o bot
+-- ──────────────────────────────────────────────────────────────────────────────
+UPDATE pair_configs SET enabled = false WHERE id = 'LINK/USDC';
