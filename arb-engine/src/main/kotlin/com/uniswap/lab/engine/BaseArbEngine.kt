@@ -870,9 +870,17 @@ abstract class BaseArbEngine(
 
             if (vReserve <= BigDecimal.ZERO) return priceImpactFloor
 
-            amountInRaw.divide(vReserve, 8, RoundingMode.HALF_UP)
-                .max(priceImpactFloor)
-                .min(BigDecimal.ONE)
+            val rawImpact = amountInRaw.divide(vReserve, 8, RoundingMode.HALF_UP)
+
+            // Pools com tick_spacing estreito (ex: fee=100/tick=1) distribuem liquidez em
+            // muitos ticks finos. A fórmula de reserva virtual usa apenas o tick ativo,
+            // subestimando a profundidade real do pool e produzindo impactos artificialmente
+            // próximos de 100%. Se o valor calculado excede 10× o floor configurado,
+            // assumimos que é um artefato de tick estreito e usamos o fallback.
+            val singleTickArtifactCap = priceImpactFloor.multiply(BigDecimal("10"))
+            if (rawImpact > singleTickArtifactCap) return priceImpactFloor
+
+            rawImpact.max(priceImpactFloor).min(BigDecimal.ONE)
         } catch (e: Exception) {
             log.debug("[{}] computePriceImpact falhou: {}", pair.id, e.message)
             priceImpactFloor
