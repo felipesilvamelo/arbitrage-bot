@@ -36,8 +36,8 @@ interface HedgeRepository {
         id:             HedgeEntryId,
         exitDexPrice:   BigDecimal,
         exitCexPrice:   BigDecimal,
-        exitGasCostUsd: BigDecimal? = null,
-        netPnlUsd:      BigDecimal? = null,
+        exitGasCostUsd: BigDecimal?,
+        netPnlUsd:      BigDecimal?,
     ): HedgeEntry?
 
     /**
