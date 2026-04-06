@@ -57,10 +57,10 @@ arbitrage:
 
   exchanges:
     okx:
-      enabled: true
+      enabled: ${OKX_ENABLED:false}
       leverage: ${OKX_LEVERAGE:1}
     binance:
-      enabled: ${BINANCE_ENABLED:false}
+      enabled: ${BINANCE_ENABLED:true}
       leverage: ${BINANCE_LEVERAGE:1}
       api-key:    ${BINANCE_API_KEY:}
       secret-key: ${BINANCE_SECRET_KEY:}
@@ -96,7 +96,7 @@ arbitrage:
     slippage-bps: 200
 
   multi-pair:
-    extra-price-feed-products: "BTC-USDT,AERO-USDT-SWAP"
+    extra-price-feed-products: "BTC-USDT,VIRTUAL-USDT-SWAP,AAVE-USDT"
 
 hedge:
   min-dex-eth-reserve: 0.005
