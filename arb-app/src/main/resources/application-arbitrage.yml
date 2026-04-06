@@ -96,7 +96,7 @@ arbitrage:
     slippage-bps: 200
 
   multi-pair:
-    extra-price-feed-products: "BTC-USDT"
+    extra-price-feed-products: "BTC-USDT,AERO-USDT-SWAP"
 
 hedge:
   min-dex-eth-reserve: 0.005
