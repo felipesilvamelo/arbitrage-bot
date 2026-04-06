@@ -606,7 +606,7 @@ abstract class BaseArbEngine(
             // veio do cache WebSocket (pode ter envelhecido durante a avaliação).
             val freshDexPriceShadow = if (dexPriceFromRpc) dexPrice
             else execution.withRetry("fetchDexPrice.shadow[${pair.id}]") {
-                poolReader.fetchDexPrice(effectivePair)
+                fetchDexPriceForPair(effectivePair)
             }
             if (freshDexPriceShadow == null) {
                 log.warn("[{}] Shadow: DEX price indisponível.", pair.id)
@@ -905,7 +905,7 @@ abstract class BaseArbEngine(
         val now = System.currentTimeMillis()
         val cached = cachedRpcDexPrice
         if (cached != null && (now - rpcDexPriceFetchedAtMs) < RPC_DEX_PRICE_TTL_MS) return cached
-        val fresh = execution.withRetry("fetchDexPrice[${pair.id}]") { poolReader.fetchDexPrice(pair) }
+        val fresh = execution.withRetry("fetchDexPrice[${pair.id}]") { fetchDexPriceForPair(pair) }
             ?: return null
         cachedRpcDexPrice      = fresh
         rpcDexPriceFetchedAtMs = now

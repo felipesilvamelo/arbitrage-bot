@@ -4,6 +4,7 @@ import com.uniswap.lab.cex.CexFeeProvider
 import com.uniswap.lab.core.blockchain.GasPriceOracle
 import com.uniswap.lab.core.config.ArbitrageDefaults
 import com.uniswap.lab.core.config.PairConfigProvider
+import com.uniswap.lab.core.execution.DexAdapterRegistry
 import com.uniswap.lab.core.execution.ExecutionService
 import com.uniswap.lab.core.execution.PoolStateReader
 import com.uniswap.lab.core.monitor.PriceFeed
@@ -11,6 +12,8 @@ import com.uniswap.lab.core.startup.CheckResult
 import com.uniswap.lab.core.startup.CheckSeverity
 import com.uniswap.lab.core.startup.PreflightCheck
 import com.uniswap.lab.domain.models.CexTradeType
+import com.uniswap.lab.domain.models.DexProtocol
+import com.uniswap.lab.domain.models.PairConfig
 import org.springframework.stereotype.Component
 import java.math.BigDecimal
 import java.math.RoundingMode
@@ -34,6 +37,7 @@ import java.math.RoundingMode
 class TradeSizeViabilityCheck(
     private val pairProps:      PairConfigProvider,
     private val poolReader:     PoolStateReader,
+    private val dexRegistry:    DexAdapterRegistry,
     private val priceFeed:      PriceFeed,
     private val cexFeeProvider: CexFeeProvider,
     private val defaults:       ArbitrageDefaults,
@@ -59,7 +63,7 @@ class TradeSizeViabilityCheck(
         }
 
         for (pair in pairProps.activePairs()) {
-            val dexPrice = poolReader.fetchDexPrice(pair)
+            val dexPrice = fetchDexPrice(pair)
             val cexPrice = priceFeed.getLatestPriceFor(pair.cexPriceFeedProductId)
 
             if (dexPrice == null || cexPrice == null || dexPrice <= BigDecimal.ZERO || cexPrice <= BigDecimal.ZERO) {
@@ -120,4 +124,9 @@ class TradeSizeViabilityCheck(
     }.getOrElse { ex ->
         CheckResult(name, false, "Falha ao calcular viabilidade: ${ex.message}", CheckSeverity.WARNING)
     }
+
+    /** Roteia busca de preço DEX pelo protocolo configurado no par. */
+    private fun fetchDexPrice(pair: PairConfig): BigDecimal? =
+        if (pair.dexProtocol == DexProtocol.UNISWAP_V4) poolReader.fetchDexPrice(pair)
+        else dexRegistry.forPair(pair).fetchPrice(pair)
 }

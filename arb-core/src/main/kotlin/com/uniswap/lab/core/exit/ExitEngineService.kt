@@ -5,6 +5,7 @@ import com.uniswap.lab.cex.OrderBookDepth
 import com.uniswap.lab.core.blockchain.GasPriceOracle
 import com.uniswap.lab.core.config.ExitEngineProperties
 import com.uniswap.lab.core.config.PairConfigProvider
+import com.uniswap.lab.core.execution.DexAdapterRegistry
 import com.uniswap.lab.core.execution.HedgeCloseResult
 import com.uniswap.lab.core.execution.HedgedExecutionService
 import com.uniswap.lab.core.execution.PoolStateReader
@@ -14,6 +15,7 @@ import com.uniswap.lab.domain.hedge.HedgeEntry
 import com.uniswap.lab.domain.hedge.HedgeRepository
 import com.uniswap.lab.domain.hedge.HedgeStatus
 import com.uniswap.lab.domain.models.CexTradeType
+import com.uniswap.lab.domain.models.DexProtocol
 import com.uniswap.lab.domain.models.PairConfig
 import com.uniswap.lab.domain.models.TradeDirection
 import org.slf4j.LoggerFactory
@@ -48,6 +50,7 @@ class ExitEngineService(
     private val hedgeRepo:          HedgeRepository,
     private val pairConfigProvider: PairConfigProvider,
     private val poolReader:         PoolStateReader,
+    private val dexRegistry:        DexAdapterRegistry,
     private val cexRegistry:        CexClientRegistry,
     private val hedgedExecution:    HedgedExecutionService,
     private val props:              ExitEngineProperties,
@@ -257,7 +260,7 @@ class ExitEngineService(
         val exitDirection = entry.direction.inverse()
 
         val exitDexPrice = try {
-            poolReader.fetchDexPrice(pair)
+            fetchDexPrice(pair)
         } catch (e: Exception) {
             log.debug("[EXIT-ENGINE][{}] Falha ao ler DEX price: {}", entry.pair, e.message)
             null
@@ -355,7 +358,7 @@ class ExitEngineService(
         // --- Fluxo Especial: SHADOW MODE ---
         if (entry.status == HedgeStatus.SHADOW_OPEN) {
             val exitDex = viability?.exitDexPrice
-                ?: runCatching { poolReader.fetchDexPrice(pair) }.getOrNull() ?: return
+                ?: runCatching { fetchDexPrice(pair) }.getOrNull() ?: return
 
             // Tenta obter preço CEX real do book para precisão do ledger.
             // Fallback para DEX apenas como último recurso (loga degradação).
@@ -396,7 +399,7 @@ class ExitEngineService(
         
         // ... rest of the method (real close) ...
         val exitDexPrice    = viability?.exitDexPrice
-            ?: runCatching { poolReader.fetchDexPrice(pair) }.getOrNull()
+            ?: runCatching { fetchDexPrice(pair) }.getOrNull()
             ?: run {
                 log.error("[EXIT-ENGINE][{}] DEX price indisponível para fechar.", entry.pair)
                 hedgeRepo.save(entry.copy(status = HedgeStatus.OPEN))
@@ -455,6 +458,11 @@ class ExitEngineService(
             )
         }
     }
+
+    /** Roteia busca de preço DEX pelo protocolo configurado no par. */
+    private fun fetchDexPrice(pair: PairConfig): BigDecimal? =
+        if (pair.dexProtocol == DexProtocol.UNISWAP_V4) poolReader.fetchDexPrice(pair)
+        else dexRegistry.forPair(pair).fetchPrice(pair)
 }
 
 data class ExitViability(

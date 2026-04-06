@@ -201,6 +201,7 @@ class ExitEngineInvariantTest {
             hedgeRepo          = fakeRepo,
             pairConfigProvider = pairProvider,
             poolReader         = poolReader,
+            dexRegistry        = mockk(relaxed = true),
             cexRegistry        = cexRegistry,
             hedgedExecution    = hedgedService,
             props              = props,
