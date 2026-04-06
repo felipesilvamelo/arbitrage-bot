@@ -380,10 +380,11 @@ class ExitEngineService(
                 entry.pair, reason, shadowPnl)
                 
             hedgeRepo.markClosed(
-                id = entry.id,
-                exitDexPrice = exitDex,
-                exitCexPrice = exitCex,
-                netPnlUsd = shadowPnl
+                id             = entry.id,
+                exitDexPrice   = exitDex,
+                exitCexPrice   = exitCex,
+                exitGasCostUsd = null,
+                netPnlUsd      = shadowPnl,
             )
             return
         }
@@ -439,10 +440,11 @@ class ExitEngineService(
                 entry.pair, reason, finalNetPnl)
 
             hedgeRepo.markClosed(
-                id = entry.id,
-                exitDexPrice = finalExitDexPrice,
-                exitCexPrice = finalExitCexPrice,
-                netPnlUsd = finalNetPnl
+                id             = entry.id,
+                exitDexPrice   = finalExitDexPrice,
+                exitCexPrice   = finalExitCexPrice,
+                exitGasCostUsd = null,
+                netPnlUsd      = finalNetPnl,
             )
 
             telegram.sendTradeNotification(

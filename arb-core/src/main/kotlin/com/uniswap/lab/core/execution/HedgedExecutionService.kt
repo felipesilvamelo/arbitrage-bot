@@ -669,9 +669,11 @@ class HedgedExecutionService(
         val fundingFeesPaid   = entry.accumulatedFundingFees ?: BigDecimal.ZERO
 
         hedgeRepo.markClosed(
-            id           = entry.id,
-            exitDexPrice = exitDexPrice,
-            exitCexPrice = exitCexFillPrice,
+            id             = entry.id,
+            exitDexPrice   = exitDexPrice,
+            exitCexPrice   = exitCexFillPrice,
+            exitGasCostUsd = null,
+            netPnlUsd      = null,
         )
         // Decrementa contador PERP ao fechar posição — O(1), sem I/O
         if (entry.tradeType == com.uniswap.lab.domain.models.CexTradeType.PERP) {
