@@ -395,14 +395,16 @@ class ExitEngineService(
                 entry.pair, reason, shadowPnl,
                 entry.entryCexFeeUsd ?: BigDecimal.ZERO, exitCexFeeEst)
 
-            hedgeRepo.markClosed(
+            // Único save: usa o retorno de markClosed (estado já SHADOW_CLOSED) para evitar
+            // sobrescrever status/netPnlUsd com o objeto `entry` original (stale).
+            val closed = hedgeRepo.markClosed(
                 id             = entry.id,
                 exitDexPrice   = exitDex,
                 exitCexPrice   = exitCex,
                 exitGasCostUsd = null,
                 netPnlUsd      = shadowPnl,
             )
-            hedgeRepo.save(entry.copy(exitCexFeeUsd = exitCexFeeEst))
+            if (closed != null) hedgeRepo.save(closed.copy(exitCexFeeUsd = exitCexFeeEst))
             return
         }
 

@@ -652,9 +652,7 @@ class ExitEngineInvariantTest {
         exitEngine.evaluate()
 
         assertThat(fakeRepo.lastClosedNetPnl).isNotNull
-        assertThat(fakeRepo.lastClosedNetPnl!!).isGreaterThan(BigDecimal.ZERO)
         // dexPnl(200) + cexPnl(-190) = 10.00, menos exitCexFeeEst(0.0005 * 3095 * 1.0 = 1.5475) = 8.4525
-        assertThat(fakeRepo.lastClosedNetPnl!!).isGreaterThan(BigDecimal("8.0"))
-        assertThat(fakeRepo.lastClosedNetPnl!!).isLessThan(BigDecimal("10.0"))
+        assertThat(fakeRepo.lastClosedNetPnl!!).isEqualByComparingTo(BigDecimal("8.4525"))
     }
 }

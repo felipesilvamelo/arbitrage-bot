@@ -359,9 +359,10 @@ class HedgedExecutionService(
 
         // Atualiza journal: filled=true após fill confirmado
         if (cexResult != null && cexResult.filled) {
-            // Converte a fee paga (em quote ou base) para USD usando o fill price
+            // fee OKX já está em quote currency (USDC) — usar diretamente como USD.
+            // Fallback via taker rate × notional quando API retorna zero.
             val entryCexFeeUsd = cexResult.fee
-                .multiply(cexResult.avgFillPrice).setScale(4, RoundingMode.HALF_UP)
+                .setScale(4, RoundingMode.HALF_UP)
                 .takeIf { it > BigDecimal.ZERO }
                 ?: cexFeeProvider.getTakerFeeRate(activeCex.exchangeId())
                     .multiply(cexResult.filledSize.multiply(cexResult.avgFillPrice))
@@ -694,8 +695,10 @@ class HedgedExecutionService(
         }
 
         val exitCexFillPrice  = cexExitResult.avgFillPrice
+        // fee OKX já está em quote currency (USDC) — usar diretamente como USD.
+        // Fallback via taker rate × notional quando API retorna zero.
         val exitCexFeeUsd     = cexExitResult.fee
-            .multiply(exitCexFillPrice).setScale(4, RoundingMode.HALF_UP)
+            .setScale(4, RoundingMode.HALF_UP)
             .takeIf { it > BigDecimal.ZERO }
             ?: cexFeeProvider.getTakerFeeRate(entry.exchangeId)
                 .multiply(cexExitResult.filledSize.multiply(exitCexFillPrice))
@@ -703,27 +706,23 @@ class HedgedExecutionService(
         val totalLatencyMs    = System.currentTimeMillis() - closeStart
         val fundingFeesPaid   = entry.accumulatedFundingFees ?: BigDecimal.ZERO
 
-        // exitGasCostUsd: custo real do gas de saída estimado via oracle
-        val ethPriceUsdExit = priceFeed.getLatestPriceFor("ETH-USDT")
-            ?: if (pair.baseIsNativeEth) exitDexPrice else BigDecimal("2000")
+        // exitGasCostUsd: custo real do gas de saída estimado via oracle.
+        // Fallback para exitDexPrice quando o feed de preço estiver indisponível.
+        val ethPriceUsdExit    = priceFeed.getLatestPriceFor("ETH-USDT") ?: exitDexPrice
         val exitGasCostUsdCalc = BigDecimal(GAS_ESTIMATE.multiply(currentGasPriceWei()))
             .divide(WEI_PER_ETH, 18, RoundingMode.HALF_UP)
             .multiply(ethPriceUsdExit).setScale(4, RoundingMode.HALF_UP)
 
-        hedgeRepo.markClosed(
+        // Único save: usa o retorno de markClosed (estado já CLOSED) para evitar
+        // sobrescrever status/resolvedAt com o objeto `entry` original (stale).
+        val closedEntry = hedgeRepo.markClosed(
             id             = entry.id,
             exitDexPrice   = exitDexPrice,
             exitCexPrice   = exitCexFillPrice,
             exitGasCostUsd = exitGasCostUsdCalc,
             netPnlUsd      = null,  // ExitEngineService calcula e persiste o netPnlUsd final
         )
-        // Persiste exitCexFeeUsd via update adicional ao domain object
-        val closedEntry = hedgeRepo.save(
-            entry.copy(
-                exitCexFeeUsd  = exitCexFeeUsd,
-                exitGasCostUsd = exitGasCostUsdCalc,
-            )
-        )
+        if (closedEntry != null) hedgeRepo.save(closedEntry.copy(exitCexFeeUsd = exitCexFeeUsd))
         // Decrementa contador PERP ao fechar posição — O(1), sem I/O
         if (entry.tradeType == com.uniswap.lab.domain.models.CexTradeType.PERP) {
             openPerpPositions.updateAndGet { maxOf(0, it - 1) }
