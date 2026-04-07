@@ -198,12 +198,14 @@ class ExitEngineService(
         val ageMs = Duration.between(entry.createdAt, Instant.now()).toMillis()
         
         // 1. Hard Timeout Guard
-        val hardMaxAge = props.hardMaxPositionAgeMs
-        if (hardMaxAge != null && ageMs >= hardMaxAge) {
-            log.warn("[EXIT-ENGINE][{}] Posição {} atingiu Hard Timeout ({}ms) — fechando a mercado.",
-                entry.pair, entry.id.value, ageMs)
-            attemptClose(entry, pair, reason = "HARD_MAX_AGE_EXCEEDED")
-            return
+        if (props.timeBasedTimeoutsEnabled) {
+            val hardMaxAge = props.hardMaxPositionAgeMs
+            if (hardMaxAge != null && ageMs >= hardMaxAge) {
+                log.warn("[EXIT-ENGINE][{}] Posição {} atingiu Hard Timeout ({}ms) — fechando a mercado.",
+                    entry.pair, entry.id.value, ageMs)
+                attemptClose(entry, pair, reason = "HARD_MAX_AGE_EXCEEDED")
+                return
+            }
         }
 
         // 2. Dynamic Funding Guard para PERP
@@ -231,18 +233,20 @@ class ExitEngineService(
         val viability = calcExitViability(entry, pair) ?: return
 
         // 3. Avaliação de Lucro (Target) ou Break-Even (Soft Timeout)
-        val softMaxAge = props.softMaxPositionAgeMs
-        val isSoftExpired = softMaxAge != null && ageMs >= softMaxAge
+        if (props.timeBasedTimeoutsEnabled) {
+            val softMaxAge = props.softMaxPositionAgeMs
+            val isSoftExpired = softMaxAge != null && ageMs >= softMaxAge
 
-        if (isSoftExpired && viability.estimatedExitPnl >= BigDecimal.ZERO) {
-            log.info(
-                "[EXIT-ENGINE][{}] Soft Timeout Break-even acionado (idade={}ms): pnl=\${} reverseSpread={}%",
-                entry.pair, ageMs,
-                viability.estimatedExitPnl.setScale(4, RoundingMode.HALF_UP),
-                viability.reverseSpreadPct.multiply(BigDecimal("100")).setScale(4, RoundingMode.HALF_UP),
-            )
-            attemptClose(entry, pair, viability = viability, reason = "SOFT_TIMEOUT_BREAKEVEN")
-            return
+            if (isSoftExpired && viability.estimatedExitPnl >= BigDecimal.ZERO) {
+                log.info(
+                    "[EXIT-ENGINE][{}] Soft Timeout Break-even acionado (idade={}ms): pnl=\${} reverseSpread={}%",
+                    entry.pair, ageMs,
+                    viability.estimatedExitPnl.setScale(4, RoundingMode.HALF_UP),
+                    viability.reverseSpreadPct.multiply(BigDecimal("100")).setScale(4, RoundingMode.HALF_UP),
+                )
+                attemptClose(entry, pair, viability = viability, reason = "SOFT_TIMEOUT_BREAKEVEN")
+                return
+            }
         }
 
         if (viability.estimatedExitPnl >= props.minExitProfitUsd) {
@@ -293,13 +297,9 @@ class ExitEngineService(
                 exitCexPrice.subtract(exitDexPrice).divide(exitDexPrice, 8, RoundingMode.HALF_UP)
         }
 
-        if (exitSpreadPct <= BigDecimal.ZERO) return ExitViability(
-            exitDexPrice         = exitDexPrice,
-            exitCexExpectedPrice = exitCexPrice,
-            reverseSpreadPct     = exitSpreadPct,
-            estimatedExitPnl     = BigDecimal.ZERO.subtract(entry.accumulatedFundingFees ?: BigDecimal.ZERO),
-            exitDirection        = exitDirection,
-        )
+        // Fix: Removed the shortcut that hardcoded `estimatedExitPnl` to 0.00 when `exitSpreadPct <= BigDecimal.ZERO`.
+        // If the spread is negative, we MUST calculate the actual negative PNL so the Exit Engine
+        // can correctly reject unprofitable soft-timeout closures.
 
         val exitSpreadUsd = exitSpreadPct.multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
         // Gas é pago em ETH na Base L2 — usar preço ETH, não preço do token base do par.

@@ -11,6 +11,7 @@ import okhttp3.OkHttpClient
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Qualifier
 import org.springframework.beans.factory.annotation.Value
+import org.springframework.context.annotation.Primary
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean
@@ -51,6 +52,7 @@ class BlockchainConfig {
     fun routerV2Address(): String = routerV2Address
 
     @Bean
+    @Primary
     fun cexTradeClient(objectMapper: ObjectMapper): CexTradeClient {
         // O bot opera exclusivamente em modo hedge (CEX/DEX dual-leg).
         // Credenciais da OKX são obrigatórias — sem elas não há perna CEX.

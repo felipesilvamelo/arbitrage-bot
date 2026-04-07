@@ -154,6 +154,7 @@ class PerpArbEngine(
         productId: String,
         direction: TradeDirection,
         tradeSizeUsd: BigDecimal,
+        defaults: ArbitrageDefaults,
     ): MarginCostResult {
         val fundingRate = fundingRateService.getLatestFundingRate(exchangeId, productId)
             ?: return MarginCostResult(costUsd = BigDecimal.ZERO, skipReason = null)
@@ -164,6 +165,13 @@ class PerpArbEngine(
         }
 
         if (!isFundingAdverse) return MarginCostResult(costUsd = BigDecimal.ZERO, skipReason = null)
+
+        if (defaults.strictFundingEntry && isFundingAdverse) {
+            return MarginCostResult(
+                costUsd = BigDecimal.ZERO,
+                skipReason = "funding rate adverso ($fundingRate) não permitido em strict-funding-entry modo"
+            )
+        }
 
         val fundingCostUsd = fundingRate.abs()
             .multiply(tradeSizeUsd)

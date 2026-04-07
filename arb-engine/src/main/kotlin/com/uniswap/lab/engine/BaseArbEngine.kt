@@ -224,6 +224,7 @@ abstract class BaseArbEngine(
         productId: String,
         direction: TradeDirection,
         tradeSizeUsd: BigDecimal,
+        defaults: ArbitrageDefaults,
     ): MarginCostResult = MarginCostResult(costUsd = BigDecimal.ZERO, skipReason = null)
 
     /**
@@ -535,6 +536,7 @@ abstract class BaseArbEngine(
             productId    = winner.productId,
             direction    = direction,
             tradeSizeUsd = tradeSizeUsd,
+            defaults     = defaults,
         )
         marginResult.skipReason?.let { reason ->
             logSkipIfDue("TOXIC_FUNDING_RATE", reason)

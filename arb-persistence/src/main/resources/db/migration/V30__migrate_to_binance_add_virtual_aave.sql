@@ -59,7 +59,10 @@ SET base_address      = '0x4200000000000000000000000000000000000006',
     enabled           = true
 WHERE id = 'ETH/USDC';
 
+-- DELETE defensivo: V16 já inseriu ETH/USDC|BINANCE (PERP, 0.001). Esta migration
+-- requer max_funding_rate_pct=0.000500 — apaga e recria para garantir o valor correto.
 DELETE FROM pair_cex_configs WHERE pair_id = 'ETH/USDC' AND exchange_id = 'OKX';
+DELETE FROM pair_cex_configs WHERE pair_id = 'ETH/USDC' AND exchange_id = 'BINANCE';
 INSERT INTO pair_cex_configs (pair_id, exchange_id, product_id, trade_type, max_funding_rate_pct)
 VALUES ('ETH/USDC', 'BINANCE', 'ETHUSDT', 'PERP', 0.000500);
 
