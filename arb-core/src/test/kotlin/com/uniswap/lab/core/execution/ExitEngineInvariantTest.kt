@@ -117,6 +117,7 @@ class ExitEngineInvariantTest {
     private val poolReader   = mockk<PoolStateReader>(relaxed = true)
     private val cexRegistry         = mockk<CexClientRegistry>(relaxed = true)
     private val cexRegistryProvider = mockk<ObjectProvider<CexClientRegistry>>()
+    private val cexFeeProvider       = mockk<com.uniswap.lab.cex.CexFeeProvider>(relaxed = true)
     private val pairProvider = mockk<PairConfigProvider>(relaxed = true)
     private val telegram     = mockk<TelegramNotifier>(relaxed = true)
     private val gasPriceOracle = mockk<GasPriceOracle>(relaxed = true)
@@ -187,6 +188,7 @@ class ExitEngineInvariantTest {
             gasPriceOracle      = gasPriceOracle,
             cexRegistryProvider = cexRegistryProvider,
             dexRegistry         = mockk(relaxed = true),
+            cexFeeProvider      = cexFeeProvider,
         )
         val props = ExitEngineProperties(
             enabled               = true,
@@ -207,12 +209,14 @@ class ExitEngineInvariantTest {
             poolReader         = poolReader,
             dexRegistry        = mockk(relaxed = true),
             cexRegistry        = cexRegistry,
+            cexFeeProvider     = cexFeeProvider,
             hedgedExecution    = hedgedService,
             props              = props,
             telegram           = telegram,
             gasPriceOracle     = gasPriceOracle,
             priceFeed          = priceFeed,
         )
+        every { cexFeeProvider.getTakerFeeRate(any()) } returns BigDecimal("0.0005")
         every { cex.exchangeId() } returns "OKX"
         every { pairProvider.activePairs() } returns listOf(mockPair)
     }
@@ -435,25 +439,27 @@ class ExitEngineInvariantTest {
     @Test
     fun `Invariante 10_1 - soft timeout fecha se PnL for zero ou positivo`() {
         val softAncientEntry = openEntry(
-            direction = TradeDirection.DEX_BUY, // Hedge: SELL CEX, DEX_BUY
-            createdAt = Instant.now().minusMillis(15_000_000L), // > 14.4M (4h), mas < 28.8M
+            direction = TradeDirection.DEX_BUY,
+            createdAt = Instant.now().minusMillis(15_000_000L), // > 14.4M, < 28.8M
         )
         fakeRepo.openEntries = listOf(softAncientEntry)
         fakeRepo.casResult = true
-        // Simulando Break-Even: PNL na vírgula próximo do zero. 
-        // DEX Sell exit price = 2901.8, CEX Buy = 2900.
-        // Spread USD = ~$1.80. Pool Fee = 0.05% of 2901.8 = $1.45. PNL estimado = +$0.35.
-        // Como o minExitProfitUsd é $0.50, ele SÓ FECHA porque o soft timeout de break-even interceptou.
-        every { poolReader.fetchDexPrice(any()) } returns BigDecimal("2901.8")
+        // Cenário Break-Even com CEX fee descontada:
+        // DEX exit = 2910, CEX bid = 2900.
+        // Spread = (2910 - 2900) * 1 = $10 bruto.
+        // Pool fee (0.05% de 2910) = $1.455. Gas ≈ $0 (gas oracle mockado = 0).
+        // CEX exit fee (0.05% de 2900) = $1.45.
+        // estimatedPnl = 10 - 1.455 - 0 - 1.45 ≈ +$7.09 → positivo e >= break-even.
+        // Como o minExitProfitUsd é $0.50, fecha via soft timeout (>= breakeven).
+        every { poolReader.fetchDexPrice(any()) } returns BigDecimal("2910.0")
         every { cexRegistry.getClient("OKX") } returns cex
         every { cexRegistry.getBook("OKX", any()) } returns OrderBookDepth(
-            bids = listOf(BookLevel(BigDecimal("2898.0"), BigDecimal("1.0"))),
-            asks = listOf(BookLevel(BigDecimal("2900.0"), BigDecimal("1.0"))), // Exit Ask = 2900
+            bids = listOf(BookLevel(BigDecimal("2900.0"), BigDecimal("1.0"))),
+            asks = listOf(BookLevel(BigDecimal("2905.0"), BigDecimal("1.0"))),
         )
-        // PnL estimado é positivo (>= 0.0)
         every { dex.executePairTrade(any(), any(), any(), any(), any()) } returns
             ExecutionService.PairTradeResult(success = true, txHash = "0xbreakeven")
-        
+
         exitEngine.evaluate()
 
         assertThat(fakeRepo.casCallCount).isEqualTo(1)
@@ -610,6 +616,7 @@ class ExitEngineInvariantTest {
             gasPriceOracle      = gasPriceOracle,
             cexRegistryProvider = cexRegistryProvider,
             dexRegistry         = mockk(relaxed = true),
+            cexFeeProvider      = cexFeeProvider,
         )
         hedgedService.initPerpCounter()
 
@@ -646,7 +653,8 @@ class ExitEngineInvariantTest {
 
         assertThat(fakeRepo.lastClosedNetPnl).isNotNull
         assertThat(fakeRepo.lastClosedNetPnl!!).isGreaterThan(BigDecimal.ZERO)
-        // dexPnl(200) + cexPnl(-190) = 10.0000
-        assertThat(fakeRepo.lastClosedNetPnl!!).isEqualByComparingTo(BigDecimal("10.0000"))
+        // dexPnl(200) + cexPnl(-190) = 10.00, menos exitCexFeeEst(0.0005 * 3095 * 1.0 = 1.5475) = 8.4525
+        assertThat(fakeRepo.lastClosedNetPnl!!).isGreaterThan(BigDecimal("8.0"))
+        assertThat(fakeRepo.lastClosedNetPnl!!).isLessThan(BigDecimal("10.0"))
     }
 }

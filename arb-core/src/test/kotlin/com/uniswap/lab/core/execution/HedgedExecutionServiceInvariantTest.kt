@@ -29,6 +29,7 @@ class HedgedExecutionServiceInvariantTest {
     private val gasOracle = mockk<com.uniswap.lab.core.blockchain.GasPriceOracle>(relaxed = true)
     private val cexRegistry         = mockk<com.uniswap.lab.cex.CexClientRegistry>()
     private val cexRegistryProvider = mockk<ObjectProvider<com.uniswap.lab.cex.CexClientRegistry>>()
+    private val cexFeeProvider       = mockk<com.uniswap.lab.cex.CexFeeProvider>(relaxed = true)
 
     private lateinit var hedgedService: HedgedExecutionService
 
@@ -85,7 +86,9 @@ class HedgedExecutionServiceInvariantTest {
             gasPriceOracle       = gasOracle,
             cexRegistryProvider  = cexRegistryProvider,
             dexRegistry          = mockk(relaxed = true),
+            cexFeeProvider       = cexFeeProvider,
         )
+        every { cexFeeProvider.getTakerFeeRate(any()) } returns java.math.BigDecimal("0.0005")
         every { cex.exchangeId() } returns "OKX"
         every { cexRegistry.getBook(any(), any()) } returns null
         every { hedgeRepo.save(any()) } returns mockHedgeEntry

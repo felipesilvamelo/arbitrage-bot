@@ -1,5 +1,6 @@
 package com.uniswap.lab.core.execution
 
+import com.uniswap.lab.cex.CexFeeProvider
 import com.uniswap.lab.cex.CexOrderResult
 import com.uniswap.lab.cex.CexTradeClient
 import com.uniswap.lab.core.event.HedgeClosedEvent
@@ -64,6 +65,8 @@ class HedgedExecutionService(
     private val cexRegistryProvider: ObjectProvider<com.uniswap.lab.cex.CexClientRegistry>,
     /** Registry de adapters DEX — roteia execução por protocolo (V4, V3, etc.). */
     private val dexRegistry: DexAdapterRegistry,
+    /** Provedor de taxa taker por exchange — usado para contabilizar corretagem CEX no P&L. */
+    private val cexFeeProvider: CexFeeProvider,
     @Value("\${blockchain.gas-price-gwei:0.1}")
     private val gasPriceGwei: Double = 0.1,
 ) {
@@ -86,6 +89,11 @@ class HedgedExecutionService(
         tradeType:         CexTradeType,
         exchangeId:        String
     ): HedgeEntry {
+        // Estima corretagem CEX de entrada para contabilidade do Shadow Mode
+        val takerFeeRate     = cexFeeProvider.getTakerFeeRate(exchangeId)
+        val notionalUsd      = amount.multiply(expectedFillPrice).setScale(4, RoundingMode.HALF_UP)
+        val estEntryCexFeeUsd = takerFeeRate.multiply(notionalUsd).setScale(4, RoundingMode.HALF_UP)
+
         val entry = HedgeEntry(
             id            = HedgeEntryId.generate(),
             pair          = pair.id,
@@ -93,9 +101,9 @@ class HedgedExecutionService(
             cexOrderId    = "SHADOW_ORDER",
             direction     = direction,
             sizeBase      = amount,
-            filled        = true, 
+            filled        = true,
             filledSize    = amount,
-            avgFillPrice  = expectedFillPrice, 
+            avgFillPrice  = expectedFillPrice,
             createdAt     = Instant.now(),
             resolvedAt    = Instant.now(),
             exchangeId    = exchangeId,
@@ -108,9 +116,11 @@ class HedgedExecutionService(
                     raw.toBigDecimalOrNull()
                         ?: run { log.warn("[SHADOW-ENTRY] gasCostUsd inválido: '{}' — registrando null.", raw); null }
                 },
+            entryCexFeeUsd  = estEntryCexFeeUsd,
         )
         val saved = hedgeRepo.save(entry)
-        log.info("[SHADOW-ENTRY][{}] Posição fantasma persistida para acompanhamento: id={}", pair.id, saved.id.value)
+        log.info("[SHADOW-ENTRY][{}] Posição fantasma persistida para acompanhamento: id={} entryCexFeeUsd=\${}",
+            pair.id, saved.id.value, estEntryCexFeeUsd)
         return saved
     }
 
@@ -349,12 +359,22 @@ class HedgedExecutionService(
 
         // Atualiza journal: filled=true após fill confirmado
         if (cexResult != null && cexResult.filled) {
-            hedgeRepo.markResolved(
+            // Converte a fee paga (em quote ou base) para USD usando o fill price
+            val entryCexFeeUsd = cexResult.fee
+                .multiply(cexResult.avgFillPrice).setScale(4, RoundingMode.HALF_UP)
+                .takeIf { it > BigDecimal.ZERO }
+                ?: cexFeeProvider.getTakerFeeRate(activeCex.exchangeId())
+                    .multiply(cexResult.filledSize.multiply(cexResult.avgFillPrice))
+                    .setScale(4, RoundingMode.HALF_UP)
+
+            val entryWithFee = hedgeRepo.markResolved(
                 id           = pendingEntry.id,
                 cexOrderId   = cexResult.orderId,
                 filledSize   = cexResult.filledSize,
                 avgFillPrice = cexResult.avgFillPrice,
-            )
+            )?.copy(entryCexFeeUsd = entryCexFeeUsd)
+            if (entryWithFee != null) hedgeRepo.save(entryWithFee)
+
             // Incrementa contador PERP ao confirmar fill — sem I/O, O(1)
             if (tradeType == com.uniswap.lab.domain.models.CexTradeType.PERP) {
                 openPerpPositions.incrementAndGet()
@@ -674,15 +694,35 @@ class HedgedExecutionService(
         }
 
         val exitCexFillPrice  = cexExitResult.avgFillPrice
+        val exitCexFeeUsd     = cexExitResult.fee
+            .multiply(exitCexFillPrice).setScale(4, RoundingMode.HALF_UP)
+            .takeIf { it > BigDecimal.ZERO }
+            ?: cexFeeProvider.getTakerFeeRate(entry.exchangeId)
+                .multiply(cexExitResult.filledSize.multiply(exitCexFillPrice))
+                .setScale(4, RoundingMode.HALF_UP)
         val totalLatencyMs    = System.currentTimeMillis() - closeStart
         val fundingFeesPaid   = entry.accumulatedFundingFees ?: BigDecimal.ZERO
+
+        // exitGasCostUsd: custo real do gas de saída estimado via oracle
+        val ethPriceUsdExit = priceFeed.getLatestPriceFor("ETH-USDT")
+            ?: if (pair.baseIsNativeEth) exitDexPrice else BigDecimal("2000")
+        val exitGasCostUsdCalc = BigDecimal(GAS_ESTIMATE.multiply(currentGasPriceWei()))
+            .divide(WEI_PER_ETH, 18, RoundingMode.HALF_UP)
+            .multiply(ethPriceUsdExit).setScale(4, RoundingMode.HALF_UP)
 
         hedgeRepo.markClosed(
             id             = entry.id,
             exitDexPrice   = exitDexPrice,
             exitCexPrice   = exitCexFillPrice,
-            exitGasCostUsd = null,
-            netPnlUsd      = null,
+            exitGasCostUsd = exitGasCostUsdCalc,
+            netPnlUsd      = null,  // ExitEngineService calcula e persiste o netPnlUsd final
+        )
+        // Persiste exitCexFeeUsd via update adicional ao domain object
+        val closedEntry = hedgeRepo.save(
+            entry.copy(
+                exitCexFeeUsd  = exitCexFeeUsd,
+                exitGasCostUsd = exitGasCostUsdCalc,
+            )
         )
         // Decrementa contador PERP ao fechar posição — O(1), sem I/O
         if (entry.tradeType == com.uniswap.lab.domain.models.CexTradeType.PERP) {

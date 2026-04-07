@@ -67,6 +67,11 @@ data class HedgeEntry(
     val entryGasCostUsd: BigDecimal? = null,
     val exitGasCostUsd: BigDecimal? = null,
     val netPnlUsd: BigDecimal? = null,
+    // --- Friction Costs: Taker Fees CEX (V21) ---
+    /** Corretagem paga na abertura da posição CEX (em USD). */
+    val entryCexFeeUsd: BigDecimal? = null,
+    /** Corretagem paga no fechamento da posição CEX (em USD). */
+    val exitCexFeeUsd: BigDecimal? = null,
 ) {
     val isPending: Boolean get() = !filled && resolvedAt == null
     val isOpen:    Boolean get() = status == HedgeStatus.OPEN
@@ -95,12 +100,14 @@ data class HedgeEntry(
         exitDexPrice:    BigDecimal,
         exitCexPrice:    BigDecimal,
         exitGasCostUsd:  BigDecimal? = null,
+        exitCexFeeUsd:   BigDecimal? = null,
         netPnlUsd:       BigDecimal? = null,
     ): HedgeEntry = copy(
         status         = if (status == HedgeStatus.SHADOW_OPEN) HedgeStatus.SHADOW_CLOSED else HedgeStatus.CLOSED,
         exitDexPrice   = exitDexPrice,
         exitCexPrice   = exitCexPrice,
         exitGasCostUsd = exitGasCostUsd,
+        exitCexFeeUsd  = exitCexFeeUsd,
         netPnlUsd      = netPnlUsd,
         resolvedAt     = Instant.now(),
     )

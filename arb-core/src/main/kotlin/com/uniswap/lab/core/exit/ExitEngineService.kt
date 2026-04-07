@@ -1,6 +1,7 @@
 package com.uniswap.lab.core.exit
 
 import com.uniswap.lab.cex.CexClientRegistry
+import com.uniswap.lab.cex.CexFeeProvider
 import com.uniswap.lab.cex.OrderBookDepth
 import com.uniswap.lab.core.blockchain.GasPriceOracle
 import com.uniswap.lab.core.config.ExitEngineProperties
@@ -52,6 +53,7 @@ class ExitEngineService(
     private val poolReader:         PoolStateReader,
     private val dexRegistry:        DexAdapterRegistry,
     private val cexRegistry:        CexClientRegistry,
+    private val cexFeeProvider:     CexFeeProvider,
     private val hedgedExecution:    HedgedExecutionService,
     private val props:              ExitEngineProperties,
     private val telegram:           TelegramNotifier,
@@ -311,8 +313,15 @@ class ExitEngineService(
         val poolFeePct    = BigDecimal(pair.poolFee).divide(BigDecimal("1000000"), 8, RoundingMode.HALF_UP)
         val poolFeeUsd    = poolFeePct.multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
         val fundingCost   = entry.accumulatedFundingFees ?: BigDecimal.ZERO
-        val estimatedPnl  = exitSpreadUsd.subtract(gasCostUsd).subtract(poolFeeUsd)
-            .subtract(fundingCost).setScale(4, RoundingMode.HALF_UP)
+        // Taxa CEX de saída estimada para decisão de viabilidade
+        val exitCexFeeEst = cexFeeProvider.getTakerFeeRate(entry.exchangeId)
+            .multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
+        val estimatedPnl  = exitSpreadUsd
+            .subtract(gasCostUsd)
+            .subtract(poolFeeUsd)
+            .subtract(fundingCost)
+            .subtract(exitCexFeeEst)
+            .setScale(4, RoundingMode.HALF_UP)
 
         return ExitViability(
             exitDexPrice         = exitDexPrice,
@@ -324,29 +333,28 @@ class ExitEngineService(
     }
 
     private fun calculateFinalPnl(entry: HedgeEntry, exitDexPrice: BigDecimal, exitCexPrice: BigDecimal, viability: ExitViability?): BigDecimal {
-        val size = entry.filledSize ?: entry.sizeBase
+        val size     = entry.filledSize ?: entry.sizeBase
         val entryDex = entry.entryDexPrice ?: BigDecimal.ZERO
-        val entryCex = entry.avgFillPrice ?: BigDecimal.ZERO
-        
-        // DEX
-        val dexPnl = if (entry.direction == TradeDirection.DEX_BUY) {
+        val entryCex = entry.avgFillPrice  ?: BigDecimal.ZERO
+
+        val dexPnl = if (entry.direction == TradeDirection.DEX_BUY)
             exitDexPrice.subtract(entryDex).multiply(size)
-        } else {
+        else
             entryDex.subtract(exitDexPrice).multiply(size)
-        }
-        
-        // CEX
-        val cexPnl = if (entry.direction == TradeDirection.DEX_BUY) {
+
+        val cexPnl = if (entry.direction == TradeDirection.DEX_BUY)
             entryCex.subtract(exitCexPrice).multiply(size)
-        } else {
+        else
             exitCexPrice.subtract(entryCex).multiply(size)
-        }
-        
-        // Totals
-        return dexPnl.add(cexPnl)
-            .subtract(entry.entryGasCostUsd ?: BigDecimal.ZERO)
-            .subtract(entry.accumulatedFundingFees ?: BigDecimal.ZERO)
-            .setScale(4, RoundingMode.HALF_UP)
+
+        // Todos os friction costs: gass (entrada+saída) + funding + taxas CEX (entrada+saída)
+        val totalFriction = (entry.entryGasCostUsd  ?: BigDecimal.ZERO)
+            .add(entry.exitGasCostUsd              ?: BigDecimal.ZERO)
+            .add(entry.accumulatedFundingFees      ?: BigDecimal.ZERO)
+            .add(entry.entryCexFeeUsd              ?: BigDecimal.ZERO)
+            .add(entry.exitCexFeeUsd               ?: BigDecimal.ZERO)
+
+        return dexPnl.add(cexPnl).subtract(totalFriction).setScale(4, RoundingMode.HALF_UP)
     }
 
     private fun attemptClose(
@@ -360,8 +368,6 @@ class ExitEngineService(
             val exitDex = viability?.exitDexPrice
                 ?: runCatching { fetchDexPrice(pair) }.getOrNull() ?: return
 
-            // Tenta obter preço CEX real do book para precisão do ledger.
-            // Fallback para DEX apenas como último recurso (loga degradação).
             val exitCex = viability?.exitCexExpectedPrice
                 ?: runCatching {
                     val exitDirection = entry.direction.inverse()
@@ -377,11 +383,18 @@ class ExitEngineService(
                     log.warn("[SHADOW-EXIT][{}] CEX price indisponível — usando DEX como proxy (ledger degradado).", entry.pair)
                 }
 
-            val shadowPnl = calculateFinalPnl(entry, exitDex, exitCex, viability)
-            
-            log.info("[SHADOW-EXIT][{}] Simulação de fechamento concluída: reason={} pnl=\${}", 
-                entry.pair, reason, shadowPnl)
-                
+            // Estima fee CEX de saída simulada e injeta no entry para calculateFinalPnl contabilizá-la
+            val sizeToClose   = entry.filledSize ?: entry.sizeBase
+            val exitCexFeeEst = cexFeeProvider.getTakerFeeRate(entry.exchangeId)
+                .multiply(sizeToClose.multiply(exitCex)).setScale(4, RoundingMode.HALF_UP)
+            val entryForCalc  = entry.copy(exitCexFeeUsd = exitCexFeeEst)
+
+            val shadowPnl = calculateFinalPnl(entryForCalc, exitDex, exitCex, viability)
+
+            log.info("[SHADOW-EXIT][{}] Fechamento simulado: reason={} pnl=\${} (entryCexFee=\${} exitCexFeeEst=\${})",
+                entry.pair, reason, shadowPnl,
+                entry.entryCexFeeUsd ?: BigDecimal.ZERO, exitCexFeeEst)
+
             hedgeRepo.markClosed(
                 id             = entry.id,
                 exitDexPrice   = exitDex,
@@ -389,6 +402,7 @@ class ExitEngineService(
                 exitGasCostUsd = null,
                 netPnlUsd      = shadowPnl,
             )
+            hedgeRepo.save(entry.copy(exitCexFeeUsd = exitCexFeeEst))
             return
         }
 

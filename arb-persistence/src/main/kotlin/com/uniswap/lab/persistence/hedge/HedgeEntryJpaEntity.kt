@@ -38,6 +38,9 @@ class HedgeEntryJpaEntity(
     @Column(precision = 18, scale = 8) val entryGasCostUsd: BigDecimal? = null,
     @Column(precision = 18, scale = 8) val exitGasCostUsd: BigDecimal? = null,
     @Column(precision = 18, scale = 8) val netPnlUsd: BigDecimal? = null,
+    // --- Friction Costs V21 ---
+    @Column(precision = 18, scale = 8) val entryCexFeeUsd: BigDecimal? = null,
+    @Column(precision = 18, scale = 8) val exitCexFeeUsd: BigDecimal? = null,
 ) {
     fun toDomain() = HedgeEntry(
         id            = HedgeEntryId(id),
@@ -63,6 +66,8 @@ class HedgeEntryJpaEntity(
         entryGasCostUsd        = entryGasCostUsd,
         exitGasCostUsd         = exitGasCostUsd,
         netPnlUsd              = netPnlUsd,
+        entryCexFeeUsd         = entryCexFeeUsd,
+        exitCexFeeUsd          = exitCexFeeUsd,
     )
 
     companion object {
@@ -88,6 +93,8 @@ class HedgeEntryJpaEntity(
             entryGasCostUsd        = e.entryGasCostUsd,
             exitGasCostUsd         = e.exitGasCostUsd,
             netPnlUsd              = e.netPnlUsd,
+            entryCexFeeUsd         = e.entryCexFeeUsd,
+            exitCexFeeUsd          = e.exitCexFeeUsd,
         )
     }
 }
