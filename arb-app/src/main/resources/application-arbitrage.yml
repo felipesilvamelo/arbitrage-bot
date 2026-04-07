@@ -1,3 +1,9 @@
+# ==============================================================================
+# UNISWAP ARBITRAGE BOT - ARQUIVO PRINCIPAL DE CONFIGURAÇÃO
+# ==============================================================================
+
+# ── 1. BLOCKCHAIN E EXCHANGES DESCENTRALIZADAS (DEX) ────────────────────────
+# Responsável pela comunicação com a rede Base e configurações das piscinas V3 e V4.
 blockchain:
   rpc-url:     ${BASE_RPC_URL:}
   dispatch-rpc-url: ${DISPATCH_RPC_URL:}
@@ -7,55 +13,26 @@ blockchain:
   pool-manager-address: "0x498581ff718922c3f8e6a244956af099b2652b2b"
   gas-price-gwei: 0.1
 
-  # ── Uniswap V3 — toggle independente ────────────────────────────────────────
-  # enabled=false (padrão): UniswapV3DexAdapter NÃO é criado, zero overhead.
-  # enabled=true: ativa o adapter V3; pares com dex_protocol='UNISWAP_V3'
-  #               podem ser habilitados individualmente via pair_configs.enabled.
-  #
-  # IMPORTANTE: par com dex_protocol='UNISWAP_V3' e enabled=true mas este
-  # flag=false causa falha de startup com mensagem clara (fail-fast intencional).
-  #
-  # Variável de ambiente: UNISWAP_V3_ENABLED=true
-  # Endereços: contratos oficiais Uniswap V3 na rede Base (chainId 8453).
+  # Uniswap V3 (Adapter Auxiliar)
+  # Se `enabled` for falso, os motores para esses pares nem serão iniciados.
   uniswap-v3:
     enabled:         ${UNISWAP_V3_ENABLED:false}
     router-address:  "0x2626664c2603336E57B271c5C0b26F421741e481"  # SwapRouter02 Base
     factory-address: "0x33128a8fC17869897dcE68Ed026d694621f6FDfD"  # UniswapV3Factory Base
 
-telegram:
-  bot-token: ${TELEGRAM_BOT_TOKEN:}
-  chat-id:   ${TELEGRAM_CHAT_ID:}
-
+# ── 2. CREDENCIAIS VINTAGE (DEPRECATED: Prefira setar em `arbitrage.exchanges`)
 okx:
   api-key:    ${OKX_API_KEY:}
   secret-key: ${OKX_SECRET_KEY:}
   passphrase: ${OKX_PASSPHRASE:}
 
+# ==============================================================================
+# 3. NÚCLEO DE ARBITRAGEM (ARB-ENGINE)
+# ==============================================================================
 arbitrage:
-  configcat:
-    sdk-key: ${CONFIGCAT_SDK_KEY:}
-    flags:
-      execution_enabled: false
-      spot_enabled: false
-      perp_enabled: true
 
-  exit:
-    enabled: true
-    time-based-timeouts-enabled: false
-    check-interval-ms: 5000
-    min-exit-profit-usd: 0.50
-    soft-max-position-age-ms: 43200000
-    hard-max-position-age-ms: 172800000
-    stale-closing-timeout-ms: 300000
-    daily-loss-limit-usd: ${DAILY_LOSS_LIMIT_USD:500}
-    max-concurrent-perp-positions: ${MAX_CONCURRENT_PERP_POSITIONS:5}
-    perp-funding-guard-pct: ${PERP_FUNDING_GUARD_PCT:0.005}
-
-  orphan-watchdog:
-    check-interval-ms: 60000
-    auto-recovery-enabled: true
-    max-orphan-age-for-recovery-ms: 300000
-
+  # ── 3.1 GESTÃO DE EXCHANGES CENTRALIZADAS (CEX) ───────────────────────────
+  # Define quais corretoras o motor tentará consumir para formar as pernas locais.
   exchanges:
     okx:
       enabled: ${OKX_ENABLED:false}
@@ -66,16 +43,61 @@ arbitrage:
       api-key:    ${BINANCE_API_KEY:}
       secret-key: ${BINANCE_SECRET_KEY:}
 
-  max-consecutive-reverts: 5
-  cooldown-minutes: 5
+  # ── 3.2 FEATURE FLAGS E MODOS DE REDE (KILL-SWITCHES) ──────────────────────
+  # Conexão com o painel ConfigCat para interromper a negociação real no ato sem reiniciar o app.
+  # Quando execution_enabled for false, o bot entra no modo `Shadow Mode` (Monitoramento Fantasma).
+  configcat:
+    sdk-key: ${CONFIGCAT_SDK_KEY:}
+    flags:
+      execution_enabled: false
+      spot_enabled: false
+      perp_enabled: true
+
+  # ── 3.3 DEFAULTS E AUTO-CALIBRAÇÃO (MOTORES DE ENTRADA) ─────────────────────
+  # Regras que definem os limiares matemáticos de viabilidade para o Bot abrir um contrato.
+  defaults:
+    trade-size-factor: 0.30       # Multiplicador natural para definição de tamanhos das ordens
+    min-net-profit-usd: 0.25      # Lucro líquido mínimo em dólar para a abertura não ser rejeitada
+    slippage-bps: 200             # Máxima tolerância a derrapagem nativa de preço DEX
+    strict-funding-entry: true    # Se `true`, recusa entradas instantaneamente caso a CEX tribute fundings (taxa passiva adversa)
+
+  auto-tune:
+    overwrite: false             # Controla calibração da latência de execução no startup
+
+  # Cooldowns essenciais (evita repetições instantâneas)
+  max-consecutive-reverts: 5     # Após 5 falhas no on-chain, o pára e emite erro crítico
+  cooldown-minutes: 5            # Esfriador universal do ativo base pós revézes severos
   cooldown-between-trades-ms: 30000
+
+  # ── 3.4 MOTORES DE SAÍDA E PROTEÇÃO DE POSIÇÃO ABERTA (EXIT ENGINE) ────────
+  # Como nós desmontamos posições de Hedge Ativas?
+  exit:
+    enabled: true                                 # Engine LIGADO
+    time-based-timeouts-enabled: false            # Se FALSE, a posição ignorará os cronômetros `soft/hard` e vai depender do Preço (PnL) e Proteções ativas. Ligar para evitar bagagens velhas.
+    check-interval-ms: 5000                       # Velocidade da checagem (a cada 5 segundos)
+    min-exit-profit-usd: 0.50                     # Fechamento com Lucro-Alvo Secundário Mínimo
+    soft-max-position-age-ms: 43200000            # Se Timeout = True, idade para corte Suave (ex: 12h)
+    hard-max-position-age-ms: 172800000           # Se Timeout = True, idade limite absoluta (ex: 48h)
+    stale-closing-timeout-ms: 300000              
+    daily-loss-limit-usd: ${DAILY_LOSS_LIMIT_USD:500}
+    max-concurrent-perp-positions: ${MAX_CONCURRENT_PERP_POSITIONS:5} # Teto limite de operações curtas. Previne o bot de consumir todo portifólio
+    perp-funding-guard-pct: ${PERP_FUNDING_GUARD_PCT:0.005}
+
+  orphan-watchdog:
+    check-interval-ms: 60000                      # Recuperador silencioso
+    auto-recovery-enabled: true
+    max-orphan-age-for-recovery-ms: 300000
+
+  # ── 3.5 UTILITÁRIOS E OBSERVABILIDADE LIGEIRA ──────────────────────────────
+  multi-pair:
+    extra-price-feed-products: "BTC-USDT,VIRTUAL-USDT-SWAP,AAVE-USDT"
+    
+  tokens:
+    usdc: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
 
   rebalance:
     check-interval-ms: 300000
     trade-cooldown-ms: 600000
-
-  tokens:
-    usdc: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
 
   monitor:
     heartbeat:
@@ -84,21 +106,16 @@ arbitrage:
       log-equity:  true
 
   logging:
-    skip-logs-enabled: true
+    skip-logs-enabled: true                       # Controla emissões verbosas tipo SKIP[NO_MARGIN]
     skip-log-interval-ms: 5000
     status-log-interval-ms: 60000
 
-  auto-tune:
-    overwrite: false
-
-  defaults:
-    trade-size-factor: 0.30
-    min-net-profit-usd: 0.25
-    slippage-bps: 200
-    strict-funding-entry: true
-
-  multi-pair:
-    extra-price-feed-products: "BTC-USDT,VIRTUAL-USDT-SWAP,AAVE-USDT"
+# ==============================================================================
+# 4. INTEGRAÇÕES EXTERNAS E COMUNICAÇÃO LIMITADA
+# ==============================================================================
+telegram:
+  bot-token: ${TELEGRAM_BOT_TOKEN:}
+  chat-id:   ${TELEGRAM_CHAT_ID:}
 
 hedge:
   min-dex-eth-reserve: 0.005

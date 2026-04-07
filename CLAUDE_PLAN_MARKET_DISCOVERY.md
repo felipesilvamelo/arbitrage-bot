@@ -1,0 +1,38 @@
+# Automate Auto-Onboarding & Market Discovery (Bot Caçador)
+
+Este plano documenta o escopo de migração arquitetural para o **Claude Code** executar, criando o serviço "Bot Caçador" que injeta os melhores pares de forma autônoma sem interromper os robôs vivos. É requisitado atenção máxima à separação dos repositórios e eventos.
+
+## Proposed Changes
+
+### 1. arb-cex (Módulo de Integração)
+Para coletar alvos, precisamos consumir formadores de mercado na CEX (Top Performers).
+
+- **Modificar `BinanceTradeClient.kt`**
+  - Adição da API de `/fapi/v1/ticker/24hr` (Tickers das últimas 24H).
+  - Extrair a lista e criar métodos que permitam buscar os *Top N Tokens* ordenados pelo `quoteVolume`, mas que estejam com status TRADING.
+
+### 2. arb-core (Serviços e Domínio)
+O sistema agendado do bot.
+
+- **Nova Feature Flag & Props (Toggle)**
+  - Nas configurações (`application-arbitrage.yml` / `ArbitrageDefaults.kt`), adicione algo como `arbitrage.auto-discovery.enabled: false`. O serviço só rodará e alocará threads/requisições se estiver `true`, garantindo coexistência pacífica e segura.
+  
+- **Novo `MarketDiscoveryJob.kt`**
+  - Criação de um Daemon Spring `@Scheduled` configurado por padrão par rodar a cada **4 horas**.
+  - Este Scheduler deve injetar a nova chamada da Binance (TOP 5 Tokens).
+  - Deve consultar a base de dados (`PairConfigProvider` / `PairConfigPersistencePort`) para checar se a moeda (Ex: "PEPE", "WIF") já se encontra ativada.
+  
+- **Expandir `OnboardNewPairUseCase.kt`**
+  - Modificar o fluxo deste port (ou criar um equivalente automático) para que a persistência insira os pares de descoberta no banco com flag `enabled = true` em vez de salvá-los suspensos.
+
+### 3. arb-app (Eventos e Hot-Reload)
+O motor central do Bot não pode ser forçado a reiniciar ou derrubar Websockets para ler moedas novas do banco.
+
+- **Modificar `PairEngineConfig.kt`**
+  - Isolar/Refatorar o bloco que gera o construtor do `PerpArbEngine` em um laço fechado (Ex: `startTrackingForPair(pair: PairConfig)`).
+  - Implementar um Listener Spring Boot (`@EventListener`). O banco de dados (ou o `MarketDiscoveryJob`) disparará um Evento quando uma moeda sofrer auto-onboarding com sucesso.
+  - O Listener irá chamar `startTrackingForPair`, engatando conexões Websockets novas na `CexClientRegistry` em runtime, entregando aos executores de memória sem afetar pares correntes que não tem relação.
+
+### Detalhamento para Claude:
+- O Bot encontra-se hospedado como uma suíte Multi-Module Gradle. Preste atenção aos `build.gradle.kts` e imports entre módulos (`arb-core` tem visão limpa, porém Spring events correm sob a casca da `@Configuration` no modulo `arb-app`).
+- Priorize logs assertivos (`[HOT-RELOAD]`) ao iniciar os novos Websockets da BinanceOrderBookFeed para os tokens parciais, sem ferir a listagem de objetos globais `activePairs` caso seja iterada concurrentemente.
