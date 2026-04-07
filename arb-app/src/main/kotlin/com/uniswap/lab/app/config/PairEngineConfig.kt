@@ -14,9 +14,12 @@ import com.uniswap.lab.core.config.ArbitrageDefaults
 import com.uniswap.lab.core.config.ArbitrageLoggingConfig
 import com.uniswap.lab.core.config.ExitEngineProperties
 import com.uniswap.lab.core.config.PairConfigProvider
+import com.uniswap.lab.core.config.UniswapV3Properties
+import com.uniswap.lab.core.execution.DexAdapterRegistry
 import com.uniswap.lab.core.execution.ExecutionService
 import com.uniswap.lab.core.execution.HedgedExecutionService
 import com.uniswap.lab.core.execution.PoolStateReader
+import com.uniswap.lab.domain.models.DexProtocol
 import com.uniswap.lab.core.inventory.PairInventoryService
 import com.uniswap.lab.core.inventory.SharedUsdcReserve
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
@@ -79,6 +82,7 @@ class PairEngineConfig(
     private val pairProps:      PairConfigProvider,
     private val execution:      ExecutionService,
     private val poolReader:     PoolStateReader,
+    private val dexRegistry:    DexAdapterRegistry,
     private val hedged:         HedgedExecutionService,
     private val cexInventory:   CexInventoryService,
     private val priceFeed:      OkxPriceFeed,
@@ -99,6 +103,8 @@ class PairEngineConfig(
     private val toggleService: TradingModeToggleService,
     /** Serviço de validação de margem PERP — injetado nos engines PerpArbEngine. */
     private val perpMarginService: PerpMarginService,
+    /** Propriedades do adapter Uniswap V3 — sempre presente mesmo quando v3.enabled=false. */
+    private val v3Props: UniswapV3Properties,
     @Value("\${arbitrage.max-consecutive-reverts:5}")
     private val maxReverts: Int,
     @Value("\${arbitrage.cooldown-minutes:5}")
@@ -324,6 +330,7 @@ class PairEngineConfig(
                         pair                       = pair,
                         execution                  = execution,
                         poolReader                 = poolReader,
+                        dexRegistry                = dexRegistry,
                         hedged                     = hedged,
                         pairInventory              = pairInventory,
                         cexInventory               = cexInventory,
@@ -352,6 +359,7 @@ class PairEngineConfig(
                     pair                       = pair,
                     execution                  = execution,
                     poolReader                 = poolReader,
+                    dexRegistry                = dexRegistry,
                     hedged                     = hedged,
                     pairInventory              = pairInventory,
                     cexInventory               = cexInventory,
@@ -378,6 +386,7 @@ class PairEngineConfig(
                     pair                       = pair,
                     execution                  = execution,
                     poolReader                 = poolReader,
+                    dexRegistry                = dexRegistry,
                     hedged                     = hedged,
                     pairInventory              = pairInventory,
                     cexInventory               = cexInventory,
@@ -481,11 +490,31 @@ class PairEngineConfig(
      */
     private fun validateActivePairPools(activePairs: List<PairConfig>) {
         if (activePairs.isEmpty()) return
-        log.info("[MULTI-PAR] Validando pools V4 para {} par(es) ativo(s)...", activePairs.size)
+        log.info("[MULTI-PAR] Validando pools para {} par(es) ativo(s)...", activePairs.size)
 
         val failures = mutableListOf<String>()
 
+        // Guard fail-fast: pares V3 ativos quando blockchain.uniswap-v3.enabled=false
+        val activeProtocols = dexRegistry.activeProtocols()
+        val v3PairsWithoutAdapter = activePairs.filter { it.dexProtocol == DexProtocol.UNISWAP_V3
+            && DexProtocol.UNISWAP_V3 !in activeProtocols }
+        if (v3PairsWithoutAdapter.isNotEmpty()) {
+            throw IllegalStateException(
+                "[MULTI-PAR] ${v3PairsWithoutAdapter.size} par(es) com dex_protocol=UNISWAP_V3 ativo(s), " +
+                "mas blockchain.uniswap-v3.enabled=false. " +
+                "Pares afetados: ${v3PairsWithoutAdapter.map { it.id }}. " +
+                "Defina UNISWAP_V3_ENABLED=true ou desative os pares V3 no banco."
+            )
+        }
+
         for (pair in activePairs) {
+            // Pares V3: roteia descoberta via DexAdapterRegistry
+            if (pair.dexProtocol == DexProtocol.UNISWAP_V3) {
+                validateV3Pool(pair, failures)
+                continue
+            }
+
+            // Pares V4: lógica original via PoolStateReader
             val discovery = try {
                 poolReader.discoverActivePool(pair)
             } catch (e: Exception) {
@@ -563,6 +592,11 @@ class PairEngineConfig(
     /**
      * Garante aprovação MAX_UINT256 dos tokens base de todos os pares configurados.
      * Executado no startup, antes do primeiro tick de qualquer engine.
+     *
+     * Pares V4: base tokens aprovados no Router V2 (ArbitrageRouterV2).
+     * Pares V3: base tokens + USDC aprovados no SwapRouter02, cujo endereço vem de [v3Props].
+     *   - Base token: necessário para DEX_SELL (SwapRouter02 precisa de transferFrom)
+     *   - USDC: necessário para DEX_BUY (SwapRouter02 precisa de transferFrom de USDC)
      */
     private fun ensureApprovalsForConfiguredPairs(sharedUsdc: SharedUsdcReserve) {
         val allPairs = pairProps.allConfiguredPairs()
@@ -577,16 +611,67 @@ class PairEngineConfig(
             log.warn("[MULTI-PAR] Falha ao inicializar saldo USDC compartilhado: {}", e.message)
         }
 
-        // Tokens base de pares ativos (exceto ETH nativo — não precisa de approve)
-        val tokensToApprove = allPairs
-            .filter { it.enabled && !it.baseIsNativeEth }
+        val enabledNonNative = allPairs.filter { it.enabled && !it.baseIsNativeEth }
+
+        // ── V4: base tokens → Router V2 (ArbitrageRouterV2) ─────────────────────
+        val v4Tokens = enabledNonNative
+            .filter { it.dexProtocol == DexProtocol.UNISWAP_V4 }
             .map { it.baseToken.symbol to it.baseToken.address }
             .distinctBy { it.second }
 
-        if (tokensToApprove.isEmpty()) return
+        if (v4Tokens.isNotEmpty()) {
+            log.info("[MULTI-PAR] Aprovações V4 → RouterV2: {}", v4Tokens.map { it.first })
+            wallet.ensureStartupApprovalsForTokens(v4Tokens)
+        }
 
-        log.info("[MULTI-PAR] Verificando aprovações para tokens: {}",
-            tokensToApprove.map { it.first })
-        wallet.ensureStartupApprovalsForTokens(tokensToApprove)
+        // ── V3: base tokens + USDC → SwapRouter02 ───────────────────────────────
+        val v3Pairs = enabledNonNative.filter { it.dexProtocol == DexProtocol.UNISWAP_V3 }
+        if (v3Pairs.isEmpty()) return
+
+        val usdcAddress = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+        val v3Router    = v3Props.routerAddress
+
+        val v3BaseTokens = v3Pairs
+            .map { it.baseToken.symbol to it.baseToken.address }
+            .distinctBy { it.second }
+        val v3Tokens = (v3BaseTokens + listOf("USDC" to usdcAddress)).distinctBy { it.second }
+
+        log.info("[MULTI-PAR] Aprovações V3 → SwapRouter02 ({}): {}", v3Router, v3Tokens.map { it.first })
+        wallet.ensureStartupApprovalsForTokens(v3Tokens, spenderAddress = v3Router)
+    }
+
+    /**
+     * Valida que a pool V3 do par existe on-chain para o fee tier exato configurado.
+     * Adiciona falha em [failures] se a pool não for encontrada.
+     *
+     * Usa [DexSwapPort.fetchPrice] que internamente chama factory.getPool(tokenA, tokenB, poolFee)
+     * e depois slot0() — valida exatamente o fee tier configurado, sem iterar outros tiers.
+     * Isso evita false-positives quando existem múltiplas pools V3 (ex: fee=100 e fee=500)
+     * para o mesmo par — [discoverPool] retornaria o primeiro encontrado (fee=100), causando
+     * falha de startup por divergência mesmo que a pool fee=500 exista.
+     */
+    private fun validateV3Pool(pair: PairConfig, failures: MutableList<String>) {
+        log.info("[MULTI-PAR][{}] Validando pool V3 (fee={})...", pair.id, pair.poolFee)
+        val price = try {
+            dexRegistry.forPair(pair).fetchPrice(pair)
+        } catch (e: Exception) {
+            log.error("[MULTI-PAR][{}] Falha ao consultar factory V3: {}", pair.id, e.message)
+            failures.add("${pair.id}: V3 factory RPC error — ${e.message}")
+            return
+        }
+        if (price == null) {
+            log.error(
+                "[MULTI-PAR][{}] POOL V3 NÃO ENCONTRADA — fee={} não tem pool ativa na UniswapV3Factory. " +
+                "Verifique se o fee tier e o endereço dos tokens estão corretos.",
+                pair.id, pair.poolFee,
+            )
+            failures.add("${pair.id}: pool V3 ausente para fee=${pair.poolFee}")
+        } else {
+            log.info(
+                "[MULTI-PAR][{}] Pool V3 OK — fee={}  preço={} USDC",
+                pair.id, pair.poolFee,
+                price.setScale(4, RoundingMode.HALF_UP),
+            )
+        }
     }
 }

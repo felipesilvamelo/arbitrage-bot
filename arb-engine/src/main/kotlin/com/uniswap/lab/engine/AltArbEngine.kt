@@ -7,6 +7,7 @@ import com.uniswap.lab.cex.CexFundingRateService
 import com.uniswap.lab.cex.CexInventoryService
 import com.uniswap.lab.core.config.ArbitrageDefaults
 import com.uniswap.lab.core.config.ArbitrageLoggingConfig
+import com.uniswap.lab.core.execution.DexAdapterRegistry
 import com.uniswap.lab.core.execution.ExecutionService
 import com.uniswap.lab.core.execution.HedgedExecutionService
 import com.uniswap.lab.core.execution.PoolStateReader
@@ -40,6 +41,7 @@ class AltArbEngine(
     pair:                    PairConfig,
     execution:               ExecutionService,
     poolReader:              PoolStateReader,
+    dexRegistry:             DexAdapterRegistry,
     hedged:                  HedgedExecutionService,
     pairInventory:           PairInventoryService,
     cexInventory:            CexInventoryService,
@@ -65,6 +67,7 @@ class AltArbEngine(
     pair                       = pair,
     execution                  = execution,
     poolReader                 = poolReader,
+    dexRegistry                = dexRegistry,
     hedged                     = hedged,
     pairInventory              = pairInventory,
     cexInventory               = cexInventory,

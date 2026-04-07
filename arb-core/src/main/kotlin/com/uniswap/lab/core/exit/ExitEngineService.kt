@@ -5,6 +5,7 @@ import com.uniswap.lab.cex.OrderBookDepth
 import com.uniswap.lab.core.blockchain.GasPriceOracle
 import com.uniswap.lab.core.config.ExitEngineProperties
 import com.uniswap.lab.core.config.PairConfigProvider
+import com.uniswap.lab.core.execution.DexAdapterRegistry
 import com.uniswap.lab.core.execution.HedgeCloseResult
 import com.uniswap.lab.core.execution.HedgedExecutionService
 import com.uniswap.lab.core.execution.PoolStateReader
@@ -14,6 +15,7 @@ import com.uniswap.lab.domain.hedge.HedgeEntry
 import com.uniswap.lab.domain.hedge.HedgeRepository
 import com.uniswap.lab.domain.hedge.HedgeStatus
 import com.uniswap.lab.domain.models.CexTradeType
+import com.uniswap.lab.domain.models.DexProtocol
 import com.uniswap.lab.domain.models.PairConfig
 import com.uniswap.lab.domain.models.TradeDirection
 import org.slf4j.LoggerFactory
@@ -48,6 +50,7 @@ class ExitEngineService(
     private val hedgeRepo:          HedgeRepository,
     private val pairConfigProvider: PairConfigProvider,
     private val poolReader:         PoolStateReader,
+    private val dexRegistry:        DexAdapterRegistry,
     private val cexRegistry:        CexClientRegistry,
     private val hedgedExecution:    HedgedExecutionService,
     private val props:              ExitEngineProperties,
@@ -195,12 +198,14 @@ class ExitEngineService(
         val ageMs = Duration.between(entry.createdAt, Instant.now()).toMillis()
         
         // 1. Hard Timeout Guard
-        val hardMaxAge = props.hardMaxPositionAgeMs
-        if (hardMaxAge != null && ageMs >= hardMaxAge) {
-            log.warn("[EXIT-ENGINE][{}] Posição {} atingiu Hard Timeout ({}ms) — fechando a mercado.",
-                entry.pair, entry.id.value, ageMs)
-            attemptClose(entry, pair, reason = "HARD_MAX_AGE_EXCEEDED")
-            return
+        if (props.timeBasedTimeoutsEnabled) {
+            val hardMaxAge = props.hardMaxPositionAgeMs
+            if (hardMaxAge != null && ageMs >= hardMaxAge) {
+                log.warn("[EXIT-ENGINE][{}] Posição {} atingiu Hard Timeout ({}ms) — fechando a mercado.",
+                    entry.pair, entry.id.value, ageMs)
+                attemptClose(entry, pair, reason = "HARD_MAX_AGE_EXCEEDED")
+                return
+            }
         }
 
         // 2. Dynamic Funding Guard para PERP
@@ -228,18 +233,20 @@ class ExitEngineService(
         val viability = calcExitViability(entry, pair) ?: return
 
         // 3. Avaliação de Lucro (Target) ou Break-Even (Soft Timeout)
-        val softMaxAge = props.softMaxPositionAgeMs
-        val isSoftExpired = softMaxAge != null && ageMs >= softMaxAge
+        if (props.timeBasedTimeoutsEnabled) {
+            val softMaxAge = props.softMaxPositionAgeMs
+            val isSoftExpired = softMaxAge != null && ageMs >= softMaxAge
 
-        if (isSoftExpired && viability.estimatedExitPnl >= BigDecimal.ZERO) {
-            log.info(
-                "[EXIT-ENGINE][{}] Soft Timeout Break-even acionado (idade={}ms): pnl=\${} reverseSpread={}%",
-                entry.pair, ageMs,
-                viability.estimatedExitPnl.setScale(4, RoundingMode.HALF_UP),
-                viability.reverseSpreadPct.multiply(BigDecimal("100")).setScale(4, RoundingMode.HALF_UP),
-            )
-            attemptClose(entry, pair, viability = viability, reason = "SOFT_TIMEOUT_BREAKEVEN")
-            return
+            if (isSoftExpired && viability.estimatedExitPnl >= BigDecimal.ZERO) {
+                log.info(
+                    "[EXIT-ENGINE][{}] Soft Timeout Break-even acionado (idade={}ms): pnl=\${} reverseSpread={}%",
+                    entry.pair, ageMs,
+                    viability.estimatedExitPnl.setScale(4, RoundingMode.HALF_UP),
+                    viability.reverseSpreadPct.multiply(BigDecimal("100")).setScale(4, RoundingMode.HALF_UP),
+                )
+                attemptClose(entry, pair, viability = viability, reason = "SOFT_TIMEOUT_BREAKEVEN")
+                return
+            }
         }
 
         if (viability.estimatedExitPnl >= props.minExitProfitUsd) {
@@ -257,7 +264,7 @@ class ExitEngineService(
         val exitDirection = entry.direction.inverse()
 
         val exitDexPrice = try {
-            poolReader.fetchDexPrice(pair)
+            fetchDexPrice(pair)
         } catch (e: Exception) {
             log.debug("[EXIT-ENGINE][{}] Falha ao ler DEX price: {}", entry.pair, e.message)
             null
@@ -290,13 +297,9 @@ class ExitEngineService(
                 exitCexPrice.subtract(exitDexPrice).divide(exitDexPrice, 8, RoundingMode.HALF_UP)
         }
 
-        if (exitSpreadPct <= BigDecimal.ZERO) return ExitViability(
-            exitDexPrice         = exitDexPrice,
-            exitCexExpectedPrice = exitCexPrice,
-            reverseSpreadPct     = exitSpreadPct,
-            estimatedExitPnl     = BigDecimal.ZERO.subtract(entry.accumulatedFundingFees ?: BigDecimal.ZERO),
-            exitDirection        = exitDirection,
-        )
+        // Fix: Removed the shortcut that hardcoded `estimatedExitPnl` to 0.00 when `exitSpreadPct <= BigDecimal.ZERO`.
+        // If the spread is negative, we MUST calculate the actual negative PNL so the Exit Engine
+        // can correctly reject unprofitable soft-timeout closures.
 
         val exitSpreadUsd = exitSpreadPct.multiply(tradeSizeUsd).setScale(4, RoundingMode.HALF_UP)
         // Gas é pago em ETH na Base L2 — usar preço ETH, não preço do token base do par.
@@ -355,7 +358,7 @@ class ExitEngineService(
         // --- Fluxo Especial: SHADOW MODE ---
         if (entry.status == HedgeStatus.SHADOW_OPEN) {
             val exitDex = viability?.exitDexPrice
-                ?: runCatching { poolReader.fetchDexPrice(pair) }.getOrNull() ?: return
+                ?: runCatching { fetchDexPrice(pair) }.getOrNull() ?: return
 
             // Tenta obter preço CEX real do book para precisão do ledger.
             // Fallback para DEX apenas como último recurso (loga degradação).
@@ -397,7 +400,7 @@ class ExitEngineService(
         
         // ... rest of the method (real close) ...
         val exitDexPrice    = viability?.exitDexPrice
-            ?: runCatching { poolReader.fetchDexPrice(pair) }.getOrNull()
+            ?: runCatching { fetchDexPrice(pair) }.getOrNull()
             ?: run {
                 log.error("[EXIT-ENGINE][{}] DEX price indisponível para fechar.", entry.pair)
                 hedgeRepo.save(entry.copy(status = HedgeStatus.OPEN))
@@ -457,6 +460,11 @@ class ExitEngineService(
             )
         }
     }
+
+    /** Roteia busca de preço DEX pelo protocolo configurado no par. */
+    private fun fetchDexPrice(pair: PairConfig): BigDecimal? =
+        if (pair.dexProtocol == DexProtocol.UNISWAP_V4) poolReader.fetchDexPrice(pair)
+        else dexRegistry.forPair(pair).fetchPrice(pair)
 }
 
 data class ExitViability(

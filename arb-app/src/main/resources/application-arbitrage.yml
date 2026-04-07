@@ -7,6 +7,21 @@ blockchain:
   pool-manager-address: "0x498581ff718922c3f8e6a244956af099b2652b2b"
   gas-price-gwei: 0.1
 
+  # ── Uniswap V3 — toggle independente ────────────────────────────────────────
+  # enabled=false (padrão): UniswapV3DexAdapter NÃO é criado, zero overhead.
+  # enabled=true: ativa o adapter V3; pares com dex_protocol='UNISWAP_V3'
+  #               podem ser habilitados individualmente via pair_configs.enabled.
+  #
+  # IMPORTANTE: par com dex_protocol='UNISWAP_V3' e enabled=true mas este
+  # flag=false causa falha de startup com mensagem clara (fail-fast intencional).
+  #
+  # Variável de ambiente: UNISWAP_V3_ENABLED=true
+  # Endereços: contratos oficiais Uniswap V3 na rede Base (chainId 8453).
+  uniswap-v3:
+    enabled:         ${UNISWAP_V3_ENABLED:false}
+    router-address:  "0x2626664c2603336E57B271c5C0b26F421741e481"  # SwapRouter02 Base
+    factory-address: "0x33128a8fC17869897dcE68Ed026d694621f6FDfD"  # UniswapV3Factory Base
+
 telegram:
   bot-token: ${TELEGRAM_BOT_TOKEN:}
   chat-id:   ${TELEGRAM_CHAT_ID:}
@@ -26,10 +41,11 @@ arbitrage:
 
   exit:
     enabled: true
+    time-based-timeouts-enabled: false
     check-interval-ms: 5000
     min-exit-profit-usd: 0.50
-    soft-max-position-age-ms: 14400000
-    hard-max-position-age-ms: 28800000
+    soft-max-position-age-ms: 43200000
+    hard-max-position-age-ms: 172800000
     stale-closing-timeout-ms: 300000
     daily-loss-limit-usd: ${DAILY_LOSS_LIMIT_USD:500}
     max-concurrent-perp-positions: ${MAX_CONCURRENT_PERP_POSITIONS:5}
@@ -42,10 +58,10 @@ arbitrage:
 
   exchanges:
     okx:
-      enabled: true
+      enabled: ${OKX_ENABLED:false}
       leverage: ${OKX_LEVERAGE:1}
     binance:
-      enabled: ${BINANCE_ENABLED:false}
+      enabled: ${BINANCE_ENABLED:true}
       leverage: ${BINANCE_LEVERAGE:1}
       api-key:    ${BINANCE_API_KEY:}
       secret-key: ${BINANCE_SECRET_KEY:}
@@ -79,9 +95,10 @@ arbitrage:
     trade-size-factor: 0.30
     min-net-profit-usd: 0.25
     slippage-bps: 200
+    strict-funding-entry: true
 
   multi-pair:
-    extra-price-feed-products: "BTC-USDT"
+    extra-price-feed-products: "BTC-USDT,VIRTUAL-USDT-SWAP,AAVE-USDT"
 
 hedge:
   min-dex-eth-reserve: 0.005

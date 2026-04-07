@@ -2,6 +2,7 @@ package com.uniswap.lab.persistence.pair
 
 import com.uniswap.lab.domain.models.CexExchangeConfig
 import com.uniswap.lab.domain.models.CexTradeType
+import com.uniswap.lab.domain.models.DexProtocol
 import com.uniswap.lab.domain.models.PairConfig
 import com.uniswap.lab.domain.models.PairRebalanceConfig
 import com.uniswap.lab.domain.models.TokenDescriptor
@@ -67,6 +68,12 @@ class PairConfigJpaEntity(
 
     // Smart Order Routing — DEX
     val multiFeeEnabled: Boolean = false,
+
+    /**
+     * Protocolo DEX desta pool.
+     * Padrão "UNISWAP_V4" — retrocompatibilidade com todos os pares existentes (migration V23).
+     */
+    val dexProtocol: String = DexProtocol.UNISWAP_V4.name,
 
     // Legado: mantido para rollback (substituído por pair_cex_configs como fonte de verdade).
     // Será removido em migration futura após estabilização.
@@ -134,6 +141,8 @@ class PairConfigJpaEntity(
             selfArbThresholdPct    = selfArbThresholdPct,
             cexBalanceBufferPct    = cexBalanceBufferPct,
             multiFeeEnabled        = multiFeeEnabled,
+            dexProtocol            = runCatching { DexProtocol.valueOf(dexProtocol) }
+                                         .getOrDefault(DexProtocol.UNISWAP_V4),
             cexCandidates          = candidates,
         )
     }

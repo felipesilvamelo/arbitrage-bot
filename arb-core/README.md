@@ -35,6 +35,13 @@ O Shadow Mode permite validar a estratégia em produção **sem arriscar capital
 5. O contador Prometheus `arb.shadow.opportunity.total{pair="..."}` é incrementado
 6. `return` — nenhuma ordem é enviada à CEX ou blockchain
 
+## Gestão de Posições (Exit Engine)
+
+O processo autônomo de fechamento de operações abertas (seja CEX/DEX Hedge ou SHADOW_MODE) ocorre via `ExitEngineService.kt`.
+
+- **Dinâmicas P&L / Margin:** O Exit Engine tenta liquidar operações primariamente **apenas quando** a meta matemática de lucro mínimo (`minExitProfitUsd`) for alcançada pelo colapso do Spread. Em caso de *Funding Rate* negativo forte atuando (Perp Guard), a posição é cortada em Stop-Loss seguro.
+- **Time-Based Timeouts (Toggle):** Pode-se habilitar um "Break-even" via cronômetro configurando no dashboard (`timeBasedTimeoutsEnabled: true`). Por padrão, isto vem desligado. Com isso desligado, a **idade da posição** é 100% irrelevante e o robô jamais estopa uma posição apenas "porque passou tempo demais", maximizando as chances matemáticas do Spread ser pago ou capturar funding fields passivos.
+
 ---
 
 ## Preflight Checks
@@ -52,6 +59,61 @@ O `StartupHealthCheck` executa 6 verificações independentes antes de iniciar o
 
 - Checks marcados como **Crítico = Sim** bloqueiam o boot.
 - Checks não-críticos geram um **warning** nos logs mas não impedem a operação.
+
+---
+
+## DEX Adapter Registry — Multi-Protocol
+
+O `arb-core` hospeda a camada de adapter DEX responsável por rotear cada par ao protocolo correto.
+
+### Componentes
+
+| Classe | Papel |
+|---|---|
+| `DexAdapterRegistry` | Registra todos os beans `DexSwapPort` e roteia por `PairConfig.dexProtocol`. Falha rápida se protocolo sem adapter. |
+| `UniswapV4DexAdapter` | Thin wrapper sobre `ExecutionService` + `PoolStateReader` — zero mudança de comportamento no protocolo padrão. |
+| `UniswapV3DexAdapter` | Adapter completo para SwapRouter02. `exactInputSingle` sem deadline, amountIn positivo, `sqrtPriceLimitX96=0`. |
+| `UniswapV3Properties` | `@ConfigurationProperties(prefix="blockchain.uniswap-v3")` — `enabled`, `routerAddress`, `factoryAddress`. |
+
+### Habilitando o Uniswap V3
+
+```yaml
+# application-arbitrage.yml (ou variável de ambiente)
+blockchain:
+  uniswap-v3:
+    enabled:         ${UNISWAP_V3_ENABLED:false}
+    router-address:  "0x2626664c2603336E57B271c5C0b26F421741e481"
+    factory-address: "0x33128a8fC17869897dcE68Ed026d694621f6FDfD"
+```
+
+O bean `UniswapV3DexAdapter` é criado apenas quando `enabled=true` (`@ConditionalOnProperty`).
+Se algum par usar `dex_protocol='UNISWAP_V3'` e o adapter estiver desativado, o boot falha com:
+
+```
+IllegalStateException: Protocolo DEX 'UNISWAP_V3' não possui adapter registrado para o par 'LINK/USDC'.
+Para UNISWAP_V3: defina blockchain.uniswap-v3.enabled=true no application.yml.
+```
+
+### Diferenças críticas V3 × V4
+
+| Aspecto | V4 | V3 |
+|---|---|---|
+| Contrato | Hook customizado `executeArbi()` | SwapRouter02 `exactInputSingle` |
+| Sinal do amount | `amountSpecified` **NEGATIVO** (exactIn) | `amountIn` **POSITIVO** |
+| Precificação | `StateView.slot0()` centralizado | `slot0()` direto no contrato da pool |
+| Pool discovery | Hook registrado | `factory.getPool(tokenA, tokenB, fee)` |
+| ABI selector | customizado | `0x04e45aaf` |
+| ETH nativo | Suportado | **Rejeitado** — retorna `DexSwapResult(success=false)` |
+| `deadline` | N/A | Ausente no SwapRouter02 (removido vs. SwapRouter original) |
+
+### Extensibilidade
+
+Para adicionar Aerodrome ou qualquer outro protocolo:
+1. Criar `AerodromeDexAdapter : DexSwapPort` com `override val protocol = DexProtocol.AERODROME`
+2. Adicionar `AERODROME` ao enum `DexProtocol`
+3. Registrar o bean com `@ConditionalOnProperty("blockchain.aerodrome.enabled", ...)`
+
+O `DexAdapterRegistry` descobre o novo bean automaticamente. `HedgedExecutionService`, `BaseArbEngine` e todos os engines permanecem inalterados.
 
 ---
 

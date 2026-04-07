@@ -30,4 +30,11 @@ data class ArbitrageDefaults(
      * Muito alto (> 300): risco de execução a preço degradado.
      */
     var slippageBps: Int = 200,
+
+    /**
+     * Se verdadeiro, rejeita imediatamente oportunidades de arbitragem (PERP) onde
+     * a taxa de funding (Funding Fee) atual da corretora cobra da posição a ser aberta.
+     * Ignora o fato de o custo estar embutido no lucro mínimo: se está cobrando, aborta.
+     */
+    var strictFundingEntry: Boolean = false,
 )

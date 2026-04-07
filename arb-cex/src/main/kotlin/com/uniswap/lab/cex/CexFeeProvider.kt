@@ -11,7 +11,8 @@ class CexFeeProvider(private val registry: CexClientRegistry) {
 
     /** Fallback fee perp-oriented: 0.05% (vs 0.1% spot). Atualizado em runtime via [refresh]. */
     private val DEFAULT_FEE = BigDecimal("0.0005")
-    private val TTL_MS = 3_600_000L
+    private val TTL_MS       = 3_600_000L   // 1h para taxa real
+    private val RETRY_TTL_MS =    60_000L   // 60s backoff após falha de API
 
     // exchangeId → (cachedFee, lastFetchMs)
     private val cache = ConcurrentHashMap<String, Pair<BigDecimal, Long>>()
@@ -46,10 +47,19 @@ class CexFeeProvider(private val registry: CexClientRegistry) {
                 log.info("[FEE] {} taker fee ({}): {}%",
                     exchangeId, instType,
                     fee.multiply(BigDecimal("100")).setScale(4, java.math.RoundingMode.HALF_UP))
+            } else {
+                // Fee fetch retornou null (API indisponível ou sem permissão).
+                // Armazena fallback com TTL reduzido (60s) para evitar retry em cada tick.
+                val fallback = cache[exchangeId]?.first ?: DEFAULT_FEE
+                log.warn("[FEE] Falha ao buscar taker fee de {} — usando fallback {}% (retry em 60s)",
+                    exchangeId, fallback.multiply(BigDecimal("100")).setScale(4, java.math.RoundingMode.HALF_UP))
+                cache[exchangeId] = fallback to (System.currentTimeMillis() - TTL_MS + RETRY_TTL_MS)
             }
         } catch (e: Exception) {
-            log.warn("[FEE] Falha ao buscar taker fee de {} — mantendo {}: {}",
-                exchangeId, cache[exchangeId]?.first ?: DEFAULT_FEE, e.message)
+            val fallback = cache[exchangeId]?.first ?: DEFAULT_FEE
+            log.warn("[FEE] Falha ao buscar taker fee de {} — usando fallback {}% (retry em 60s): {}",
+                exchangeId, fallback.multiply(BigDecimal("100")).setScale(4, java.math.RoundingMode.HALF_UP), e.message)
+            cache[exchangeId] = fallback to (System.currentTimeMillis() - TTL_MS + RETRY_TTL_MS)
         }
     }
 

@@ -182,6 +182,7 @@ class ExitEngineInvariantTest {
             priceFeed      = priceFeed,
             publisher      = publisher,
             gasPriceOracle = gasPriceOracle,
+            dexRegistry    = mockk(relaxed = true),
         )
         val props = ExitEngineProperties(
             enabled               = true,
@@ -200,6 +201,7 @@ class ExitEngineInvariantTest {
             hedgeRepo          = fakeRepo,
             pairConfigProvider = pairProvider,
             poolReader         = poolReader,
+            dexRegistry        = mockk(relaxed = true),
             cexRegistry        = cexRegistry,
             hedgedExecution    = hedgedService,
             props              = props,
@@ -602,6 +604,7 @@ class ExitEngineInvariantTest {
             priceFeed      = priceFeed,
             publisher      = publisher,
             gasPriceOracle = gasPriceOracle,
+            dexRegistry    = mockk(relaxed = true),
         )
         hedgedService.initPerpCounter()
 

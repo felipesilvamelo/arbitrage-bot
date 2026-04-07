@@ -72,7 +72,9 @@ class OkxOrderBookFeed(
 
     private val subscribedProducts: List<String> by lazy {
         val extras = extraProducts.split(",").map { it.trim() }.filter { it.isNotBlank() }
-        (DEFAULT_PRODUCTS + extras).distinct()
+        // Canal books5 suporta apenas instrumentos SPOT — instrumentos SWAP são excluídos.
+        // Instrumentos PERP/SWAP continuam subscritos no OkxPriceFeed via canal tickers.
+        (DEFAULT_PRODUCTS + extras).distinct().filterNot { it.endsWith("-SWAP") }
     }
 
     @PostConstruct

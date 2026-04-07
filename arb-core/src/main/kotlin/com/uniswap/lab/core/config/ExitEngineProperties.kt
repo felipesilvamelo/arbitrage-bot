@@ -18,6 +18,13 @@ data class ExitEngineProperties(
      * fixedDelay: o próximo tick só começa após o atual terminar.
      */
     var checkIntervalMs: Long = 5_000L,
+    /**
+     * Habilita/Desabilita os limites de tempo rígidos (Soft/Hard Timeouts) do Exit Engine.
+     * Se falso, ignora `softMaxPositionAgeMs` e `hardMaxPositionAgeMs`, garantindo
+     * saídas exclusivamente via spread reverso lucrativo ou proteção dinâmica do Funding Rate.
+     * Default: true (mantendo retrocompatibilidade).
+     */
+    var timeBasedTimeoutsEnabled: Boolean = true,
 
     /**
      * P&L mínimo esperado para acionar o fechamento em USD.

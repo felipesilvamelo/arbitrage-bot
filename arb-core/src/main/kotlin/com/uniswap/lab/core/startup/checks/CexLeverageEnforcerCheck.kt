@@ -22,8 +22,9 @@ import org.springframework.stereotype.Component
  *   2. Leverage = 1x — obrigatório para estratégia delta-neutra (>1x expõe a liquidação)
  *   3. Cross margin — alinhado com a estratégia (1x cross)
  *
- * Severidade: CRITICAL — se não conseguir configurar, bloqueia o boot.
- * Racional: operar PERP com leverage incorreta ou modo errado pode causar perda de capital.
+ * Severidade: CRITICAL quando execution_enabled=true (trades reais).
+ *             WARNING quando execution_enabled=false (shadow mode) — sem trades reais,
+ *             falha de leverage não impede validação de spreads.
  */
 @Component
 class CexLeverageEnforcerCheck(
@@ -34,10 +35,13 @@ class CexLeverageEnforcerCheck(
     private val okxLeverage: Int,
     @org.springframework.beans.factory.annotation.Value("\${arbitrage.exchanges.binance.leverage:1}")
     private val binanceLeverage: Int,
+    @org.springframework.beans.factory.annotation.Value("\${arbitrage.configcat.flags.execution_enabled:false}")
+    private val executionEnabled: Boolean = false,
 ) : PreflightCheck {
 
     override val name = "CEX_LEVERAGE"
-    override val severity = CheckSeverity.CRITICAL
+    override val severity: CheckSeverity
+        get() = if (executionEnabled) CheckSeverity.CRITICAL else CheckSeverity.WARNING
 
     private val log = LoggerFactory.getLogger(CexLeverageEnforcerCheck::class.java)
 
@@ -99,10 +103,10 @@ class CexLeverageEnforcerCheck(
 
         return if (failures.isEmpty()) {
             val summary = candidates.joinToString(", ") { "${it.exchangeId}:${it.productId}" }
-            CheckResult(name, true, "leverage (OKX=${okxLeverage}x, BINANCE=${binanceLeverage}x) cross + hedge mode: $summary")
+            CheckResult(name, true, "leverage (OKX=${okxLeverage}x, BINANCE=${binanceLeverage}x) cross + hedge mode: $summary", severity)
         } else {
             CheckResult(name, false,
-                "falha em ${failures.size} configuração(ões): ${failures.joinToString("; ")}")
+                "falha em ${failures.size} configuração(ões): ${failures.joinToString("; ")}", severity)
         }
     }
 }

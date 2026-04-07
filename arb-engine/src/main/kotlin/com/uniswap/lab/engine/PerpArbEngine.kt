@@ -9,6 +9,7 @@ import com.uniswap.lab.cex.PerpMarginService
 import com.uniswap.lab.domain.models.CexTradeType
 import com.uniswap.lab.core.config.ArbitrageDefaults
 import com.uniswap.lab.core.config.ArbitrageLoggingConfig
+import com.uniswap.lab.core.execution.DexAdapterRegistry
 import com.uniswap.lab.core.execution.ExecutionService
 import com.uniswap.lab.core.execution.HedgedExecutionService
 import com.uniswap.lab.core.execution.PoolStateReader
@@ -52,6 +53,7 @@ class PerpArbEngine(
     pair:                    PairConfig,
     execution:               ExecutionService,
     poolReader:              PoolStateReader,
+    dexRegistry:             DexAdapterRegistry,
     hedged:                  HedgedExecutionService,
     pairInventory:           PairInventoryService,
     cexInventory:            CexInventoryService,
@@ -79,6 +81,7 @@ class PerpArbEngine(
     pair                       = pair,
     execution                  = execution,
     poolReader                 = poolReader,
+    dexRegistry                = dexRegistry,
     hedged                     = hedged,
     pairInventory              = pairInventory,
     cexInventory               = cexInventory,
@@ -151,6 +154,7 @@ class PerpArbEngine(
         productId: String,
         direction: TradeDirection,
         tradeSizeUsd: BigDecimal,
+        defaults: ArbitrageDefaults,
     ): MarginCostResult {
         val fundingRate = fundingRateService.getLatestFundingRate(exchangeId, productId)
             ?: return MarginCostResult(costUsd = BigDecimal.ZERO, skipReason = null)
@@ -161,6 +165,13 @@ class PerpArbEngine(
         }
 
         if (!isFundingAdverse) return MarginCostResult(costUsd = BigDecimal.ZERO, skipReason = null)
+
+        if (defaults.strictFundingEntry && isFundingAdverse) {
+            return MarginCostResult(
+                costUsd = BigDecimal.ZERO,
+                skipReason = "funding rate adverso ($fundingRate) não permitido em strict-funding-entry modo"
+            )
+        }
 
         val fundingCostUsd = fundingRate.abs()
             .multiply(tradeSizeUsd)
