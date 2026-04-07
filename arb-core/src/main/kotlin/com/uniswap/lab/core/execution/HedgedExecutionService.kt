@@ -17,6 +17,7 @@ import com.uniswap.lab.domain.models.PairConfig
 import com.uniswap.lab.domain.models.TradeDirection
 import com.uniswap.lab.domain.models.TradeMetrics
 import org.slf4j.LoggerFactory
+import org.springframework.beans.factory.ObjectProvider
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.context.ApplicationEventPublisher
 import org.springframework.stereotype.Service
@@ -56,14 +57,20 @@ class HedgedExecutionService(
     private val priceFeed:   PriceFeed,
     private val publisher:   ApplicationEventPublisher,
     private val gasPriceOracle: com.uniswap.lab.core.blockchain.GasPriceOracle,
-    /** Registry de provedores CEX (contabiliza CexTradeClients e OrderBooks). */
-    private val cexRegistry: com.uniswap.lab.cex.CexClientRegistry,
+    /**
+     * ObjectProvider quebra a dependência circular PairEngineConfig ↔ HedgedExecutionService
+     * sem exigir que CexClientRegistry seja open (CGLIB) — a resolução ocorre na primeira chamada.
+     */
+    private val cexRegistryProvider: ObjectProvider<com.uniswap.lab.cex.CexClientRegistry>,
     /** Registry de adapters DEX — roteia execução por protocolo (V4, V3, etc.). */
     private val dexRegistry: DexAdapterRegistry,
     @Value("\${blockchain.gas-price-gwei:0.1}")
     private val gasPriceGwei: Double = 0.1,
 ) {
     private val log = LoggerFactory.getLogger(HedgedExecutionService::class.java)
+
+    /** Resolve o CexClientRegistry de forma lazy — o bean é criado em PairEngineConfig após este serviço. */
+    private val cexRegistry: com.uniswap.lab.cex.CexClientRegistry get() = cexRegistryProvider.getObject()
 
     /**
      * Registra uma entrada "fantasma" no banco de dados para simulação do Shadow Mode.

@@ -14,6 +14,7 @@ import io.mockk.*
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.springframework.beans.factory.ObjectProvider
 import org.springframework.context.ApplicationEventPublisher
 import java.math.BigDecimal
 import java.time.Instant
@@ -26,7 +27,8 @@ class HedgedExecutionServiceInvariantTest {
     private val publisher = mockk<ApplicationEventPublisher>(relaxed = true)
     private val hedgeRepo = mockk<HedgeRepository>(relaxed = true)
     private val gasOracle = mockk<com.uniswap.lab.core.blockchain.GasPriceOracle>(relaxed = true)
-    private val cexRegistry = mockk<com.uniswap.lab.cex.CexClientRegistry>()
+    private val cexRegistry         = mockk<com.uniswap.lab.cex.CexClientRegistry>()
+    private val cexRegistryProvider = mockk<ObjectProvider<com.uniswap.lab.cex.CexClientRegistry>>()
 
     private lateinit var hedgedService: HedgedExecutionService
 
@@ -73,15 +75,16 @@ class HedgedExecutionServiceInvariantTest {
 
     @BeforeEach
     fun setup() {
+        every { cexRegistryProvider.getObject() } returns cexRegistry
         hedgedService = HedgedExecutionService(
-            dex            = dex,
-            cex            = cex,
-            hedgeRepo      = hedgeRepo,
-            priceFeed      = priceFeed,
-            publisher      = publisher,
-            gasPriceOracle = gasOracle,
-            cexRegistry    = cexRegistry,
-            dexRegistry    = mockk(relaxed = true),
+            dex                  = dex,
+            cex                  = cex,
+            hedgeRepo            = hedgeRepo,
+            priceFeed            = priceFeed,
+            publisher            = publisher,
+            gasPriceOracle       = gasOracle,
+            cexRegistryProvider  = cexRegistryProvider,
+            dexRegistry          = mockk(relaxed = true),
         )
         every { cex.exchangeId() } returns "OKX"
         every { cexRegistry.getBook(any(), any()) } returns null

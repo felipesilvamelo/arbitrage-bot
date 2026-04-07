@@ -24,6 +24,7 @@ import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.springframework.beans.factory.ObjectProvider
 import org.springframework.context.ApplicationEventPublisher
 import java.math.BigDecimal
 import java.time.Instant
@@ -114,7 +115,8 @@ class ExitEngineInvariantTest {
     private val priceFeed    = mockk<PriceFeed>(relaxed = true)
     private val publisher    = mockk<ApplicationEventPublisher>(relaxed = true)
     private val poolReader   = mockk<PoolStateReader>(relaxed = true)
-    private val cexRegistry  = mockk<CexClientRegistry>(relaxed = true)
+    private val cexRegistry         = mockk<CexClientRegistry>(relaxed = true)
+    private val cexRegistryProvider = mockk<ObjectProvider<CexClientRegistry>>()
     private val pairProvider = mockk<PairConfigProvider>(relaxed = true)
     private val telegram     = mockk<TelegramNotifier>(relaxed = true)
     private val gasPriceOracle = mockk<GasPriceOracle>(relaxed = true)
@@ -175,15 +177,16 @@ class ExitEngineInvariantTest {
     @BeforeEach
     fun setup() {
         fakeRepo.reset()
+        every { cexRegistryProvider.getObject() } returns cexRegistry
         hedgedService = HedgedExecutionService(
-            dex            = dex,
-            cex            = cex,
-            hedgeRepo      = fakeRepo,
-            priceFeed      = priceFeed,
-            publisher      = publisher,
-            gasPriceOracle = gasPriceOracle,
-            cexRegistry    = cexRegistry,
-            dexRegistry    = mockk(relaxed = true),
+            dex                 = dex,
+            cex                 = cex,
+            hedgeRepo           = fakeRepo,
+            priceFeed           = priceFeed,
+            publisher           = publisher,
+            gasPriceOracle      = gasPriceOracle,
+            cexRegistryProvider = cexRegistryProvider,
+            dexRegistry         = mockk(relaxed = true),
         )
         val props = ExitEngineProperties(
             enabled               = true,
@@ -599,14 +602,14 @@ class ExitEngineInvariantTest {
 
         // Re-inicializa o serviço para que o @PostConstruct initPerpCounter rode
         hedgedService = HedgedExecutionService(
-            dex            = dex,
-            cex            = cex,
-            hedgeRepo      = fakeRepo,
-            priceFeed      = priceFeed,
-            publisher      = publisher,
-            gasPriceOracle = gasPriceOracle,
-            cexRegistry    = cexRegistry,
-            dexRegistry    = mockk(relaxed = true),
+            dex                 = dex,
+            cex                 = cex,
+            hedgeRepo           = fakeRepo,
+            priceFeed           = priceFeed,
+            publisher           = publisher,
+            gasPriceOracle      = gasPriceOracle,
+            cexRegistryProvider = cexRegistryProvider,
+            dexRegistry         = mockk(relaxed = true),
         )
         hedgedService.initPerpCounter()
 
