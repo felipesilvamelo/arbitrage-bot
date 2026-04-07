@@ -7,9 +7,9 @@ Este plano documenta o escopo de migração arquitetural para o **Claude Code** 
 ### 1. arb-cex (Módulo de Integração)
 Para coletar alvos, precisamos consumir formadores de mercado na CEX (Top Performers).
 
-- **Modificar `BinanceTradeClient.kt`**
-  - Adição da API de `/fapi/v1/ticker/24hr` (Tickers das últimas 24H).
-  - Extrair a lista e criar métodos que permitam buscar os *Top N Tokens* ordenados pelo `quoteVolume`, mas que estejam com status TRADING.
+- **Modificar `BinanceTradeClient.kt` e `OkxTradeClient.kt`**
+  - Adição das APIs de Top Tickers (Ex: `/fapi/v1/ticker/24hr` na Binance e `/api/v5/market/tickers?instType=SWAP` na OKX).
+  - Extrair a lista e criar métodos que permitam buscar os *Top N Tokens* ordenados pelo `volCcy24h`/`quoteVolume`, fundindo os resultados de ambas as corretoras para não perder tokens exclusivos de uma CEX.
 
 ### 2. arb-core (Serviços e Domínio)
 O sistema agendado do bot.
@@ -19,8 +19,8 @@ O sistema agendado do bot.
   
 - **Novo `MarketDiscoveryJob.kt`**
   - Criação de um Daemon Spring `@Scheduled` configurado por padrão par rodar a cada **4 horas**.
-  - Este Scheduler deve injetar a nova chamada da Binance (TOP 5 Tokens).
-  - Deve consultar a base de dados (`PairConfigProvider` / `PairConfigPersistencePort`) para checar se a moeda (Ex: "PEPE", "WIF") já se encontra ativada.
+  - Este Scheduler deve injetar a nova chamada fundida da Binance/OKX (TOP N Tokens de hype).
+  - Consulta a base de dados (`PairConfigProvider`) para pular moedas já presentes. No caso do token ser inédito, repassa o bastão para o funil cross-exchange via `OnboardNewPairUseCase`.
   
 - **Expandir `OnboardNewPairUseCase.kt`**
   - Modificar o fluxo deste port (ou criar um equivalente automático) para que a persistência insira os pares de descoberta no banco com flag `enabled = true` em vez de salvá-los suspensos.
