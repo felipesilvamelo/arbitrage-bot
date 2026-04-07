@@ -105,6 +105,66 @@ O projeto é dividido em módulos Gradle para garantir separação de responsabi
 
 ---
 
+## Bot Caçador — Descoberta Autônoma de Mercados
+
+O **Bot Caçador** (`MarketDiscoveryJob`) varre automaticamente os top tokens por volume 24h nas CEXs ativas, onboarda novos pares e inicia seus engines **em runtime sem reinicialização**.
+
+### Como funciona
+
+```
+MarketDiscoveryJob (@Scheduled, 4h)
+      │
+      ├── BinanceTradeClient.fetchTopTokensByVolume()  →  GET /api/v3/ticker/24hr
+      └── OkxTradeClient.fetchTopTokensByVolume()      →  GET /api/v5/market/tickers
+            │
+            ▼
+      Merge por símbolo (deduplication) + filtro de stablecoins/ETH/BTC
+            │
+            ▼
+      PairConfigProvider.allConfiguredPairs() → skipa pares já configurados
+            │
+            ▼ (para cada token novo)
+      OnboardNewPairUseCase.execute(autoEnabled=true)
+            │
+            ├── TokenMetadataPort   → endereço on-chain + fee tier via CoinGecko
+            ├── RestCexDiscoveryAdapter → verifica par ativo na OKX e/ou Binance
+            └── PairConfigPersistencePort → salva com enabled=true
+                  │
+                  ▼ (publica NewPairDiscoveredEvent)
+      PairEngineConfig.startTrackingForPair() [HOT-RELOAD]
+            │
+            ├── UniswapDexPriceFeed.registerPairs() → adiciona poolId ao WebSocket DEX
+            ├── BinanceOrderBookFeed.addSymbolsAndReconnect() → WebSocket CEX atualizado
+            ├── CexFundingRateService.registerPerpCandidate()
+            └── Cria ArbEngine/AltArbEngine/PerpArbEngine e agenda thread dedicada
+```
+
+### Ativação
+
+```env
+# .env
+AUTO_DISCOVERY_ENABLED=true
+AUTO_DISCOVERY_TOP_N=30
+AUTO_DISCOVERY_INST_TYPE=SPOT
+AUTO_DISCOVERY_INTERVAL_MS=14400000  # 4 horas
+```
+
+```yaml
+# application-arbitrage.yml (valores padrão)
+arbitrage:
+  auto-discovery:
+    enabled: ${AUTO_DISCOVERY_ENABLED:false}
+    top-n: 30
+    inst-type: SPOT
+    interval-ms: 14400000
+    initial-delay-ms: 60000
+    exclude-symbols: [USDC, USDT, BUSD, DAI, ETH, BTC, WETH, WBTC, ...]
+```
+
+> **Segurança**: desabilitado por padrão. Nenhuma thread ou requisição extra é alocada quando `enabled=false`. Os pares são validados contra as CEXs ativas antes do onboarding.
+
+---
+
 ## Configuração e Operação
 
 ### 1. Infraestrutura Local (Docker)
@@ -134,6 +194,9 @@ DB_URL=jdbc:postgresql://localhost:5432/arbbot
 
 # Habilita o adapter Uniswap V3 (desativado por padrão)
 UNISWAP_V3_ENABLED=false
+
+# Bot Caçador — descoberta autônoma de mercados (desabilitado por padrão)
+AUTO_DISCOVERY_ENABLED=false
 ```
 
 #### Ativando pools Uniswap V3
