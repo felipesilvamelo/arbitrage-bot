@@ -65,6 +65,9 @@ class WalletManager(
         // ── Cache de saldo ETH por endereço ────────────────────────────────────
         /** TTL do cache de saldo ETH nativo. Saldo muda só após confirmação de tx. */
         private const val ETH_BALANCE_CACHE_TTL_MS = 5_000L
+        
+        /** TTL extensivo para ERC20 (90s). Em 90s, no pior dos casos, recarrega via REST se WSS falhar. */
+        private const val ERC20_BALANCE_CACHE_TTL_MS = 90_000L
 
         // ── Cache de allowance ─────────────────────────────────────────────────
         /**
@@ -80,6 +83,7 @@ class WalletManager(
     // Chave: endereço em lowercase. Valor: par (saldo, timestamp).
     private data class BalanceCacheEntry(val balance: BigInteger, val timestamp: Long)
     private val ethBalanceCache = ConcurrentHashMap<String, BalanceCacheEntry>()
+    private val erc20BalanceCache = ConcurrentHashMap<String, BalanceCacheEntry>()
 
     // ── Cache de allowance (owner implícito = credentials.address) ────────────
     // Chave: "$tokenAddress:$spenderAddress" (ambos lowercase).
@@ -120,8 +124,18 @@ class WalletManager(
     /**
      * Saldo de um token ERC-20 para [address] na unidade mínima do token.
      * Aceita qualquer endereço — útil para verificar saldos no Router.
+     *
+     * O resultado é guardado num cache estendido que pode ser suplantado pelo WalletStateFeed via WSS.
+     * Sem WSS logado, o TTL máximo impede obsolescência infinita.
      */
     fun getErc20BalanceRaw(tokenAddress: String, address: String): BigInteger {
+        val key = "${tokenAddress.lowercase()}:${address.lowercase()}"
+        val now = System.currentTimeMillis()
+        val cached = erc20BalanceCache[key]
+        if (cached != null && now - cached.timestamp < ERC20_BALANCE_CACHE_TTL_MS) {
+            return cached.balance
+        }
+
         val selector = Hash.sha3("balanceOf(address)".toByteArray()).copyOf(4)
         val ownerPad = address.removePrefix("0x").lowercase().padStart(64, '0')
         val calldata = "0x" + selector.joinToString("") { "%02x".format(it) } + ownerPad
@@ -129,7 +143,20 @@ class WalletManager(
         val resp     = web3j.ethCall(tx, DefaultBlockParameterName.LATEST).send()
         if (resp.hasError()) return BigInteger.ZERO
         val raw = resp.value?.removePrefix("0x")?.takeIf { it.isNotEmpty() } ?: return BigInteger.ZERO
-        return BigInteger(raw, 16)
+        
+        val balance = BigInteger(raw, 16)
+        erc20BalanceCache[key] = BalanceCacheEntry(balance, now)
+        return balance
+    }
+
+    /**
+     * Invalida o cache ERC20 para obrigar re-leitura on-chain imediata.
+     * Chamado quando um push recebido no `WalletStateFeed` notificar alteração.
+     */
+    fun invalidateErc20BalanceCache(tokenAddress: String, address: String) {
+        val key = "${tokenAddress.lowercase()}:${address.lowercase()}"
+        erc20BalanceCache.remove(key)
+        log.debug("[WALLET] Cache invalidado via evento/Push para ERC20 {} (owner: {})", tokenAddress, address)
     }
 
     /**

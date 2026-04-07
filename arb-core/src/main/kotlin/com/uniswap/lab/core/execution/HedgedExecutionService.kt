@@ -56,6 +56,8 @@ class HedgedExecutionService(
     private val priceFeed:   PriceFeed,
     private val publisher:   ApplicationEventPublisher,
     private val gasPriceOracle: com.uniswap.lab.core.blockchain.GasPriceOracle,
+    /** Registry de provedores CEX (contabiliza CexTradeClients e OrderBooks). */
+    private val cexRegistry: com.uniswap.lab.cex.CexClientRegistry,
     /** Registry de adapters DEX — roteia execução por protocolo (V4, V3, etc.). */
     private val dexRegistry: DexAdapterRegistry,
     @Value("\${blockchain.gas-price-gwei:0.1}")
@@ -499,10 +501,18 @@ class HedgedExecutionService(
         activeCex: CexTradeClient = cex,
     ): Boolean {
         val effectiveThreshold = pair.selfArbThresholdPct ?: DEFAULT_SELF_ARB_THRESHOLD
+        
+        // Tenta recuperar do WebSocket via Registry em O(1); senão faz fallback via REST API.
+        val book = cexRegistry.getBook(activeCex.exchangeId(), pair.cexTradingProductId)
+        
         val (bid, ask) = try {
-            activeCex.getBestBidAsk(pair.cexTradingProductId)
+            if (book != null && book.bids.isNotEmpty() && book.asks.isNotEmpty()) {
+                Pair(book.bids.first().price, book.asks.first().price)
+            } else {
+                activeCex.getBestBidAsk(pair.cexTradingProductId)
+            }
         } catch (e: Exception) {
-            log.warn("[HEDGE][{}] Self-arb check falhou (getBestBidAsk): {} — assumindo não-detectado",
+            log.warn("[HEDGE][{}] Self-arb check falhou (WebSocket & REST fallback): {} — assumindo não-detectado",
                 pair.id, e.message)
             return false
         }

@@ -26,6 +26,7 @@ class HedgedExecutionServiceInvariantTest {
     private val publisher = mockk<ApplicationEventPublisher>(relaxed = true)
     private val hedgeRepo = mockk<HedgeRepository>(relaxed = true)
     private val gasOracle = mockk<com.uniswap.lab.core.blockchain.GasPriceOracle>(relaxed = true)
+    private val cexRegistry = mockk<com.uniswap.lab.cex.CexClientRegistry>()
 
     private lateinit var hedgedService: HedgedExecutionService
 
@@ -79,9 +80,11 @@ class HedgedExecutionServiceInvariantTest {
             priceFeed      = priceFeed,
             publisher      = publisher,
             gasPriceOracle = gasOracle,
+            cexRegistry    = cexRegistry,
             dexRegistry    = mockk(relaxed = true),
         )
         every { cex.exchangeId() } returns "OKX"
+        every { cexRegistry.getBook(any(), any()) } returns null
         every { hedgeRepo.save(any()) } returns mockHedgeEntry
     }
 
@@ -483,6 +486,10 @@ class HedgedExecutionServiceInvariantTest {
     fun `detectSelfArbitrage consulta activeCex e nao o cliente padrao OKX`() {
         val binanceCex = mockk<CexTradeClient>()
         every { binanceCex.getBestBidAsk(any()) } returns (BigDecimal("4.49") to BigDecimal("4.50"))
+        // detectSelfArbitrage chama exchangeId() para lookup no registry — mockar para evitar MockKException
+        every { binanceCex.exchangeId() } returns "BINANCE"
+        // Forçar miss no cache WS para garantir fallback ao getBestBidAsk (REST) do binanceCex
+        every { cexRegistry.getBook("BINANCE", any()) } returns null
 
         val fill = CexOrderResult(
             orderId      = "binance-fill",

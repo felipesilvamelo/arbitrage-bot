@@ -182,6 +182,7 @@ class ExitEngineInvariantTest {
             priceFeed      = priceFeed,
             publisher      = publisher,
             gasPriceOracle = gasPriceOracle,
+            cexRegistry    = cexRegistry,
             dexRegistry    = mockk(relaxed = true),
         )
         val props = ExitEngineProperties(
@@ -604,6 +605,7 @@ class ExitEngineInvariantTest {
             priceFeed      = priceFeed,
             publisher      = publisher,
             gasPriceOracle = gasPriceOracle,
+            cexRegistry    = cexRegistry,
             dexRegistry    = mockk(relaxed = true),
         )
         hedgedService.initPerpCounter()
