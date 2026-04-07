@@ -59,23 +59,24 @@ class StartupEquityRunner(
 
             // ── CEX ───────────────────────────────────────────────
             // Margem em USDT (usada para PERP e SPOT fallback)
-            val cexUsdtBal  = cexSnap?.usdBalance ?: BigDecimal.ZERO
-            var cexTotalUsd = cexUsdtBal.setScale(4, RoundingMode.HALF_UP)
+            val cexUsdtBal = cexSnap?.usdBalance ?: BigDecimal.ZERO
 
-            // Se houverem pares SPOT operando, soma o inventário físico de base tokens
-            val spotPairs = pairConfig.activePairs().filter { it.cexCandidates.any { c -> c.tradeType == com.uniswap.lab.domain.models.CexTradeType.SPOT } }
-            if (spotPairs.isNotEmpty()) {
-                for (pair in spotPairs) {
-                    val symbol = pair.baseToken.symbol
-                    val bal = cexInventory.refreshBaseBalance(symbol) ?: BigDecimal.ZERO
-                    val px = priceFeed.getLatestPriceFor(pair.cexPriceFeedProductId) ?: BigDecimal.ZERO
-                    val coinUsd = bal.multiply(px).setScale(4, RoundingMode.HALF_UP)
-                    if (coinUsd > BigDecimal.ZERO) {
-                        cexTotalUsd = cexTotalUsd.add(coinUsd)
-                        log.info("[EQUITY] SPOT Detectado - Adicionando saldo CEX: {} {} = \${} ao Equity", bal, symbol, coinUsd)
-                    }
+            // Se houverem pares SPOT, soma o inventário físico de base tokens ao equity CEX
+            val spotPairs = pairConfig.activePairs()
+                .filter { pair -> pair.cexCandidates.any { it.tradeType == com.uniswap.lab.domain.models.CexTradeType.SPOT } }
+
+            val spotContributionUsd = spotPairs.fold(BigDecimal.ZERO) { acc, pair ->
+                val symbol   = pair.baseToken.symbol
+                val bal      = cexInventory.refreshBaseBalance(symbol) ?: BigDecimal.ZERO
+                val px       = priceFeed.getLatestPriceFor(pair.cexPriceFeedProductId) ?: BigDecimal.ZERO
+                val coinUsd  = bal.multiply(px).setScale(4, RoundingMode.HALF_UP)
+                if (coinUsd > BigDecimal.ZERO) {
+                    log.info("[EQUITY] SPOT detectado — adicionando saldo CEX: {} {} = \${} ao equity", bal, symbol, coinUsd)
                 }
+                acc.add(coinUsd)
             }
+
+            val cexTotalUsd = cexUsdtBal.add(spotContributionUsd).setScale(4, RoundingMode.HALF_UP)
 
             equityRecorder.record(
                 trigger     = "STARTUP",
