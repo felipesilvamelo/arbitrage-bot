@@ -7,9 +7,10 @@ Este plano documenta o escopo de migração arquitetural para o **Claude Code** 
 ### 1. arb-cex (Módulo de Integração)
 Para coletar alvos, precisamos consumir formadores de mercado na CEX (Top Performers).
 
-- **Modificar `BinanceTradeClient.kt` e `OkxTradeClient.kt`**
-  - Adição das APIs de Top Tickers (Ex: `/fapi/v1/ticker/24hr` na Binance e `/api/v5/market/tickers?instType=SWAP` na OKX).
-  - Extrair a lista e criar métodos que permitam buscar os *Top N Tokens* ordenados pelo `volCcy24h`/`quoteVolume`, fundindo os resultados de ambas as corretoras para não perder tokens exclusivos de uma CEX.
+- **Modificar CEX Clients Ativos**
+  - Adicionar as APIs de Tickers de Mercado (Ex: `/fapi/v1/ticker/24hr` na Binance e `/api/v5/market/tickers?instType=SWAP` na OKX).
+  - O sistema deve **respeitar as CEXs ativas no `.yml`**. Se apenas a Binance estiver `enabled: true`, o Caçador baterá **apenas** nela, evitando overhead e consumo de API limit inútil em Exchanges desativadas (já que não haveria como capturar liquidez de uma corretora com execução desligada).
+  - Extrair a lista e criar métodos que permitam buscar os *Top N Tokens* ordenados pelo `quoteVolume`, fundindo os resultados se ambas as corretoras estiverem vivas.
 
 ### 2. arb-core (Serviços e Domínio)
 O sistema agendado do bot.
