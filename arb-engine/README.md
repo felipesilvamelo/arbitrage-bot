@@ -110,6 +110,16 @@ dynamicFloor = (gasCostUsd + poolFeeUsd + cexFeeUsd + minNetProfitUsd) / tradeSi
 
 ---
 
+## Strict Funding-Aware Entry
+
+A configuração global `arbitrage.defaults.strict-funding-entry: true` blinda o robô contra execuções (DEX/CEX) que acarretem a captura de posições onde a Exchange CEX esteja ativamente **cobrando** taxas de margem (Funding Rate Adverso).
+
+- O `PerpArbEngine` verifica, no Hook de viabilidade (`resolveMarginCosts`), a taxa provida pelo `CexFundingRateService`.
+- Se a direção desejada para a CEX (Ex: Long / Shorts) for coincidente com a base pagadora no exato momento, o motor aborta o trade instantaneamente, independentemente se o Spread Matemático parecia cobrir o erro.
+- Garante assim que o bot seja sistematicamente construído apenas em setups passivos, na qual a Exchange sempre pague para estar esperando.
+
+---
+
 ## Exit Engine (Máquina de Saída)
 
 O Exit Engine monitora posições abertas e as fecha automaticamente quando o spread reverter e o P&L mínimo for atingido.

@@ -35,6 +35,13 @@ O Shadow Mode permite validar a estratégia em produção **sem arriscar capital
 5. O contador Prometheus `arb.shadow.opportunity.total{pair="..."}` é incrementado
 6. `return` — nenhuma ordem é enviada à CEX ou blockchain
 
+## Gestão de Posições (Exit Engine)
+
+O processo autônomo de fechamento de operações abertas (seja CEX/DEX Hedge ou SHADOW_MODE) ocorre via `ExitEngineService.kt`.
+
+- **Dinâmicas P&L / Margin:** O Exit Engine tenta liquidar operações primariamente **apenas quando** a meta matemática de lucro mínimo (`minExitProfitUsd`) for alcançada pelo colapso do Spread. Em caso de *Funding Rate* negativo forte atuando (Perp Guard), a posição é cortada em Stop-Loss seguro.
+- **Time-Based Timeouts (Toggle):** Pode-se habilitar um "Break-even" via cronômetro configurando no dashboard (`timeBasedTimeoutsEnabled: true`). Por padrão, isto vem desligado. Com isso desligado, a **idade da posição** é 100% irrelevante e o robô jamais estopa uma posição apenas "porque passou tempo demais", maximizando as chances matemáticas do Spread ser pago ou capturar funding fields passivos.
+
 ---
 
 ## Preflight Checks

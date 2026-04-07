@@ -13,6 +13,16 @@ Ordens PERP na OKX requerem que o tamanho (`sz`) seja expresso em **contratos**,
 
 ---
 
+## Binance PERP — USDT-Ⓜ Futures
+
+A integração Binance suporta contratos perpétuos via endpoint `fapi.binance.com`.
+
+- **Sizing de precisão nativo**: diferente da OKX, a Binance opera nativamente na casa decimal do token (não por contratos engessados); ex: `stepSize = 0.001 ETH`.
+- **Hedge Seamless**: os adapters suportam roteamento concorrente, habilitando a negociação PERP de novos pares (como AAVE/USDC e VIRTUAL/USDC).
+- **Proteção CexFeeProvider**: possui um backoff embutido de 60s contra o endpoint `/fapi/v1/commissionRate` quando retornar status 401, evitando hammering nos limites de requisição da corretora.
+
+---
+
 ## FundingFeeAccumulatorService
 
 Serviço background que mantém o campo `accumulated_funding_fees` atualizado no `hedge_journal`.
