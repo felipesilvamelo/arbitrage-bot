@@ -1,7 +1,6 @@
 package com.uniswap.lab.monitor
 
 import com.fasterxml.jackson.databind.ObjectMapper
-import com.fasterxml.jackson.module.kotlin.registerKotlinModule
 import com.uniswap.lab.cex.CexInventoryService
 import jakarta.annotation.PostConstruct
 import jakarta.annotation.PreDestroy
@@ -39,9 +38,9 @@ class BinanceUserDataStream(
     @Value("\${arbitrage.exchanges.binance.futures-enabled:false}")
     private val futuresEnabled: Boolean,
     private val cexInventory: CexInventoryService,
+    private val objectMapper: ObjectMapper,
 ) {
-    private val log    = LoggerFactory.getLogger(BinanceUserDataStream::class.java)
-    private val mapper = ObjectMapper().registerKotlinModule()
+    private val log = LoggerFactory.getLogger(BinanceUserDataStream::class.java)
 
     companion object {
         private const val SPOT_BASE_URL    = "https://api.binance.com"
@@ -144,7 +143,7 @@ class BinanceUserDataStream(
 
     private fun handleMessage(text: String) {
         try {
-            val node     = mapper.readTree(text)
+            val node     = objectMapper.readTree(text)
             val eventType = node["e"]?.asText() ?: return
 
             when (eventType) {
@@ -196,7 +195,7 @@ class BinanceUserDataStream(
                     return null
                 }
                 val body = resp.body?.string() ?: return null
-                mapper.readTree(body)["listenKey"]?.asText()
+                objectMapper.readTree(body)["listenKey"]?.asText()
             }
         } catch (e: Exception) {
             log.error("[BINANCE-WS] Exceção ao buscar listenKey: {}", e.message)
@@ -221,7 +220,11 @@ class BinanceUserDataStream(
                 if (resp.isSuccessful) {
                     log.debug("[BINANCE-WS] listenKey renovado com sucesso.")
                 } else {
-                    log.warn("[BINANCE-WS] Falha ao renovar listenKey: HTTP {}. Reconectando.", resp.code)
+                    log.warn("[BINANCE-WS] Falha ao renovar listenKey: HTTP {}. Cancelando renovação e reconectando.", resp.code)
+                    // Cancela o renewalFuture atual antes de reconectar — connectWithListenKey()
+                    // vai chamar scheduleRenewal() com o novo listenKey, evitando dois renovadores paralelos.
+                    renewalFuture?.cancel(false)
+                    renewalFuture = null
                     scheduleReconnect()
                 }
             }

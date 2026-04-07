@@ -16,6 +16,10 @@ import org.web3j.protocol.core.methods.request.EthFilter
 import jakarta.annotation.PostConstruct
 import jakarta.annotation.PreDestroy
 import org.springframework.beans.factory.annotation.Value
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Escuta eventos da blockchain (Push) e destrói o cachê do WalletManager a cada movimentação financeira.
@@ -46,6 +50,11 @@ class WalletStateFeed(
 
     private var subscription: Disposable? = null
 
+    private val reconnectAttempt = AtomicInteger(0)
+    private val scheduler: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "wallet-state-feed").also { it.isDaemon = true }
+    }
+
     @PostConstruct
     fun start() {
         if (!wssEnabled) {
@@ -66,7 +75,13 @@ class WalletStateFeed(
 
         val paddedWallet = "0x000000000000000000000000" + walletManager.walletAddress.removePrefix("0x").lowercase()
 
-        // Filtrar apenas o evento `Transfer`.
+        subscribe(paddedWallet, tokensToWatch)
+    }
+
+    private fun subscribe(paddedWallet: String, tokensToWatch: Set<String>) {
+        if (!wssEnabled) return
+        subscription?.dispose()
+
         val filter = EthFilter(DefaultBlockParameterName.LATEST, DefaultBlockParameterName.LATEST, tokensToWatch.toList())
             .addSingleTopic(TRANSFER_EVENT_HASH)
 
@@ -77,8 +92,9 @@ class WalletStateFeed(
                     if (ethLog.topics.size >= 3) {
                         val from = ethLog.topics[1].lowercase()
                         val to   = ethLog.topics[2].lowercase()
-                        
+
                         if (from == paddedWallet || to == paddedWallet) {
+                            reconnectAttempt.set(0)
                             val tokenAddr = ethLog.address.lowercase()
                             log.info("[WALLET-FEED] Atividade na chain detectada (Transfer). Invalidando cache do saldo: {}", tokenAddr)
                             walletManager.invalidateErc20BalanceCache(tokenAddr, walletManager.walletAddress)
@@ -86,19 +102,28 @@ class WalletStateFeed(
                     }
                 },
                 { error ->
-                    log.error("[WALLET-FEED] Erro crítico no Flowable do RPC: {}", error.message)
-                    // Num cenário de erro do WSS da web3j, nossa rede de segurança
-                    // é o cache que de qualquer forma tem o TTL hard-limit de 90s.
+                    // O TTL de 90s é a rede de segurança — mas reconectamos para retomar invalidações pontuais.
+                    log.error("[WALLET-FEED] Erro no Flowable do RPC: {}. Reagendando reconexão.", error.message)
+                    scheduleReconnect(paddedWallet, tokensToWatch)
                 }
             )
         } catch (e: Exception) {
-            log.error("[WALLET-FEED] Falha ao assinar events: {}", e.message)
+            log.error("[WALLET-FEED] Falha ao assinar events: {}. Reagendando reconexão.", e.message)
+            scheduleReconnect(paddedWallet, tokensToWatch)
         }
+    }
+
+    private fun scheduleReconnect(paddedWallet: String, tokensToWatch: Set<String>) {
+        val attempt  = reconnectAttempt.getAndIncrement()
+        val delaySec = minOf(5L shl attempt, 60L)
+        log.info("[WALLET-FEED] Reconexão #{} em {}s.", attempt + 1, delaySec)
+        scheduler.schedule({ subscribe(paddedWallet, tokensToWatch) }, delaySec, TimeUnit.SECONDS)
     }
 
     @PreDestroy
     fun stop() {
         subscription?.dispose()
+        scheduler.shutdown()
         log.info("[WALLET-FEED] Listener desligado.")
     }
 }

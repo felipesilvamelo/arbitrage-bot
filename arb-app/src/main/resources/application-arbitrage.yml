@@ -62,6 +62,7 @@ arbitrage:
       leverage: ${OKX_LEVERAGE:1}
     binance:
       enabled: ${BINANCE_ENABLED:true}
+      futures-enabled: ${BINANCE_FUTURES_ENABLED:true}
       leverage: ${BINANCE_LEVERAGE:1}
       api-key:    ${BINANCE_API_KEY:}
       secret-key: ${BINANCE_SECRET_KEY:}
