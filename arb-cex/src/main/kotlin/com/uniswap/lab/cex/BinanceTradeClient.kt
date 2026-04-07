@@ -27,7 +27,7 @@ class BinanceTradeClient(
     private val apiKey:    String,
     private val secretKey: String,
     private val objectMapper: ObjectMapper,
-) : CexTradeClient {
+) : CexTradeClient, CexMarketScannerPort {
 
     override fun exchangeId(): String = "BINANCE"
 
@@ -363,6 +363,46 @@ class BinanceTradeClient(
         }
     }
 
+    // ─── CexMarketScannerPort ─────────────────────────────────────────────────
+
+    /**
+     * Busca os [limit] tokens com maior volume de quote (USDT) nas últimas 24h via API pública Binance.
+     *
+     * SPOT: GET https://api.binance.com/api/v3/ticker/24hr
+     * SWAP: GET https://fapi.binance.com/fapi/v1/ticker/24hr
+     *
+     * Endpoint público — sem autenticação HMAC. Retorna lista vazia em caso de erro.
+     */
+    override fun fetchTopTokensByVolume(instType: String, limit: Int): List<CexTopToken> {
+        return try {
+            val isFutures = instType.uppercase() in setOf("SWAP", "FUTURES", "PERP")
+            val url = if (isFutures) "$FUTURES_BASE_URL/fapi/v1/ticker/24hr"
+                      else           "$BASE_URL/api/v3/ticker/24hr"
+            val response = execute(Request.Builder().url(url).get().build())
+            val tickers = objectMapper.readValue(response, Array<Binance24hrTickerDto>::class.java)
+            tickers
+                .filter { t ->
+                    t.symbol?.endsWith("USDT") == true &&
+                    (t.quoteVolume?.toBigDecimalOrNull() ?: BigDecimal.ZERO) > BigDecimal.ZERO
+                }
+                .sortedByDescending { it.quoteVolume?.toBigDecimalOrNull() ?: BigDecimal.ZERO }
+                .take(limit)
+                .mapNotNull { t ->
+                    val sym  = t.symbol ?: return@mapNotNull null
+                    val base = sym.removeSuffix("USDT").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    CexTopToken(
+                        symbol         = base,
+                        productId      = sym,
+                        quoteVolume24h = t.quoteVolume?.toBigDecimalOrNull() ?: BigDecimal.ZERO,
+                        exchangeId     = "BINANCE",
+                    )
+                }
+        } catch (e: Exception) {
+            log.warn("[CEX-BINANCE] Falha ao buscar top tokens por volume: {}", e.message)
+            emptyList()
+        }
+    }
+
     // ─── Internal helpers ─────────────────────────────────────────────────────
 
     private fun pollOrderFill(
@@ -586,5 +626,12 @@ class BinanceTradeClient(
     private data class BinanceFundingRateEntry(
         /** Taxa de financiamento por período de 8h (ex: "0.00015000"). */
         val fundingRate: String? = null,
+    )
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private data class Binance24hrTickerDto(
+        val symbol: String? = null,
+        /** Volume em quote currency (USDT) nas últimas 24h. */
+        val quoteVolume: String? = null,
     )
 }

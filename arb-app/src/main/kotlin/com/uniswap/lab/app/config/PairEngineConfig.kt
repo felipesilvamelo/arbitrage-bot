@@ -33,6 +33,7 @@ import com.uniswap.lab.engine.BaseArbEngine
 import com.uniswap.lab.engine.PerpArbEngine
 import com.uniswap.lab.engine.SessionPnlAggregator
 import com.uniswap.lab.domain.models.CexTradeType
+import com.uniswap.lab.core.event.NewPairDiscoveredEvent
 import com.uniswap.lab.monitor.BinanceOrderBookFeed
 import com.uniswap.lab.monitor.OkxOrderBookFeed
 import com.uniswap.lab.monitor.OkxPriceFeed
@@ -41,6 +42,7 @@ import com.uniswap.lab.cex.OkxTradeClient
 import jakarta.annotation.PreDestroy
 import java.math.BigDecimal
 import java.math.RoundingMode
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
@@ -141,6 +143,18 @@ class PairEngineConfig(
      * para evitar dependência circular entre beans.
      */
     private var binanceBookFeedRef: BinanceOrderBookFeed? = null
+
+    // ── Referências para hot-reload (populadas em altArbEngines) ──────────────
+    /** Referência ao SharedUsdcReserve para criação de PairInventoryService em runtime. */
+    @Volatile private var sharedUsdcRef: SharedUsdcReserve? = null
+    /** Referência ao SessionPnlAggregator compartilhado entre todos os engines. */
+    @Volatile private var pnlAggregatorRef: SessionPnlAggregator? = null
+    /** Referência ao CexClientRegistry para validação de exchanges ativas. */
+    @Volatile private var cexRegistryRef: CexClientRegistry? = null
+    /** Referência ao BinanceTradeClient para hot-reload de símbolos PERP. */
+    @Volatile private var binanceClientRef: BinanceTradeClient? = null
+    /** Todos os símbolos Binance ativos — usado para reconectar o feed com novos símbolos. */
+    private val trackedBinanceSymbols = CopyOnWriteArrayList<String>()
 
     /**
      * Pool compartilhado de USDC entre todos os engines de pares ativos.
@@ -276,6 +290,7 @@ class PairEngineConfig(
                 .map { it.productId }
                 .distinct()
             log.info("[MULTI-PAR] Iniciando BinanceOrderBookFeed para {}", symbols)
+            trackedBinanceSymbols.addAll(symbols)
             binanceBookFeedRef = BinanceOrderBookFeed(symbols).also { it.connect() }
 
             // Registra símbolos PERP como Futures para roteamento correto de depth/ticker
@@ -289,6 +304,12 @@ class PairEngineConfig(
                     log.info("[MULTI-PAR] Binance símbolo {} registrado como Futures", symbol)
                 }
         }
+
+        // Popula referências para hot-reload em runtime
+        sharedUsdcRef    = sharedUsdc
+        pnlAggregatorRef = pnlAggregator
+        cexRegistryRef   = cexRegistry
+        binanceClientRef = binanceClient
 
         log.info("[MULTI-PAR] CexClientRegistry ativo com exchanges: {}", cexRegistry.enabledExchangeIds())
 
@@ -428,6 +449,206 @@ class PairEngineConfig(
             log.info("[MULTI-PAR] Engine {} agendado (tick: {} ms)", pair.id, pair.tickIntervalMs)
             engine
         }
+    }
+
+    // ── Hot-Reload (NewPairDiscoveredEvent) ───────────────────────────────────
+
+    /**
+     * Listener do evento [NewPairDiscoveredEvent] — publicado pelo [OnboardNewPairUseCase]
+     * quando um novo par é auto-descoberto com `enabled=true`.
+     *
+     * Inicia o engine do novo par em runtime sem interromper os pares já ativos.
+     * Thread-safe: sincronizado para evitar inicializações simultâneas do mesmo par.
+     */
+    @EventListener
+    @Synchronized
+    fun onNewPairDiscovered(event: NewPairDiscoveredEvent) {
+        val pair = event.pair
+        log.info("[HOT-RELOAD] Novo par descoberto: {} (source={}) — iniciando rastreamento.", pair.id, event.source)
+        startTrackingForPair(pair)
+    }
+
+    /**
+     * Inicia o rastreamento de um novo par em runtime (hot-reload).
+     *
+     * Fluxo:
+     *  1. Registra o par no DEX feed (adiciona poolId ao WebSocket existente).
+     *  2. Conecta novos WebSockets CEX se necessário (Binance order book).
+     *  3. Registra candidatos PERP no funding rate service.
+     *  4. Cria o engine adequado (ArbEngine / AltArbEngine / PerpArbEngine).
+     *  5. Agenda o engine num scheduler dedicado.
+     *
+     * Guarda: pré-flight deve ter completado ([preflightDone] = true) para
+     * que o engine comece a avaliar imediatamente após o agendamento.
+     */
+    @Synchronized
+    fun startTrackingForPair(pair: PairConfig) {
+        val sharedUsdc    = sharedUsdcRef    ?: run { log.error("[HOT-RELOAD] sharedUsdcRef não inicializado — abortando hot-reload para {}", pair.id); return }
+        val pnlAggregator = pnlAggregatorRef ?: run { log.error("[HOT-RELOAD] pnlAggregatorRef não inicializado — abortando hot-reload para {}", pair.id); return }
+        val cexRegistry   = cexRegistryRef   ?: run { log.error("[HOT-RELOAD] cexRegistryRef não inicializado — abortando hot-reload para {}", pair.id); return }
+
+        // 1. Registra o par no DEX feed (reconecta WebSocket incluindo o novo poolId)
+        try {
+            dexFeed.registerPairs(listOf(pair))
+        } catch (e: Exception) {
+            log.error("[HOT-RELOAD][{}] Falha ao registrar no DEX feed: {}", pair.id, e.message)
+            return
+        }
+
+        // 2. Conecta novos streams CEX Binance se necessário
+        val binanceCandidates = pair.cexCandidates.filter { it.exchangeId.uppercase() == "BINANCE" }
+        if (binanceCandidates.isNotEmpty() && binanceClientRef != null) {
+            val newSymbols = binanceCandidates.map { it.productId }.distinct()
+                .filter { sym -> trackedBinanceSymbols.none { it.equals(sym, ignoreCase = true) } }
+
+            if (newSymbols.isNotEmpty()) {
+                trackedBinanceSymbols.addAll(newSymbols)
+                if (binanceBookFeedRef != null) {
+                    binanceBookFeedRef!!.addSymbolsAndReconnect(newSymbols)
+                } else {
+                    binanceBookFeedRef = BinanceOrderBookFeed(trackedBinanceSymbols.toList()).also { it.connect() }
+                }
+                log.info("[HOT-RELOAD] Binance WebSocket atualizado com novos símbolos: {}", newSymbols)
+
+                // Registra PERP symbols como Futures
+                binanceCandidates
+                    .filter { it.tradeType == CexTradeType.PERP }
+                    .map { it.productId }
+                    .distinct()
+                    .forEach { sym ->
+                        binanceClientRef!!.registerFuturesSymbol(sym)
+                        log.info("[HOT-RELOAD] Binance símbolo {} registrado como Futures", sym)
+                    }
+            }
+        }
+
+        // 3. Registra candidatos PERP no funding rate service
+        pair.cexCandidates.forEach { candidate ->
+            fundingRateService.registerPerpCandidate(candidate.exchangeId, candidate.productId, candidate.tradeType)
+        }
+
+        // 4. Valida que há ao menos uma exchange ativa para o par
+        val activeCandidates = pair.cexCandidates.filter { cexRegistry.isEnabled(it.exchangeId) }
+        if (activeCandidates.isEmpty()) {
+            log.error("[HOT-RELOAD][{}] Nenhuma exchange ativa. Exchanges: {}. Engine NÃO iniciado.",
+                pair.id, pair.cexCandidates.map { it.exchangeId })
+            return
+        }
+
+        // 5. Cria o engine adequado ao tipo do par
+        val pairInventory = PairInventoryService(
+            pair       = pair,
+            wallet     = wallet,
+            priceFeed  = priceFeed,
+            defaults   = defaults,
+            sharedUsdc = sharedUsdc,
+        )
+
+        val isPerpOnly = pair.cexCandidates.isNotEmpty() &&
+            pair.cexCandidates.all { it.tradeType == CexTradeType.PERP }
+
+        val engine = when {
+            isPerpOnly -> {
+                log.info("[HOT-RELOAD] Par {} PERP-only — instanciando PerpArbEngine", pair.id)
+                PerpArbEngine(
+                    pair                       = pair,
+                    execution                  = execution,
+                    poolReader                 = poolReader,
+                    dexRegistry                = dexRegistry,
+                    hedged                     = hedged,
+                    pairInventory              = pairInventory,
+                    cexInventory               = cexInventory,
+                    priceFeed                  = priceFeed,
+                    dexFeed                    = dexFeed,
+                    metrics                    = metrics,
+                    telegram                   = telegram,
+                    objectMapper               = objectMapper,
+                    maxReverts                 = maxReverts,
+                    cooldownMin                = cooldownMin,
+                    cexFeeProvider             = cexFeeProvider,
+                    cooldownBetweenTradesMs    = cooldownBetweenTradesMs,
+                    gasPriceGwei               = gasPriceGwei,
+                    loggingConfig              = loggingConfig,
+                    cexRegistry                = cexRegistry,
+                    fundingRateService         = fundingRateService,
+                    dailyLossLimitUsd          = exitProps.dailyLossLimitUsd,
+                    maxConcurrentPerpPositions = exitProps.maxConcurrentPerpPositions,
+                    gasPriceOracle             = gasPriceOracle,
+                    sessionPnlAggregator       = pnlAggregator,
+                    toggleService              = toggleService,
+                    perpMarginService          = perpMarginService,
+                )
+            }
+            pair.baseIsNativeEth -> ArbEngine(
+                pair                       = pair,
+                execution                  = execution,
+                poolReader                 = poolReader,
+                dexRegistry                = dexRegistry,
+                hedged                     = hedged,
+                pairInventory              = pairInventory,
+                cexInventory               = cexInventory,
+                priceFeed                  = priceFeed,
+                dexFeed                    = dexFeed,
+                metrics                    = metrics,
+                telegram                   = telegram,
+                objectMapper               = objectMapper,
+                maxReverts                 = maxReverts,
+                cooldownMin                = cooldownMin,
+                cexFeeProvider             = cexFeeProvider,
+                cooldownBetweenTradesMs    = cooldownBetweenTradesMs,
+                gasPriceGwei               = gasPriceGwei,
+                loggingConfig              = loggingConfig,
+                cexRegistry                = cexRegistry,
+                fundingRateService         = fundingRateService,
+                dailyLossLimitUsd          = exitProps.dailyLossLimitUsd,
+                maxConcurrentPerpPositions = exitProps.maxConcurrentPerpPositions,
+                gasPriceOracle             = gasPriceOracle,
+                sessionPnlAggregator       = pnlAggregator,
+                toggleService              = toggleService,
+            )
+            else -> AltArbEngine(
+                pair                       = pair,
+                execution                  = execution,
+                poolReader                 = poolReader,
+                dexRegistry                = dexRegistry,
+                hedged                     = hedged,
+                pairInventory              = pairInventory,
+                cexInventory               = cexInventory,
+                priceFeed                  = priceFeed,
+                dexFeed                    = dexFeed,
+                metrics                    = metrics,
+                telegram                   = telegram,
+                objectMapper               = objectMapper,
+                maxReverts                 = maxReverts,
+                cooldownMin                = cooldownMin,
+                cexFeeProvider             = cexFeeProvider,
+                cooldownBetweenTradesMs    = cooldownBetweenTradesMs,
+                gasPriceGwei               = gasPriceGwei,
+                loggingConfig              = loggingConfig,
+                cexRegistry                = cexRegistry,
+                fundingRateService         = fundingRateService,
+                dailyLossLimitUsd          = exitProps.dailyLossLimitUsd,
+                maxConcurrentPerpPositions = exitProps.maxConcurrentPerpPositions,
+                gasPriceOracle             = gasPriceOracle,
+                sessionPnlAggregator       = pnlAggregator,
+                toggleService              = toggleService,
+            )
+        }
+
+        // 6. Agenda o engine num scheduler dedicado (uma thread por par)
+        val pairScheduler = Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "arb-${pair.id}").also { it.isDaemon = true }
+        }
+        schedulers.add(pairScheduler)
+
+        val future = pairScheduler.scheduleWithFixedDelay(
+            { runEngine(engine) },
+            pair.tickIntervalMs,
+            pair.tickIntervalMs,
+            TimeUnit.MILLISECONDS,
+        )
+        scheduledFutures.add(future)
+        log.info("[HOT-RELOAD] Engine {} agendado com sucesso (tick: {} ms)", pair.id, pair.tickIntervalMs)
     }
 
     @PreDestroy

@@ -1,5 +1,6 @@
 package com.uniswap.lab.core.onboarding
 
+import com.uniswap.lab.core.event.NewPairDiscoveredEvent
 import com.uniswap.lab.domain.exception.DomainException
 import com.uniswap.lab.domain.models.PairConfig
 import com.uniswap.lab.domain.models.TokenDescriptor
@@ -7,6 +8,7 @@ import com.uniswap.lab.domain.onboarding.CexDiscoveryPort
 import com.uniswap.lab.domain.onboarding.PairConfigPersistencePort
 import com.uniswap.lab.domain.onboarding.TokenMetadataPort
 import org.slf4j.LoggerFactory
+import org.springframework.context.ApplicationEventPublisher
 import org.springframework.stereotype.Service
 import java.math.BigDecimal
 
@@ -33,6 +35,7 @@ class OnboardNewPairUseCase(
     private val tokenMetadataPort: TokenMetadataPort,
     private val cexDiscoveryPort: CexDiscoveryPort,
     private val persistencePort: PairConfigPersistencePort,
+    private val eventPublisher: ApplicationEventPublisher,
 ) {
     fun execute(command: OnboardPairCommand): PairConfig {
         val symbol = command.symbol.uppercase()
@@ -74,14 +77,18 @@ class OnboardNewPairUseCase(
             minCexBaseReserve     = DEFAULT_MIN_CEX_BASE_RESERVE,
             tickIntervalMs        = DEFAULT_TICK_INTERVAL_MS,
             cexCandidates         = discovery.candidates,
-            enabled               = false,
+            enabled               = command.autoEnabled,
         )
 
-        return persistencePort.save(pairConfig).also {
+        return persistencePort.save(pairConfig).also { savedPair ->
             log.info(
-                "onboarding.complete pair={} cexCount={} poolFee={} enabled=false",
-                pairId, discovery.candidates.size, metadata.poolFee,
+                "onboarding.complete pair={} cexCount={} poolFee={} enabled={}",
+                pairId, discovery.candidates.size, metadata.poolFee, command.autoEnabled,
             )
+            // Publica evento para hot-reload do engine em runtime (sem reinicialização)
+            if (command.autoEnabled) {
+                eventPublisher.publishEvent(NewPairDiscoveredEvent(pair = savedPair))
+            }
         }
     }
 

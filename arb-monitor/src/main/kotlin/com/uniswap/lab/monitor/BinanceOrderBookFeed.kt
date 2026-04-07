@@ -33,8 +33,10 @@ import java.util.concurrent.TimeUnit
  * `cex_secondary_exchange = 'BINANCE'` e `arbitrage.exchanges.binance.enabled = true`.
  */
 class BinanceOrderBookFeed(
-    private val symbols: List<String>,
+    symbols: List<String>,
 ) {
+    /** Lista mutável de símbolos — permite adição dinâmica via [addSymbolsAndReconnect]. */
+    private val activeSymbols: MutableList<String> = symbols.toMutableList()
     private val log    = LoggerFactory.getLogger(BinanceOrderBookFeed::class.java)
     private val mapper = ObjectMapper().registerKotlinModule()
 
@@ -65,12 +67,12 @@ class BinanceOrderBookFeed(
 
     @PostConstruct
     fun connect() {
-        if (symbols.isEmpty() || shuttingDown) return
+        if (activeSymbols.isEmpty() || shuttingDown) return
 
         // Binance combined stream: /stream?streams=uni@depth20@100ms/link@depth20@100ms
-        val streamParam = symbols.joinToString("/") { "${it.lowercase()}@depth20@100ms" }
-        val url = if (symbols.size == 1)
-            "$BASE_WS_URL/${symbols[0].lowercase()}@depth20@100ms"
+        val streamParam = activeSymbols.joinToString("/") { "${it.lowercase()}@depth20@100ms" }
+        val url = if (activeSymbols.size == 1)
+            "$BASE_WS_URL/${activeSymbols[0].lowercase()}@depth20@100ms"
         else
             "wss://stream.binance.com:9443/stream?streams=$streamParam"
 
@@ -80,7 +82,7 @@ class BinanceOrderBookFeed(
 
             override fun onOpen(ws: WebSocket, response: Response) {
                 reconnectAttempt = 0
-                log.info("[ORDER BOOK FEED] Binance WebSocket conectado — inscrito em {}", symbols)
+                log.info("[ORDER BOOK FEED] Binance WebSocket conectado — inscrito em {}", activeSymbols)
             }
 
             override fun onMessage(ws: WebSocket, text: String) {
@@ -98,7 +100,7 @@ class BinanceOrderBookFeed(
                         streamName.substringBefore("@").uppercase()
                     } else {
                         // Single stream: usar o único symbol registrado
-                        symbols.firstOrNull() ?: return
+                        activeSymbols.firstOrNull() ?: return
                     }
 
                     books[symbol]        = OrderBookDepth(bids = bids, asks = asks)
@@ -119,6 +121,32 @@ class BinanceOrderBookFeed(
                 if (!shuttingDown) scheduleReconnect()
             }
         })
+    }
+
+    /**
+     * Adiciona novos símbolos ao feed e reconecta o WebSocket incluindo todos os streams.
+     *
+     * Thread-safe: sincronizado para evitar reconexões simultâneas.
+     * Símbolos já presentes são ignorados (idempotente).
+     *
+     * Chamado pelo [com.uniswap.lab.app.config.PairEngineConfig] durante hot-reload
+     * quando um novo par Binance é descoberto pelo Bot Caçador.
+     */
+    @Synchronized
+    fun addSymbolsAndReconnect(newSymbols: List<String>) {
+        val toAdd = newSymbols
+            .map { it.uppercase() }
+            .filter { sym -> activeSymbols.none { it.uppercase() == sym } }
+        if (toAdd.isEmpty()) return
+
+        activeSymbols.addAll(toAdd)
+        log.info("[HOT-RELOAD][ORDER BOOK FEED] Adicionando símbolos Binance: {} — reconectando (total: {})",
+            toAdd, activeSymbols)
+
+        // Fecha o socket atual graciosamente antes de reconectar com os novos símbolos
+        socket?.close(1000, "Hot-reload com novos símbolos")
+        // O onClosing/onFailure dispara scheduleReconnect() — mas como não estamos shuttingDown,
+        // o reconnect usará activeSymbols atualizado via connect()
     }
 
     @PreDestroy

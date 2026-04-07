@@ -32,7 +32,7 @@ class OkxTradeClient(
     private val secretKey: String,
     private val passphrase: String,
     private val objectMapper: ObjectMapper,
-) : CexTradeClient {
+) : CexTradeClient, CexMarketScannerPort {
 
     override fun exchangeId(): String = "OKX"
 
@@ -483,6 +483,59 @@ class OkxTradeClient(
         }
     }
 
+    // ─── CexMarketScannerPort ─────────────────────────────────────────────────
+
+    /**
+     * Busca os [limit] tokens com maior volume de quote (USDT) nas últimas 24h via API pública OKX.
+     *
+     * GET https://www.okx.com/api/v5/market/tickers?instType={SPOT|SWAP}
+     *
+     * Endpoint público — sem autenticação. Retorna lista vazia em caso de erro.
+     */
+    override fun fetchTopTokensByVolume(instType: String, limit: Int): List<CexTopToken> {
+        return try {
+            val okxInstType = when (instType.uppercase()) {
+                "SWAP", "FUTURES", "PERP" -> "SWAP"
+                else -> "SPOT"
+            }
+            val url = "$BASE_URL/api/v5/market/tickers?instType=$okxInstType"
+            // Usa cliente público sem HMAC para endpoint público
+            val response = PUBLIC_HTTP_CLIENT.newCall(
+                Request.Builder().url(url).get().build()
+            ).execute()
+            val body = response.body?.string() ?: ""
+            val root = objectMapper.readValue(body, OkxTickersResponse::class.java)
+            if (root.code != "0") {
+                log.warn("[CEX-OKX] Falha ao buscar tickers: code={} msg={}", root.code, root.msg)
+                return emptyList()
+            }
+            root.data
+                ?.filter { t ->
+                    // Filtra apenas pares USDT (SPOT: "BTC-USDT", SWAP: "BTC-USDT-SWAP")
+                    val parts = t.instId?.split("-") ?: emptyList()
+                    parts.contains("USDT") &&
+                    (t.volCcy24h?.toBigDecimalOrNull() ?: BigDecimal.ZERO) > BigDecimal.ZERO
+                }
+                ?.sortedByDescending { t -> t.volCcy24h?.toBigDecimalOrNull() ?: BigDecimal.ZERO }
+                ?.take(limit)
+                ?.mapNotNull { t ->
+                    val instId = t.instId ?: return@mapNotNull null
+                    // "BTC-USDT" ou "BTC-USDT-SWAP" → base = "BTC"
+                    val base = instId.substringBefore("-").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    CexTopToken(
+                        symbol         = base,
+                        productId      = instId,
+                        quoteVolume24h = t.volCcy24h?.toBigDecimalOrNull() ?: BigDecimal.ZERO,
+                        exchangeId     = "OKX",
+                    )
+                }
+                ?: emptyList()
+        } catch (e: Exception) {
+            log.warn("[CEX-OKX] Falha ao buscar top tokens por volume: {}", e.message)
+            emptyList()
+        }
+    }
+
     // ─── Internal helpers ─────────────────────────────────────────────────────
 
     private fun pollOrderFill(orderId: String, instId: String, maxAttempts: Int, delayMs: Long): CexOrderResult {
@@ -730,4 +783,18 @@ class OkxTradeClient(
             val pnl:    String? = null,
         )
     }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private data class OkxTickersResponse(
+        val code: String = "",
+        val msg:  String = "",
+        val data: List<OkxTickerData>? = null,
+    )
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private data class OkxTickerData(
+        val instId:    String? = null,
+        /** Volume de trading 24h em quote currency (USDT). */
+        val volCcy24h: String? = null,
+    )
 }

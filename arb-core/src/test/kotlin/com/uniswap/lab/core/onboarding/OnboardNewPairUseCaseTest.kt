@@ -11,6 +11,7 @@ import com.uniswap.lab.domain.onboarding.PairConfigPersistencePort
 import com.uniswap.lab.domain.onboarding.TokenMetadata
 import com.uniswap.lab.domain.onboarding.TokenMetadataPort
 import io.mockk.every
+import io.mockk.justRun
 import io.mockk.mockk
 import io.mockk.slot
 import io.mockk.verify
@@ -18,6 +19,7 @@ import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.springframework.context.ApplicationEventPublisher
 import java.math.BigDecimal
 
 /**
@@ -35,12 +37,14 @@ class OnboardNewPairUseCaseTest {
     private val tokenMetadataPort  = mockk<TokenMetadataPort>()
     private val cexDiscoveryPort   = mockk<CexDiscoveryPort>()
     private val persistencePort    = mockk<PairConfigPersistencePort>()
+    private val eventPublisher     = mockk<ApplicationEventPublisher>()
 
     private lateinit var useCase: OnboardNewPairUseCase
 
     @BeforeEach
     fun setUp() {
-        useCase = OnboardNewPairUseCase(tokenMetadataPort, cexDiscoveryPort, persistencePort)
+        justRun { eventPublisher.publishEvent(any()) }
+        useCase = OnboardNewPairUseCase(tokenMetadataPort, cexDiscoveryPort, persistencePort, eventPublisher)
     }
 
     // ── Cenário 1: Happy Path ──────────────────────────────────────────────────

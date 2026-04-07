@@ -88,7 +88,30 @@ arbitrage:
     auto-recovery-enabled: true
     max-orphan-age-for-recovery-ms: 300000
 
-  # ── 3.5 UTILITÁRIOS E OBSERVABILIDADE LIGEIRA ──────────────────────────────
+  # ── 3.5 BOT CAÇADOR — DESCOBERTA AUTÔNOMA DE MERCADOS ─────────────────────
+  # Varre os top tokens por volume 24h nas CEXs ativas e onboarda automaticamente
+  # novos pares com enabled=true, disparando hot-reload sem reinicialização.
+  auto-discovery:
+    enabled: ${AUTO_DISCOVERY_ENABLED:false}   # Desabilitado por padrão — ativar com cautela
+    top-n: ${AUTO_DISCOVERY_TOP_N:30}          # Top N tokens por exchange a considerar
+    inst-type: ${AUTO_DISCOVERY_INST_TYPE:SPOT}  # "SPOT" ou "SWAP"
+    interval-ms: ${AUTO_DISCOVERY_INTERVAL_MS:14400000}       # 4 horas (padrão)
+    initial-delay-ms: ${AUTO_DISCOVERY_INITIAL_DELAY_MS:60000} # 1 min após startup
+    exclude-symbols:
+      - USDC
+      - USDT
+      - BUSD
+      - DAI
+      - FDUSD
+      - TUSD
+      - USDD
+      - USDP
+      - BTC
+      - ETH
+      - WETH
+      - WBTC
+
+  # ── 3.6 UTILITÁRIOS E OBSERVABILIDADE LIGEIRA ──────────────────────────────
   multi-pair:
     extra-price-feed-products: "BTC-USDT,VIRTUAL-USDT-SWAP,AAVE-USDT"
     
