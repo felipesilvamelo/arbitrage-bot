@@ -399,6 +399,21 @@ abstract class BaseArbEngine(
             direction = TradeDirection.from(cexMidPrice, dexPrice)
         }
 
+        // ── Guard de sanidade: rejeita preço DEX com ratio > 10× ou < 0.1× do CEX ──────────
+        // Protege contra sqrtPriceX96 corrompido (pool vazia, pool ID errado, tick no limite)
+        // que gera valores astronômicos capaz de causar overflow em NUMERIC(18,8) do banco.
+        // A segunda linha de defesa após o teto absoluto em UniswapDexPriceFeed.
+        run {
+            val ratio = dexPrice.divide(cexMidPrice, 8, RoundingMode.HALF_UP)
+            if (ratio > BigDecimal.TEN || ratio < BigDecimal("0.1")) {
+                log.warn("[{}] SKIP[DEX_PRICE_SANITY] Preço DEX suspeito: {} (CEX mid={}; ratio={}×) — descartado.",
+                    pair.id, dexPrice.toPlainString(),
+                    cexMidPrice.setScale(4, RoundingMode.HALF_UP),
+                    ratio.setScale(4, RoundingMode.HALF_UP))
+                return
+            }
+        }
+
         val directionCooldown = if (direction == TradeDirection.DEX_SELL) sellCooldownUntil else buyCooldownUntil
         if (now < directionCooldown) return
 
