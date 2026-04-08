@@ -13,14 +13,12 @@ import java.math.RoundingMode
 /**
  * Verifica que os feeds de preço CEX estão ativos para todos os pares configurados.
  *
- * Fluxo:
- * 1. Aguarda até 15s pelo ETH-USDT (warm-up do WebSocket OKX).
- * 2. Após o warm-up, verifica o feed de cada par ativo via [PairConfig.cexPriceFeedProductId].
- *    ETH-USDT já está coberto pelo warm-up — apenas pares distintos são verificados em seguida.
+ * Aguarda até 15s por qualquer provedor CEX (warm-up do WebSocket).
+ * Verifica o feed de cada par ativo via [PairConfig.cexPriceFeedProductId].
  *
  * Output consolidado: `"ETH-USDT=$1842 ✅ | LINK-USDT=$13.24 ✅"`
  *
- * Falha CRITICAL se o feed ETH-USDT não chegar em 15s (WebSocket desconectado).
+ * Falha CRITICAL se nenhum preço chegar em 15s (WebSockets desconectados).
  * Falha CRITICAL se qualquer feed de par ativo estiver ausente após o warm-up.
  */
 @Component
@@ -32,38 +30,46 @@ class PriceFeedCheck(
     private val log = LoggerFactory.getLogger(PriceFeedCheck::class.java)
 
     override fun run(): CheckResult {
-        // ── Warm-up: aguarda feed ETH-USDT (WebSocket OKX) ────────────────────
-        var ethPrice: BigDecimal? = null
+        val activeFeeds = pairConfig.activePairs()
+            .map { it.cexPriceFeedProductId }
+            .distinct()
+
+        if (activeFeeds.isEmpty()) {
+            return CheckResult(name, true, "nenhum par ativo configurado para verificação de feed")
+        }
+
+        // ── Warm-up: aguarda o primeiro feed CEX ativo ────────────────────────
+        var anyPriceGained = false
         for (attempt in 1..15) {
-            ethPrice = priceFeed.getLatestPrice()
-            if (ethPrice != null && ethPrice > BigDecimal.ZERO) break
+            for (feedId in activeFeeds) {
+                val p = priceFeed.getLatestPriceFor(feedId)
+                if (p != null && p > BigDecimal.ZERO) {
+                    anyPriceGained = true
+                    break
+                }
+            }
+            if (anyPriceGained) break
             if (attempt < 15) {
-                log.info("[PREFLIGHT] … Feed CEX: aguardando WebSocket OKX ({}/15)", attempt)
+                log.info("[PREFLIGHT] … Feed CEX: aguardando conexões WebSocket ({}/15)", attempt)
                 Thread.sleep(1_000)
             }
         }
-        if (ethPrice == null || ethPrice <= BigDecimal.ZERO)
-            return CheckResult(name, false, "sem preço após 15s — WebSocket OKX desconectado?")
+        
+        if (!anyPriceGained) {
+            return CheckResult(name, false, "sem preço após 15s — WebSockets desconectados ou feeds não encontrados?")
+        }
 
-        // ── Verifica feed de cada par ativo ────────────────────────────────────
+        // ── Verifica feed de cada par ativo individualmente ────────────────────
         val feedResults = mutableListOf<String>()
         val failures    = mutableListOf<String>()
 
-        // ETH-USDT já validado no warm-up
-        feedResults += "ETH-USDT=\$${ethPrice.setScale(2, RoundingMode.HALF_UP)} ✅"
-
-        // Pares distintos (exclui ETH-USDT já verificado)
-        val pairsToCheck = pairConfig.activePairs()
-            .distinctBy { it.cexPriceFeedProductId }
-            .filter { it.cexPriceFeedProductId != "ETH-USDT" }
-
-        for (pair in pairsToCheck) {
-            val price = priceFeed.getLatestPriceFor(pair.cexPriceFeedProductId)
+        for (feedId in activeFeeds) {
+            val price = priceFeed.getLatestPriceFor(feedId)
             if (price != null && price > BigDecimal.ZERO) {
-                feedResults += "${pair.cexPriceFeedProductId}=\$${price.setScale(4, RoundingMode.HALF_UP)} ✅"
+                feedResults += "$feedId=\$${price.setScale(4, RoundingMode.HALF_UP)} ✅"
             } else {
-                feedResults += "${pair.cexPriceFeedProductId}=indisponível ❌"
-                failures    += pair.cexPriceFeedProductId
+                feedResults += "$feedId=indisponível ❌"
+                failures    += feedId
             }
         }
 

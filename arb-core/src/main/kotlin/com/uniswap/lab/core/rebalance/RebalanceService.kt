@@ -79,7 +79,19 @@ class RebalanceService(
         val pairCex = pair.cexCandidates.firstOrNull()?.exchangeId
             ?.let { cexRegistry.getClient(it) } ?: cex
 
-        val (bid, ask) = pairCex.getBestBidAsk(pair.cexTradingProductId)
+        val book = cexRegistry.getBook(pairCex.exchangeId(), pair.cexTradingProductId)
+        
+        val (bid, ask) = try {
+            if (book != null && book.bids.isNotEmpty() && book.asks.isNotEmpty()) {
+                Pair(book.bids.first().price, book.asks.first().price)
+            } else {
+                pairCex.getBestBidAsk(pair.cexTradingProductId)
+            }
+        } catch (e: Exception) {
+            log.warn("[REBALANCE] Falha ao obter bid/ask via WS & REST para {}: {}", pair.id, e.message)
+            return
+        }
+
         if (bid == BigDecimal.ZERO || ask == BigDecimal.ZERO) {
             log.warn("[REBALANCE] Preço indisponível para {} — skip.", pair.id)
             return

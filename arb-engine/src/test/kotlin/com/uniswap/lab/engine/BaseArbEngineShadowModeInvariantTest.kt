@@ -521,6 +521,63 @@ class BaseArbEngineShadowModeInvariantTest {
         }
     }
 
+    // ── Invariante 6 — Guard de sanidade do preço DEX ────────────────────────
+
+    /**
+     * Inv6 — Preço DEX com ratio > 10× o preço CEX bloqueia evaluate() sem dispatch nem shadow.
+     *
+     * Reproduz o bug de produção AAVE/USDC onde sqrtPriceX96 próximo a 2^160 gerou
+     * dexPrice ≈ 3.4×10^50 contra cexMid ≈ $3000, causando overflow em NUMERIC(18,8)
+     * e DataIntegrityViolationException na gravação do hedge_journal.
+     *
+     * Invariante: nem [HedgedExecutionService.recordShadowEntry] nem
+     * [HedgedExecutionService.executePairHedgedTrade] são chamados.
+     */
+    @Test
+    fun `should_skipEvaluate_when_dexPriceRatioExceedsTenTimesCexMidPrice`() {
+        // Simula sqrtPriceX96 próximo ao máximo (2^160): preço absurdo em produção
+        val corruptedDexPrice = BigDecimal("340256786836388094070642339899681172762184831912259.7651")
+        every { dexFeed.latestPriceFor(any()) }   returns corruptedDexPrice
+        every { poolReader.fetchDexPrice(any()) }  returns corruptedDexPrice
+        every { toggleService.isExecutionEnabled } returns false
+
+        buildSpotEngine().evaluate()
+
+        verify(exactly = 0) {
+            hedged.recordShadowEntry(any(), any(), any(), any(), any(), any(), any(), any())
+        }
+        verify(exactly = 0) {
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+        }
+    }
+
+    /**
+     * Inv6b — Preço DEX com ratio < 0.1× o preço CEX (DEX 10× mais barato que CEX) também é rejeitado.
+     *
+     * Garante simetria do guard: sqrtPriceX96 próximo a zero produz preço minúsculo que,
+     * dividido pelo decimalAdjustment, resulta em valor próximo a zero ou negativo — igualmente inválido.
+     *
+     * Invariante: nem [HedgedExecutionService.recordShadowEntry] nem
+     * [HedgedExecutionService.executePairHedgedTrade] são chamados.
+     */
+    @Test
+    fun `should_skipEvaluate_when_dexPriceRatioBelowOneTenthOfCexMidPrice`() {
+        // CEX mid ≈ 3000, DEX = 200 → ratio = 0.0667 < 0.1 → guard ativa
+        val suspiciouslyLowDexPrice = BigDecimal("200.00")
+        every { dexFeed.latestPriceFor(any()) }   returns suspiciouslyLowDexPrice
+        every { poolReader.fetchDexPrice(any()) }  returns suspiciouslyLowDexPrice
+        every { toggleService.isExecutionEnabled } returns false
+
+        buildSpotEngine().evaluate()
+
+        verify(exactly = 0) {
+            hedged.recordShadowEntry(any(), any(), any(), any(), any(), any(), any(), any())
+        }
+        verify(exactly = 0) {
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+        }
+    }
+
     // ── Invariante 4 — SPOT: execução real não registra shadow ───────────────
 
     /**

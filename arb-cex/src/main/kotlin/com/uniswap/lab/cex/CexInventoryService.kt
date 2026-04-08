@@ -162,10 +162,14 @@ class CexInventoryService(
     fun fetchTakerFeeRate(): BigDecimal? = client.getTakerFeeRate()
 
     /**
-     * Scheduled refresh every 60 s. Updates cache and logs current balances.
+     * Scheduled refresh every 300 s (5 min) fallback.
+     * Updates cache and logs current balances if the Private WSS stream drops.
      */
-    @Scheduled(fixedDelay = 60_000)
+    @Scheduled(fixedDelay = 300_000)
     fun updateCexMetrics() {
         refreshBalances()
+        log.debug("[INVENTORY] Scheduled fallback REST executado — ETH={} USD={}", 
+            _cachedEth.setScale(4, RoundingMode.HALF_UP),
+            _cachedUsd.setScale(2, RoundingMode.HALF_UP))
     }
 }

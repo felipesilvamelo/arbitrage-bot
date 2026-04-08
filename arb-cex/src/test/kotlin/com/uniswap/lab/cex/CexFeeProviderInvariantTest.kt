@@ -4,6 +4,7 @@ import io.mockk.*
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.springframework.beans.factory.ObjectProvider
 import java.math.BigDecimal
 
 /**
@@ -21,9 +22,10 @@ import java.math.BigDecimal
  */
 class CexFeeProviderInvariantTest {
 
-    private val okxClient    = mockk<CexTradeClient>()
-    private val binanceClient = mockk<CexTradeClient>()
-    private val registry     = mockk<CexClientRegistry>()
+    private val okxClient        = mockk<CexTradeClient>()
+    private val binanceClient    = mockk<CexTradeClient>()
+    private val registry         = mockk<CexClientRegistry>()
+    private val registryProvider = mockk<ObjectProvider<CexClientRegistry>>()
 
     private lateinit var feeProvider: CexFeeProvider
 
@@ -33,8 +35,9 @@ class CexFeeProviderInvariantTest {
         every { registry.getClient("BINANCE") } returns binanceClient
         every { registry.getClient("UNKNOWN") } returns null
         every { registry.enabledExchangeIds() } returns setOf("OKX", "BINANCE")
+        every { registryProvider.getObject() }  returns registry
 
-        feeProvider = CexFeeProvider(registry)
+        feeProvider = CexFeeProvider(registryProvider)
     }
 
     /**

@@ -45,17 +45,44 @@ class PairInventoryService(
         /** Spread mínimo absoluto — fallback quando tradeSizeUsd ≤ 0. */
         val MIN_SPREAD_PCT: BigDecimal = BigDecimal("0.0015")  // 0.15%
         private val WEI_PER_ETH = BigDecimal("1e18")
+        private const val ETH_BALANCE_TTL_MS = 30_000L  // 30s
     }
+
+    /** Cache do saldo ETH com TTL — evita abort por timeout RPC no hot-path. */
+    @Volatile private var _cachedEthBalance: BigDecimal? = null
+    @Volatile private var _ethBalanceFetchedAt: Long = 0L
 
     // ─── Balance reads ────────────────────────────────────────────────────────
 
     /**
      * Lê saldo atual de ETH nativo via RPC (necessário para verificação de gás).
      * Válido para qualquer par — gás é sempre ETH na Base.
+     *
+     * Usa cache com TTL de 30s: se a chamada RPC falhar mas existir um valor recente
+     * em cache, retorna o cache (com warn) em vez de lançar exceção e abortar o evaluate().
+     * Lança exceção apenas se não houver nenhum valor em cache — situação inicial antes
+     * do primeiro fetch bem-sucedido.
      */
     fun getEthBalance(): BigDecimal {
-        val raw = wallet.getEthBalanceRaw(wallet.walletAddress)
-        return BigDecimal(raw).divide(WEI_PER_ETH, 18, RoundingMode.HALF_UP)
+        val now = System.currentTimeMillis()
+        if (now - _ethBalanceFetchedAt < ETH_BALANCE_TTL_MS) {
+            _cachedEthBalance?.let { return it }
+        }
+        return try {
+            val raw = wallet.getEthBalanceRaw(wallet.walletAddress)
+            val balance = BigDecimal(raw).divide(WEI_PER_ETH, 18, RoundingMode.HALF_UP)
+            _cachedEthBalance = balance
+            _ethBalanceFetchedAt = now
+            balance
+        } catch (e: Exception) {
+            val cached = _cachedEthBalance
+            if (cached != null) {
+                log.warn("[{}] Falha ao ler saldo ETH (usando cache): {}", pair.id, e.message)
+                cached
+            } else {
+                throw e  // sem cache — propaga para BaseArbEngine abortar o evaluate()
+            }
+        }
     }
 
     /** Saldo atual de USDC do pool compartilhado (leitura sem RPC). */

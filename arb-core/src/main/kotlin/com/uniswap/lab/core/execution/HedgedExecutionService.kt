@@ -1,5 +1,6 @@
 package com.uniswap.lab.core.execution
 
+import com.uniswap.lab.cex.CexFeeProvider
 import com.uniswap.lab.cex.CexOrderResult
 import com.uniswap.lab.cex.CexTradeClient
 import com.uniswap.lab.core.event.HedgeClosedEvent
@@ -17,6 +18,7 @@ import com.uniswap.lab.domain.models.PairConfig
 import com.uniswap.lab.domain.models.TradeDirection
 import com.uniswap.lab.domain.models.TradeMetrics
 import org.slf4j.LoggerFactory
+import org.springframework.beans.factory.ObjectProvider
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.context.ApplicationEventPublisher
 import org.springframework.stereotype.Service
@@ -56,12 +58,22 @@ class HedgedExecutionService(
     private val priceFeed:   PriceFeed,
     private val publisher:   ApplicationEventPublisher,
     private val gasPriceOracle: com.uniswap.lab.core.blockchain.GasPriceOracle,
+    /**
+     * ObjectProvider quebra a dependência circular PairEngineConfig ↔ HedgedExecutionService
+     * sem exigir que CexClientRegistry seja open (CGLIB) — a resolução ocorre na primeira chamada.
+     */
+    private val cexRegistryProvider: ObjectProvider<com.uniswap.lab.cex.CexClientRegistry>,
     /** Registry de adapters DEX — roteia execução por protocolo (V4, V3, etc.). */
     private val dexRegistry: DexAdapterRegistry,
+    /** Provedor de taxa taker por exchange — usado para contabilizar corretagem CEX no P&L. */
+    private val cexFeeProvider: CexFeeProvider,
     @Value("\${blockchain.gas-price-gwei:0.1}")
     private val gasPriceGwei: Double = 0.1,
 ) {
     private val log = LoggerFactory.getLogger(HedgedExecutionService::class.java)
+
+    /** Resolve o CexClientRegistry de forma lazy — o bean é criado em PairEngineConfig após este serviço. */
+    private val cexRegistry: com.uniswap.lab.cex.CexClientRegistry get() = cexRegistryProvider.getObject()
 
     /**
      * Registra uma entrada "fantasma" no banco de dados para simulação do Shadow Mode.
@@ -77,6 +89,11 @@ class HedgedExecutionService(
         tradeType:         CexTradeType,
         exchangeId:        String
     ): HedgeEntry {
+        // Estima corretagem CEX de entrada para contabilidade do Shadow Mode
+        val takerFeeRate     = cexFeeProvider.getTakerFeeRate(exchangeId)
+        val notionalUsd      = amount.multiply(expectedFillPrice).setScale(4, RoundingMode.HALF_UP)
+        val estEntryCexFeeUsd = takerFeeRate.multiply(notionalUsd).setScale(4, RoundingMode.HALF_UP)
+
         val entry = HedgeEntry(
             id            = HedgeEntryId.generate(),
             pair          = pair.id,
@@ -84,9 +101,9 @@ class HedgedExecutionService(
             cexOrderId    = "SHADOW_ORDER",
             direction     = direction,
             sizeBase      = amount,
-            filled        = true, 
+            filled        = true,
             filledSize    = amount,
-            avgFillPrice  = expectedFillPrice, 
+            avgFillPrice  = expectedFillPrice,
             createdAt     = Instant.now(),
             resolvedAt    = Instant.now(),
             exchangeId    = exchangeId,
@@ -99,9 +116,11 @@ class HedgedExecutionService(
                     raw.toBigDecimalOrNull()
                         ?: run { log.warn("[SHADOW-ENTRY] gasCostUsd inválido: '{}' — registrando null.", raw); null }
                 },
+            entryCexFeeUsd  = estEntryCexFeeUsd,
         )
         val saved = hedgeRepo.save(entry)
-        log.info("[SHADOW-ENTRY][{}] Posição fantasma persistida para acompanhamento: id={}", pair.id, saved.id.value)
+        log.info("[SHADOW-ENTRY][{}] Posição fantasma persistida para acompanhamento: id={} entryCexFeeUsd=\${}",
+            pair.id, saved.id.value, estEntryCexFeeUsd)
         return saved
     }
 
@@ -340,12 +359,23 @@ class HedgedExecutionService(
 
         // Atualiza journal: filled=true após fill confirmado
         if (cexResult != null && cexResult.filled) {
-            hedgeRepo.markResolved(
+            // fee OKX já está em quote currency (USDC) — usar diretamente como USD.
+            // Fallback via taker rate × notional quando API retorna zero.
+            val entryCexFeeUsd = cexResult.fee
+                .setScale(4, RoundingMode.HALF_UP)
+                .takeIf { it > BigDecimal.ZERO }
+                ?: cexFeeProvider.getTakerFeeRate(activeCex.exchangeId())
+                    .multiply(cexResult.filledSize.multiply(cexResult.avgFillPrice))
+                    .setScale(4, RoundingMode.HALF_UP)
+
+            val entryWithFee = hedgeRepo.markResolved(
                 id           = pendingEntry.id,
                 cexOrderId   = cexResult.orderId,
                 filledSize   = cexResult.filledSize,
                 avgFillPrice = cexResult.avgFillPrice,
-            )
+            )?.copy(entryCexFeeUsd = entryCexFeeUsd)
+            if (entryWithFee != null) hedgeRepo.save(entryWithFee)
+
             // Incrementa contador PERP ao confirmar fill — sem I/O, O(1)
             if (tradeType == com.uniswap.lab.domain.models.CexTradeType.PERP) {
                 openPerpPositions.incrementAndGet()
@@ -499,10 +529,18 @@ class HedgedExecutionService(
         activeCex: CexTradeClient = cex,
     ): Boolean {
         val effectiveThreshold = pair.selfArbThresholdPct ?: DEFAULT_SELF_ARB_THRESHOLD
+        
+        // Tenta recuperar do WebSocket via Registry em O(1); senão faz fallback via REST API.
+        val book = cexRegistry.getBook(activeCex.exchangeId(), pair.cexTradingProductId)
+        
         val (bid, ask) = try {
-            activeCex.getBestBidAsk(pair.cexTradingProductId)
+            if (book != null && book.bids.isNotEmpty() && book.asks.isNotEmpty()) {
+                Pair(book.bids.first().price, book.asks.first().price)
+            } else {
+                activeCex.getBestBidAsk(pair.cexTradingProductId)
+            }
         } catch (e: Exception) {
-            log.warn("[HEDGE][{}] Self-arb check falhou (getBestBidAsk): {} — assumindo não-detectado",
+            log.warn("[HEDGE][{}] Self-arb check falhou (WebSocket & REST fallback): {} — assumindo não-detectado",
                 pair.id, e.message)
             return false
         }
@@ -657,16 +695,34 @@ class HedgedExecutionService(
         }
 
         val exitCexFillPrice  = cexExitResult.avgFillPrice
+        // fee OKX já está em quote currency (USDC) — usar diretamente como USD.
+        // Fallback via taker rate × notional quando API retorna zero.
+        val exitCexFeeUsd     = cexExitResult.fee
+            .setScale(4, RoundingMode.HALF_UP)
+            .takeIf { it > BigDecimal.ZERO }
+            ?: cexFeeProvider.getTakerFeeRate(entry.exchangeId)
+                .multiply(cexExitResult.filledSize.multiply(exitCexFillPrice))
+                .setScale(4, RoundingMode.HALF_UP)
         val totalLatencyMs    = System.currentTimeMillis() - closeStart
         val fundingFeesPaid   = entry.accumulatedFundingFees ?: BigDecimal.ZERO
 
-        hedgeRepo.markClosed(
+        // exitGasCostUsd: custo real do gas de saída estimado via oracle.
+        // Fallback para exitDexPrice quando o feed de preço estiver indisponível.
+        val ethPriceUsdExit    = priceFeed.getLatestPriceFor("ETH-USDT") ?: exitDexPrice
+        val exitGasCostUsdCalc = BigDecimal(GAS_ESTIMATE.multiply(currentGasPriceWei()))
+            .divide(WEI_PER_ETH, 18, RoundingMode.HALF_UP)
+            .multiply(ethPriceUsdExit).setScale(4, RoundingMode.HALF_UP)
+
+        // Único save: usa o retorno de markClosed (estado já CLOSED) para evitar
+        // sobrescrever status/resolvedAt com o objeto `entry` original (stale).
+        val closedEntry = hedgeRepo.markClosed(
             id             = entry.id,
             exitDexPrice   = exitDexPrice,
             exitCexPrice   = exitCexFillPrice,
-            exitGasCostUsd = null,
-            netPnlUsd      = null,
+            exitGasCostUsd = exitGasCostUsdCalc,
+            netPnlUsd      = null,  // ExitEngineService calcula e persiste o netPnlUsd final
         )
+        if (closedEntry != null) hedgeRepo.save(closedEntry.copy(exitCexFeeUsd = exitCexFeeUsd))
         // Decrementa contador PERP ao fechar posição — O(1), sem I/O
         if (entry.tradeType == com.uniswap.lab.domain.models.CexTradeType.PERP) {
             openPerpPositions.updateAndGet { maxOf(0, it - 1) }

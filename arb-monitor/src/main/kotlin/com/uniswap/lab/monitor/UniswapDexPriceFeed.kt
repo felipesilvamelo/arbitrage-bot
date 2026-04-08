@@ -84,6 +84,13 @@ class UniswapDexPriceFeed(
 
         private const val MAX_RECONNECT_DELAY_MS = 60_000L
         const val STALE_TIMEOUT_MS               = 30_000L
+
+        /**
+         * Teto absoluto de preço DEX aceito pelo feed.
+         * Qualquer ativo do portfólio que ultrapasse $1 000 000 por unidade indica
+         * sqrtPriceX96 corrompido (pool vazia, pool ID errado ou overflow de tick).
+         */
+        val MAX_PRICE_CEILING: BigDecimal = BigDecimal("1000000")
     }
 
     private val client = OkHttpClient.Builder()
@@ -173,6 +180,28 @@ class UniswapDexPriceFeed(
                         priceRaw.multiply(pair.decimalAdjustment).setScale(4, RoundingMode.HALF_UP)
                     else
                         pair.decimalAdjustment.divide(priceRaw, 4, RoundingMode.HALF_UP)
+
+                    // ── Sanidade do preço DEX ─────────────────────────────────────────────
+                    // sqrtPriceX96 próximo a 2^160 (pool sem liquidez ou pool ID errado)
+                    // gera priceRaw ≈ 2^128 que ultrapassa NUMERIC(18,8) do banco.
+                    // Teto absoluto: nenhum ativo do portfólio vale mais de $1 000 000/unidade.
+                    if (price <= BigDecimal.ZERO || price > MAX_PRICE_CEILING) {
+                        log.warn("[DEX-FEED][{}] Preço DEX rejeitado (teto absoluto): {} (sqrtPriceX96={}) — evento descartado.",
+                            pair.id, price.toPlainString(), sqrtPriceX96)
+                        return
+                    }
+                    // Teto relativo: variação >10× em relação ao último preço conhecido é corrupção.
+                    val lastKnown = prices[incomingPoolId]
+                    if (lastKnown != null && lastKnown > BigDecimal.ZERO) {
+                        val ratio = if (price > lastKnown) price.divide(lastKnown, 4, RoundingMode.HALF_UP)
+                                    else lastKnown.divide(price, 4, RoundingMode.HALF_UP)
+                        if (ratio > BigDecimal.TEN) {
+                            log.warn("[DEX-FEED][{}] Preço DEX rejeitado (desvio {}x): {} → {} (sqrtPriceX96={}) — evento descartado.",
+                                pair.id, ratio.setScale(2, RoundingMode.HALF_UP),
+                                lastKnown.toPlainString(), price.toPlainString(), sqrtPriceX96)
+                            return
+                        }
+                    }
 
                     log.debug("[DEX-FEED][{}] Swap: sqrtPriceX96={} → preço={}", pair.id, sqrtPriceX96, price)
                     prices[incomingPoolId]       = price

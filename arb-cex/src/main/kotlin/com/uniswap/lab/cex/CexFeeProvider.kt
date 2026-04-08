@@ -1,12 +1,19 @@
 package com.uniswap.lab.cex
 
 import org.slf4j.LoggerFactory
+import org.springframework.beans.factory.ObjectProvider
 import org.springframework.stereotype.Service
 import java.math.BigDecimal
 import java.util.concurrent.ConcurrentHashMap
 
+/**
+ * Provedor de taxa taker por exchange.
+ * Usa [ObjectProvider] para quebrar o ciclo de dependência circular:
+ * PairEngineConfig → HedgedExecutionService → CexFeeProvider → CexClientRegistry ← PairEngineConfig.
+ */
 @Service
-class CexFeeProvider(private val registry: CexClientRegistry) {
+class CexFeeProvider(private val registryProvider: ObjectProvider<CexClientRegistry>) {
+    private val registry get() = registryProvider.getObject()
     private val log = LoggerFactory.getLogger(CexFeeProvider::class.java)
 
     /** Fallback fee perp-oriented: 0.05% (vs 0.1% spot). Atualizado em runtime via [refresh]. */

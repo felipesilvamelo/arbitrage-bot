@@ -14,6 +14,7 @@ import io.mockk.*
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.springframework.beans.factory.ObjectProvider
 import org.springframework.context.ApplicationEventPublisher
 import java.math.BigDecimal
 import java.time.Instant
@@ -26,6 +27,9 @@ class HedgedExecutionServiceInvariantTest {
     private val publisher = mockk<ApplicationEventPublisher>(relaxed = true)
     private val hedgeRepo = mockk<HedgeRepository>(relaxed = true)
     private val gasOracle = mockk<com.uniswap.lab.core.blockchain.GasPriceOracle>(relaxed = true)
+    private val cexRegistry         = mockk<com.uniswap.lab.cex.CexClientRegistry>()
+    private val cexRegistryProvider = mockk<ObjectProvider<com.uniswap.lab.cex.CexClientRegistry>>()
+    private val cexFeeProvider       = mockk<com.uniswap.lab.cex.CexFeeProvider>(relaxed = true)
 
     private lateinit var hedgedService: HedgedExecutionService
 
@@ -72,16 +76,21 @@ class HedgedExecutionServiceInvariantTest {
 
     @BeforeEach
     fun setup() {
+        every { cexRegistryProvider.getObject() } returns cexRegistry
         hedgedService = HedgedExecutionService(
-            dex            = dex,
-            cex            = cex,
-            hedgeRepo      = hedgeRepo,
-            priceFeed      = priceFeed,
-            publisher      = publisher,
-            gasPriceOracle = gasOracle,
-            dexRegistry    = mockk(relaxed = true),
+            dex                  = dex,
+            cex                  = cex,
+            hedgeRepo            = hedgeRepo,
+            priceFeed            = priceFeed,
+            publisher            = publisher,
+            gasPriceOracle       = gasOracle,
+            cexRegistryProvider  = cexRegistryProvider,
+            dexRegistry          = mockk(relaxed = true),
+            cexFeeProvider       = cexFeeProvider,
         )
+        every { cexFeeProvider.getTakerFeeRate(any()) } returns java.math.BigDecimal("0.0005")
         every { cex.exchangeId() } returns "OKX"
+        every { cexRegistry.getBook(any(), any()) } returns null
         every { hedgeRepo.save(any()) } returns mockHedgeEntry
     }
 
@@ -483,6 +492,10 @@ class HedgedExecutionServiceInvariantTest {
     fun `detectSelfArbitrage consulta activeCex e nao o cliente padrao OKX`() {
         val binanceCex = mockk<CexTradeClient>()
         every { binanceCex.getBestBidAsk(any()) } returns (BigDecimal("4.49") to BigDecimal("4.50"))
+        // detectSelfArbitrage chama exchangeId() para lookup no registry — mockar para evitar MockKException
+        every { binanceCex.exchangeId() } returns "BINANCE"
+        // Forçar miss no cache WS para garantir fallback ao getBestBidAsk (REST) do binanceCex
+        every { cexRegistry.getBook("BINANCE", any()) } returns null
 
         val fill = CexOrderResult(
             orderId      = "binance-fill",

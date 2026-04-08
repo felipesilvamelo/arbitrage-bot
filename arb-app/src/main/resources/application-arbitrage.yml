@@ -62,6 +62,7 @@ arbitrage:
       leverage: ${OKX_LEVERAGE:1}
     binance:
       enabled: ${BINANCE_ENABLED:true}
+      futures-enabled: ${BINANCE_FUTURES_ENABLED:true}
       leverage: ${BINANCE_LEVERAGE:1}
       api-key:    ${BINANCE_API_KEY:}
       secret-key: ${BINANCE_SECRET_KEY:}
@@ -95,7 +96,7 @@ arbitrage:
     trade-size-factor: 0.30
     min-net-profit-usd: 0.25
     slippage-bps: 200
-    strict-funding-entry: true
+    strict-funding-entry: false
 
   multi-pair:
     extra-price-feed-products: "BTC-USDT,VIRTUAL-USDT-SWAP,AAVE-USDT"
