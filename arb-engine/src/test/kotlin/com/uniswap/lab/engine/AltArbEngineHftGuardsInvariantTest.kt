@@ -29,6 +29,7 @@ import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.math.BigDecimal
+import java.math.BigInteger
 
 /**
  * Invariantes HFT do AltArbEngine — pares ERC-20 com sizing limitado por wallet e contratos PERP.
@@ -165,7 +166,7 @@ class AltArbEngineHftGuardsInvariantTest {
         every { poolReader.fetchDexPrice(any()) } returns BigDecimal("15.20")
         every { dexFeed.latestPriceFor(any()) }  returns BigDecimal("15.20")
         // Saldo LINK no wallet — 200 LINK por padrão (suficiente para sizing)
-        every { wallet.getErc20BalanceRaw(eq("0x514910771AF9Ca656af840dff83E8264EcF986CA"), any()) } returns
+        every { wallet.getErc20BalanceRaw(eq(linkSpotPair.baseToken.address), any()) } returns
             BigDecimal("200").multiply(BigDecimal("1e18")).toBigInteger()
     }
 
@@ -420,8 +421,7 @@ class AltArbEngineHftGuardsInvariantTest {
     @Test
     fun `should_skipDexSell_when_walletHasNoBaseToken`() {
         // Wallet sem LINK — saldo zero
-        every { wallet.getErc20BalanceRaw(eq("0x514910771AF9Ca656af840dff83E8264EcF986CA"), any()) } returns
-            java.math.BigInteger.ZERO
+        every { wallet.getErc20BalanceRaw(eq(linkSpotPair.baseToken.address), any()) } returns BigInteger.ZERO
 
         val binanceBook = OrderBookDepth(
             bids = listOf(BookLevel(BigDecimal("14.55"), BigDecimal("500"))),
@@ -456,7 +456,7 @@ class AltArbEngineHftGuardsInvariantTest {
     @Test
     fun `should_capTradeSize_when_walletBalanceLessThanCexDerivedSize`() {
         // Wallet com apenas 5 LINK — menos que o sizing CEX de ~10.34 LINK
-        every { wallet.getErc20BalanceRaw(eq("0x514910771AF9Ca656af840dff83E8264EcF986CA"), any()) } returns
+        every { wallet.getErc20BalanceRaw(eq(linkSpotPair.baseToken.address), any()) } returns
             BigDecimal("5").multiply(BigDecimal("1e18")).toBigInteger()
 
         val binanceBook = OrderBookDepth(
