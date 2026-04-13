@@ -119,30 +119,50 @@ class HedgedExecutionService(
             entryCexFeeUsd  = estEntryCexFeeUsd,
         )
         val saved = hedgeRepo.save(entry)
+        if (tradeType == com.uniswap.lab.domain.models.CexTradeType.PERP) {
+            openShadowPerpPositions.incrementAndGet()
+        }
         log.info("[SHADOW-ENTRY][{}] Posição fantasma persistida para acompanhamento: id={} entryCexFeeUsd=\${}",
             pair.id, saved.id.value, estEntryCexFeeUsd)
         return saved
     }
 
     /**
-     * Contador em memória de posições PERP abertas.
+     * Contador em memória de posições PERP abertas (execução real).
      * Inicializado no startup via [initPerpCounter] a partir do banco.
      * Incrementado ao confirmar fill PERP; decrementado ao fechar posição PERP.
      * Exposto via [openPerpCount] para guard no ArbEngine (sem I/O no hot-path).
      */
     private val openPerpPositions = AtomicInteger(0)
 
+    /**
+     * Contador em memória de posições PERP shadow (paper trading).
+     * Incrementado em [recordShadowEntry] para PERP; decrementado ao fechar posição shadow.
+     * O limite de posições simultâneas aplica-se tanto a posições reais quanto shadow —
+     * é um limite estrutural de risco, não de capital.
+     */
+    private val openShadowPerpPositions = AtomicInteger(0)
+
     @PostConstruct
     fun initPerpCounter() {
-        // Filtra posições shadow para não inflar o contador de capital real.
-        val count = hedgeRepo.findAllOpen()
+        val allOpen = hedgeRepo.findAllOpen()
+        // Contador de posições PERP reais
+        val realCount = allOpen
             .count { it.tradeType == com.uniswap.lab.domain.models.CexTradeType.PERP && !it.isShadow }
-        openPerpPositions.set(count)
-        if (count > 0) log.info("[HEDGE] {} posição(ões) PERP abertas restauradas no contador.", count)
+        openPerpPositions.set(realCount)
+        if (realCount > 0) log.info("[HEDGE] {} posição(ões) PERP abertas restauradas no contador.", realCount)
+        // Contador de posições PERP shadow
+        val shadowCount = allOpen
+            .count { it.tradeType == com.uniswap.lab.domain.models.CexTradeType.PERP && it.isShadow }
+        openShadowPerpPositions.set(shadowCount)
+        if (shadowCount > 0) log.info("[HEDGE] {} posição(ões) PERP shadow restauradas no contador.", shadowCount)
     }
 
-    /** Retorna o número de posições PERP abertas (sem acesso a BD — O(1)). */
+    /** Retorna o número de posições PERP reais abertas (sem acesso a BD — O(1)). */
     fun openPerpCount(): Int = openPerpPositions.get()
+
+    /** Retorna o número de posições PERP shadow abertas (sem acesso a BD — O(1)). */
+    fun openShadowPerpCount(): Int = openShadowPerpPositions.get()
 
     companion object {
         private val WEI_PER_ETH           = BigDecimal("1e18")
@@ -725,7 +745,11 @@ class HedgedExecutionService(
         if (closedEntry != null) hedgeRepo.save(closedEntry.copy(exitCexFeeUsd = exitCexFeeUsd))
         // Decrementa contador PERP ao fechar posição — O(1), sem I/O
         if (entry.tradeType == com.uniswap.lab.domain.models.CexTradeType.PERP) {
-            openPerpPositions.updateAndGet { maxOf(0, it - 1) }
+            if (entry.isShadow) {
+                openShadowPerpPositions.updateAndGet { maxOf(0, it - 1) }
+            } else {
+                openPerpPositions.updateAndGet { maxOf(0, it - 1) }
+            }
         }
 
         log.info(

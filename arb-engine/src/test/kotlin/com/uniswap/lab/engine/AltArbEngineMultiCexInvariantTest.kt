@@ -131,6 +131,9 @@ class AltArbEngineMultiCexInvariantTest {
         // Saldo ETH para verificação de reserva de gas
         every { wallet.getEthBalanceRaw(any()) } returns
             BigDecimal("1.0").multiply(BigDecimal("1e18")).toBigInteger()
+        // Saldo do token base no wallet DEX — necessário para resolveBaseForSell() e computeSellTradeSize()
+        every { wallet.getErc20BalanceRaw(any(), any()) } returns
+            BigDecimal("200").multiply(BigDecimal("1e18")).toBigInteger()
         // Preço ETH para cálculo de gas (AltArbEngine.resolveEthPriceForGas)
         every { priceFeed.getLatestPriceFor(any()) } returns BigDecimal("3000.0")
         // Por padrão, sem WebSocket book → fallback REST via client.getOrderBookDepth
