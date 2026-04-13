@@ -6,6 +6,8 @@ import com.uniswap.lab.core.monitor.PriceFeed
 import com.uniswap.lab.domain.hedge.HedgeEntry
 import com.uniswap.lab.domain.hedge.HedgeEntryId
 import com.uniswap.lab.domain.hedge.HedgeRepository
+import com.uniswap.lab.domain.hedge.HedgeStatus
+import com.uniswap.lab.domain.models.CexTradeType
 import com.uniswap.lab.domain.models.PairConfig
 import com.uniswap.lab.domain.models.TokenDescriptor
 import com.uniswap.lab.domain.models.TradeDirection
@@ -656,5 +658,111 @@ class HedgedExecutionServiceInvariantTest {
             .isGreaterThan(BigDecimal("0.05"))
             .isLessThan(BigDecimal("0.20"))
             .withFailMessage("netProfitUsd fora do intervalo esperado — possível double-deduction de pool fee")
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Invariante 18 — Contador shadow PERP: incremento em recordShadowEntry (PERP)
+    //
+    // recordShadowEntry() para tradeType=PERP deve incrementar openShadowPerpPositions.
+    // Trades SPOT não devem afetar o contador shadow PERP.
+    // ─────────────────────────────────────────────────────────────────────────
+
+    /**
+     * Invariante 18a — [HedgedExecutionService.recordShadowEntry] incrementa
+     * [HedgedExecutionService.openShadowPerpCount] quando o trade é PERP.
+     *
+     * Garante que o guard [PerpArbEngine.evaluatePositionLimits] enxerga as posições
+     * shadow recém-abertas e aplica o limite estrutural de posições simultâneas.
+     */
+    @Test
+    fun `should_incrementShadowPerpCounter_when_recordShadowEntry_forPerpTrade`() {
+        val shadowEntry = mockHedgeEntry.copy(
+            tradeType = CexTradeType.PERP,
+            status    = HedgeStatus.SHADOW_OPEN,
+        )
+        every { hedgeRepo.save(any()) } returns shadowEntry
+
+        assertThat(hedgedService.openShadowPerpCount()).isEqualTo(0)
+
+        hedgedService.recordShadowEntry(
+            pair              = mockPair,
+            direction         = TradeDirection.DEX_SELL,
+            amount            = BigDecimal("1.0"),
+            dexPrice          = BigDecimal("4.50"),
+            expectedFillPrice = BigDecimal("4.55"),
+            expectedMetrics   = TradeMetrics(grossProfitUsd = "0.10", gasCostUsd = "0.05", netProfitUsd = "0.05", latencyMs = 0L),
+            tradeType         = CexTradeType.PERP,
+            exchangeId        = "OKX",
+        )
+
+        assertThat(hedgedService.openShadowPerpCount())
+            .`as`("openShadowPerpCount deve incrementar após recordShadowEntry PERP")
+            .isEqualTo(1)
+        assertThat(hedgedService.openPerpCount())
+            .`as`("openPerpCount (real) não deve ser afetado por entrada shadow")
+            .isEqualTo(0)
+    }
+
+    /**
+     * Invariante 18b — [HedgedExecutionService.recordShadowEntry] NÃO incrementa
+     * [HedgedExecutionService.openShadowPerpCount] quando o trade é SPOT.
+     *
+     * O contador shadow é exclusivo para contratos PERP — limite estrutural de risco.
+     * Posições SPOT shadow não possuem exposição de margem ou liquidação.
+     */
+    @Test
+    fun `should_notIncrementShadowPerpCounter_when_recordShadowEntry_forSpotTrade`() {
+        val shadowEntry = mockHedgeEntry.copy(
+            tradeType = CexTradeType.SPOT,
+            status    = HedgeStatus.SHADOW_OPEN,
+        )
+        every { hedgeRepo.save(any()) } returns shadowEntry
+
+        hedgedService.recordShadowEntry(
+            pair              = mockPair,
+            direction         = TradeDirection.DEX_SELL,
+            amount            = BigDecimal("1.0"),
+            dexPrice          = BigDecimal("4.50"),
+            expectedFillPrice = BigDecimal("4.55"),
+            expectedMetrics   = TradeMetrics(grossProfitUsd = "0.10", gasCostUsd = "0.05", netProfitUsd = "0.05", latencyMs = 0L),
+            tradeType         = CexTradeType.SPOT,
+            exchangeId        = "OKX",
+        )
+
+        assertThat(hedgedService.openShadowPerpCount())
+            .`as`("openShadowPerpCount não deve incrementar para trades SPOT shadow")
+            .isEqualTo(0)
+    }
+
+    /**
+     * Invariante 18c — [HedgedExecutionService.initPerpCounter] restaura os contadores
+     * real e shadow de forma independente a partir do banco de dados.
+     *
+     * Cenário: 2 posições PERP reais abertas + 3 posições PERP shadow abertas.
+     * Após initPerpCounter(), openPerpCount=2 e openShadowPerpCount=3.
+     *
+     * Garante que um restart da JVM não perde o estado dos contadores — sem isso,
+     * o guard de posições simultâneas seria burlado após cada reinicialização.
+     */
+    @Test
+    fun `should_restoreShadowAndRealPerpCounters_separately_on_initPerpCounter`() {
+        val baseEntry = mockHedgeEntry.copy(tradeType = CexTradeType.PERP)
+        val realOpen1  = baseEntry.copy(id = HedgeEntryId.generate(), status = HedgeStatus.OPEN)
+        val realOpen2  = baseEntry.copy(id = HedgeEntryId.generate(), status = HedgeStatus.OPEN)
+        val shadow1    = baseEntry.copy(id = HedgeEntryId.generate(), status = HedgeStatus.SHADOW_OPEN)
+        val shadow2    = baseEntry.copy(id = HedgeEntryId.generate(), status = HedgeStatus.SHADOW_OPEN)
+        val shadow3    = baseEntry.copy(id = HedgeEntryId.generate(), status = HedgeStatus.SHADOW_OPEN)
+        val spotOpen   = mockHedgeEntry.copy(id = HedgeEntryId.generate(), tradeType = CexTradeType.SPOT, status = HedgeStatus.OPEN)
+
+        every { hedgeRepo.findAllOpen() } returns listOf(realOpen1, realOpen2, shadow1, shadow2, shadow3, spotOpen)
+
+        hedgedService.initPerpCounter()
+
+        assertThat(hedgedService.openPerpCount())
+            .`as`("openPerpCount deve refletir apenas posições PERP reais abertas")
+            .isEqualTo(2)
+        assertThat(hedgedService.openShadowPerpCount())
+            .`as`("openShadowPerpCount deve refletir apenas posições PERP shadow abertas")
+            .isEqualTo(3)
     }
 }

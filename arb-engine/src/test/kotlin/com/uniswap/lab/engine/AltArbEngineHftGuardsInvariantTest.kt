@@ -29,14 +29,22 @@ import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.math.BigDecimal
+import java.math.BigInteger
 
 /**
- * Invariantes HFT do AltArbEngine — pares ERC-20 com sizing sintético e contratos PERP.
+ * Invariantes HFT do AltArbEngine — pares ERC-20 com sizing limitado por wallet e contratos PERP.
  *
- * Testa três comportamentos exclusivos do [AltArbEngine]:
+ * Testa comportamentos exclusivos do [AltArbEngine] e [PerpArbEngine]:
  *
- *  4. **Sizing sintético DEX_SELL (Binance SPOT):** O bot opera sem deter o token base.
- *     O tamanho da ordem é derivado do saldo USDC disponível na CEX — jamais do wallet.
+ *  4. **Sizing DEX_SELL limitado pelo wallet (Binance SPOT):** O sizing é derivado do saldo
+ *     USDC da CEX, mas limitado pelo saldo real do token base na carteira DEX. Sem o token,
+ *     o swap on-chain na Uniswap reverte e desperdiça gas.
+ *
+ *  4b. **DEX_SELL bloqueado quando wallet não tem token base:** Se o wallet não possui o
+ *      token ERC-20 (saldo = 0), o trade é pulado antes de qualquer execução.
+ *
+ *  4c. **Trade size capped pelo saldo do wallet:** Se o wallet tem menos tokens do que o
+ *      sizing derivado da CEX, o trade é limitado ao saldo disponível.
  *
  *  5. **Funding rate tóxico OKX PERP:** Trade PERP rejeitado quando o funding rate adverso
  *     supera [CexExchangeConfig.maxFundingRatePct]. Protege contra posições que corroem
@@ -44,6 +52,9 @@ import java.math.BigDecimal
  *
  *  6. **Margem PERP insuficiente:** Trade PERP bloqueado quando o saldo USDT na CEX é
  *     inferior a 2× o tamanho do trade. Buffer de 2x evita liquidação automática.
+ *
+ *  7. **Limite de posições PERP respeita shadow mode:** O guard de `maxConcurrentPerpPositions`
+ *     inclui posições shadow no total — é um limite estrutural de risco, não de capital.
  *
  * Todos os testes rodam inteiramente na RAM (zero I/O real — proibido por CLAUDE.md §5).
  */
@@ -154,6 +165,9 @@ class AltArbEngineHftGuardsInvariantTest {
         every { execution.withRetry(any(), any(), any<() -> Any>()) } answers { thirdArg<() -> Any>()() }
         every { poolReader.fetchDexPrice(any()) } returns BigDecimal("15.20")
         every { dexFeed.latestPriceFor(any()) }  returns BigDecimal("15.20")
+        // Saldo LINK no wallet — 200 LINK por padrão (suficiente para sizing)
+        every { wallet.getErc20BalanceRaw(eq(linkSpotPair.baseToken.address), any()) } returns
+            BigDecimal("200").multiply(BigDecimal("1e18")).toBigInteger()
     }
 
     /** Constrói um [AltArbEngine] para o [pair] fornecido com mocks já configurados. */
@@ -228,18 +242,16 @@ class AltArbEngineHftGuardsInvariantTest {
         )
     }
 
-    // ── Invariante 4 — Sizing sintético DEX_SELL via saldo USDC da CEX ────────
+    // ── Invariante 4 — Sizing DEX_SELL limitado pelo wallet ─────────────────────
 
     /**
-     * Invariante 4 — AltArbEngine executa DEX_SELL usando saldo USDC da CEX para sizing
-     * (posição sintética ERC-20) via Binance SPOT.
+     * Invariante 4 — AltArbEngine executa DEX_SELL com sizing derivado do saldo USDC da CEX,
+     * limitado pelo saldo real do token base na carteira DEX.
      *
-     * Cenário: Bot NÃO possui LINK no wallet (resolveBaseForSell retorna BigDecimal.ZERO).
-     * A ordem é dimensionada inteiramente com base no saldo USDC disponível na CEX:
-     *   tradeSizeBase = cexUsdcBalance × tradeSizeFactor / cexAsk
-     *                 = 500 × 0.30 / 14.50 ≈ 10.34 LINK
-     *
-     * Isso contrasta com o [ArbEngine] nativo que bloquearia o trade por saldo insuficiente.
+     * Cenário: Bot possui 200 LINK no wallet (suficiente para o sizing CEX-derivado).
+     * A ordem é dimensionada com base no saldo USDC disponível na CEX:
+     *   tradeSizeBase = min(cexUsdcBalance × tradeSizeFactor / cexAsk, walletBalance)
+     *                 = min(500 × 0.30 / 14.50, 200) = min(10.34, 200) ≈ 10.34 LINK
      *
      * DEX price = 15.20 LINK/USDC (DEX caro)
      * Binance ask = 14.50 LINK/USDT
@@ -249,7 +261,7 @@ class AltArbEngineHftGuardsInvariantTest {
      *   - [HedgedExecutionService.executePairHedgedTrade] chamado exatamente 1 vez
      *   - Direção é DEX_SELL (DEX preço > CEX mid-price)
      *   - cexOverride é binanceClient (único candidato no par)
-     *   - amount > 0 (sizing derivado do USDC da CEX, não do wallet)
+     *   - amount > 0 e limitado pelo menor entre CEX sizing e wallet balance
      */
     @Test
     fun `should_executeSyntheticDexSell_on_binance`() {
@@ -376,8 +388,9 @@ class AltArbEngineHftGuardsInvariantTest {
         // Sem funding rate adverso → guard de funding não interfere
         every { fundingRateSvc.getLatestFundingRate(any(), any()) } returns null
 
-        // openPerpCount < maxConcurrentPerpPositions → guard de posições simultâneas não dispara
+        // openPerpCount + openShadowPerpCount < maxConcurrentPerpPositions → guard de posições não dispara
         every { hedged.openPerpCount() } returns 0
+        every { hedged.openShadowPerpCount() } returns 0
 
         // PerpArbEngine delega verificação de margem ao PerpMarginService (não via snapshot SPOT).
         // Simulamos margem insuficiente retornando false — dispara guard PERP_MARGIN_BUFFER.
@@ -386,6 +399,140 @@ class AltArbEngineHftGuardsInvariantTest {
         engine.evaluate()
 
         // Motor deve bloquear no guard PERP_MARGIN_BUFFER — antes de qualquer execução
+        verify(exactly = 0) {
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+        }
+    }
+
+    // ── Invariante 4b — DEX_SELL bloqueado sem token base no wallet ───────────
+
+    /**
+     * Invariante 4b — AltArbEngine bloqueia DEX_SELL quando o wallet não tem o token base.
+     *
+     * Cenário: Wallet com 0 LINK. O sizing CEX-derivado seria ~10.34 LINK, mas
+     * `computeSellTradeSize` retorna `min(10.34, 0) = 0`, e o guard `tradeSizeBase <= ZERO`
+     * no BaseArbEngine aborta antes de qualquer execução.
+     *
+     * Isso previne transações on-chain que revertariam por falta do token,
+     * desperdiçando gas em reverts previsíveis.
+     *
+     * Assert: [HedgedExecutionService.executePairHedgedTrade] NUNCA é invocado.
+     */
+    @Test
+    fun `should_skipDexSell_when_walletHasNoBaseToken`() {
+        // Wallet sem LINK — saldo zero
+        every { wallet.getErc20BalanceRaw(eq(linkSpotPair.baseToken.address), any()) } returns BigInteger.ZERO
+
+        val binanceBook = OrderBookDepth(
+            bids = listOf(BookLevel(BigDecimal("14.55"), BigDecimal("500"))),
+            asks = listOf(
+                BookLevel(BigDecimal("14.50"), BigDecimal("200")),
+                BookLevel(BigDecimal("14.52"), BigDecimal("200")),
+            ),
+        )
+        every { binanceClient.getOrderBookDepth(any(), any()) } returns binanceBook
+
+        buildAltEngine(linkSpotPair).evaluate()
+
+        // Sem token no wallet → tradeSizeBase = 0 → trade pulado
+        verify(exactly = 0) {
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+        }
+    }
+
+    // ── Invariante 4c — Trade size capped pelo saldo do wallet ────────────────
+
+    /**
+     * Invariante 4c — AltArbEngine limita o trade size ao saldo do wallet quando este
+     * é inferior ao sizing CEX-derivado.
+     *
+     * Cenário: Wallet com 5 LINK, CEX sizing = 500 × 0.30 / 14.50 ≈ 10.34 LINK.
+     * `computeSellTradeSize` retorna `min(10.34, 5) = 5 LINK`.
+     *
+     * Assert:
+     *   - [HedgedExecutionService.executePairHedgedTrade] chamado exatamente 1 vez
+     *   - amount <= 5 LINK (capped pelo saldo do wallet)
+     */
+    @Test
+    fun `should_capTradeSize_when_walletBalanceLessThanCexDerivedSize`() {
+        // Wallet com apenas 5 LINK — menos que o sizing CEX de ~10.34 LINK
+        every { wallet.getErc20BalanceRaw(eq(linkSpotPair.baseToken.address), any()) } returns
+            BigDecimal("5").multiply(BigDecimal("1e18")).toBigInteger()
+
+        val binanceBook = OrderBookDepth(
+            bids = listOf(BookLevel(BigDecimal("14.55"), BigDecimal("500"))),
+            asks = listOf(
+                BookLevel(BigDecimal("14.50"), BigDecimal("200")),
+                BookLevel(BigDecimal("14.52"), BigDecimal("200")),
+            ),
+        )
+        every { binanceClient.getOrderBookDepth(any(), any()) } returns binanceBook
+
+        val amountSlot = slot<BigDecimal>()
+        every {
+            hedged.executePairHedgedTrade(
+                any(), any(), capture(amountSlot), any(), any(), any(), any(), any(), any(), any(), any(),
+            )
+        } returns HedgeResult(
+            success      = true,
+            dexTxHash    = "0xdeadbeef",
+            cexOrderId   = "bnb-capped-001",
+            netProfitUsd = BigDecimal("0.30"),
+        )
+
+        buildAltEngine(linkSpotPair).evaluate()
+
+        verify(exactly = 1) {
+            hedged.executePairHedgedTrade(
+                any(), eq(TradeDirection.DEX_SELL), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+            )
+        }
+        assertThat(amountSlot.captured)
+            .`as`("tradeSizeBase deve ser <= 5 LINK (capped pelo saldo do wallet)")
+            .isLessThanOrEqualTo(BigDecimal("5"))
+        assertThat(amountSlot.captured)
+            .`as`("tradeSizeBase deve ser > 0 (wallet tem tokens suficientes para um trade menor)")
+            .isGreaterThan(BigDecimal.ZERO)
+    }
+
+    // ── Invariante 7 — Limite de posições PERP respeita shadow mode ───────────
+
+    /**
+     * Invariante 7 — PerpArbEngine bloqueia novas posições quando o total de
+     * posições PERP (reais + shadow) atinge o limite configurado.
+     *
+     * Cenário:
+     *   maxConcurrentPerpPositions = 5 (default)
+     *   openPerpCount (reais) = 0
+     *   openShadowPerpCount = 5  →  total = 5 >= limite
+     *
+     * O guard `evaluatePositionLimits()` agora soma ambos os contadores,
+     * impedindo abertura ilimitada de posições shadow que invalidariam
+     * a simulação como previsão do comportamento real.
+     *
+     * Assert: [HedgedExecutionService.executePairHedgedTrade] NUNCA é invocado.
+     */
+    @Test
+    fun `should_respectPerpPositionLimit_inShadowMode`() {
+        val okxPerpBook = OrderBookDepth(
+            bids = listOf(BookLevel(BigDecimal("14.80"), BigDecimal("1000"))),
+            asks = listOf(
+                BookLevel(BigDecimal("14.75"), BigDecimal("500")),
+                BookLevel(BigDecimal("14.77"), BigDecimal("500")),
+            ),
+        )
+        every { okxClient.getOrderBookDepth(any(), any()) } returns okxPerpBook
+
+        // Sem funding rate adverso
+        every { fundingRateSvc.getLatestFundingRate(any(), any()) } returns null
+
+        // 0 posições reais + 5 shadow = 5 total → limite atingido
+        every { hedged.openPerpCount() } returns 0
+        every { hedged.openShadowPerpCount() } returns 5
+
+        buildPerpEngine(linkPerpPair).evaluate()
+
+        // Motor deve bloquear no guard MAX_PERP_POSITIONS — shadow conta no limite
         verify(exactly = 0) {
             hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
         }

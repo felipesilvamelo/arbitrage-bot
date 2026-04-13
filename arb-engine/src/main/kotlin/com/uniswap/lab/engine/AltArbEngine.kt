@@ -18,6 +18,7 @@ import com.uniswap.lab.core.service.TradingModeToggleService
 import com.uniswap.lab.domain.models.PairConfig
 import com.uniswap.lab.monitor.OkxPriceFeed
 import com.uniswap.lab.monitor.UniswapDexPriceFeed
+import org.slf4j.LoggerFactory
 import java.math.BigDecimal
 import java.math.RoundingMode
 
@@ -90,34 +91,52 @@ class AltArbEngine(
     sessionPnlAggregator       = sessionPnlAggregator,
     toggleService              = toggleService,
 ) {
+    private val log = LoggerFactory.getLogger(AltArbEngine::class.java)
 
     /**
-     * ERC-20: posição sintética — o bot opera sem precisar do token base na carteira DEX.
-     * O sizing é determinado pelo saldo USDC disponível na CEX (ver [computeSellTradeSize]).
-     * Nunca retorna null: ERC-20 DEX_SELL nunca é bloqueado por saldo de wallet.
+     * ERC-20: retorna o saldo real do token base na carteira DEX.
+     *
+     * Diferente do [BaseArbEngine] (que retorna null quando saldo é zero, bloqueando o evaluate),
+     * aqui retornamos o valor real (pode ser zero) e deixamos o [computeSellTradeSize] limitar
+     * o sizing. Retorna null apenas em caso de falha de I/O (sinaliza skip da avaliação).
+     *
+     * O swap on-chain na Uniswap exige que o token base esteja na carteira — sem o token,
+     * a transação reverte e desperdiça gas.
      */
-    override fun resolveBaseForSell(cexExecutionPrice: BigDecimal): BigDecimal? = BigDecimal.ZERO
+    override fun resolveBaseForSell(cexExecutionPrice: BigDecimal): BigDecimal? {
+        return try { pairInventory.getBaseBalance() }
+        catch (e: Exception) {
+            log.warn("[{}] Falha ao ler saldo {}: {}", pair.id, pair.baseToken.symbol, e.message)
+            null
+        }
+    }
 
     /**
-     * ERC-20: dimensionamento derivado do saldo USDC da CEX, não do saldo de wallet.
+     * ERC-20: dimensionamento derivado do saldo USDC da CEX, limitado pelo saldo real
+     * do token base na carteira DEX.
      *
      * Se [fixedTradeUsd] estiver configurado: divide pelo preço de execução da CEX.
      * Caso contrário: usa `tradeSizeFactor` × saldo USDC disponível na CEX snapshot.
      *
-     * [baseBalance] é ignorado (sempre BigDecimal.ZERO para ERC-20 DEX_SELL).
+     * O resultado é limitado por [baseBalance] (saldo real do token na wallet) para
+     * evitar enviar transações on-chain que revertariam por falta do token.
      */
     override fun computeSellTradeSize(
         baseBalance:       BigDecimal,
         fixedTradeUsd:     BigDecimal?,
         cexExecutionPrice: BigDecimal,
         defaults:          ArbitrageDefaults,
-    ): BigDecimal = if (fixedTradeUsd != null)
-        fixedTradeUsd.divide(cexExecutionPrice, pair.baseToken.decimals, RoundingMode.DOWN)
-    else {
-        val cexSnap      = cexInventory.snapshot()
-        val availableUsdc = cexSnap?.usdBalance ?: BigDecimal.ZERO
-        availableUsdc.multiply(defaults.tradeSizeFactor)
-            .divide(cexExecutionPrice, pair.baseToken.decimals, RoundingMode.DOWN)
+    ): BigDecimal {
+        val cexDerivedSize = if (fixedTradeUsd != null)
+            fixedTradeUsd.divide(cexExecutionPrice, pair.baseToken.decimals, RoundingMode.DOWN)
+        else {
+            val cexSnap       = cexInventory.snapshot()
+            val availableUsdc = cexSnap?.usdBalance ?: BigDecimal.ZERO
+            availableUsdc.multiply(defaults.tradeSizeFactor)
+                .divide(cexExecutionPrice, pair.baseToken.decimals, RoundingMode.DOWN)
+        }
+        // Limitar ao saldo real do token base na carteira DEX
+        return cexDerivedSize.min(baseBalance)
     }
 
     /**

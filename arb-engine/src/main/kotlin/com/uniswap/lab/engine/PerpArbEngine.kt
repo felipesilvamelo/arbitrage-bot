@@ -194,13 +194,17 @@ class PerpArbEngine(
     /**
      * Verifica se o limite de posições PERP simultâneas foi atingido.
      *
-     * Leitura O(1) via [HedgedExecutionService.openPerpCount] — sem I/O no hot-path.
+     * Soma posições reais e shadow — o limite é estrutural (risco), não de capital.
+     * Leitura O(1) via [HedgedExecutionService.openPerpCount] e
+     * [HedgedExecutionService.openShadowPerpCount] — sem I/O no hot-path.
      */
     override fun evaluatePositionLimits(): String? {
-        val openCount = hedged.openPerpCount()
-        return if (openCount >= maxConcurrentPerpPositions)
+        val realCount   = hedged.openPerpCount()
+        val shadowCount = hedged.openShadowPerpCount()
+        val totalCount  = realCount + shadowCount
+        return if (totalCount >= maxConcurrentPerpPositions)
             "limite de $maxConcurrentPerpPositions posições PERP atingido " +
-            "(abertas: $openCount) — aguardando ExitEngine fechar posições existentes"
+            "(reais: $realCount, shadow: $shadowCount) — aguardando ExitEngine fechar posições existentes"
         else null
     }
 

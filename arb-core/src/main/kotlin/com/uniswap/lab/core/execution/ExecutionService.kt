@@ -460,8 +460,33 @@ class ExecutionService(
                             return false
                         }
                     } else {
-                        // ERC-20: DEX opera com posição sintética — USDC é a margem, não precisa do token na carteira
-                        // Só verifica ETH para gás
+                        // ERC-20: verificar saldo do token base + aprovação ao Router + ETH para gás.
+                        // O swap on-chain na Uniswap exige o token na carteira — sem ele, a TX reverte.
+                        val baseBalance = preloadedBase ?: run {
+                            val raw = wallet.getErc20BalanceRaw(pair.baseToken.address, wallet.walletAddress)
+                            BigDecimal(raw).divide(
+                                BigDecimal.TEN.pow(pair.baseToken.decimals),
+                                pair.baseToken.decimals, RoundingMode.HALF_UP
+                            )
+                        }
+                        if (baseBalance < amount) {
+                            logBalanceSkipIfDue(pair.id, "BASE_INSUF_ERC20_SELL",
+                                "SKIP[{}] {} insuficiente SELL: precisa {} tem {}",
+                                pair.id, pair.baseToken.symbol,
+                                amount.setScale(pair.baseToken.decimals, RoundingMode.HALF_UP),
+                                baseBalance.setScale(pair.baseToken.decimals, RoundingMode.HALF_UP))
+                            return false
+                        }
+                        val requiredBaseRaw = amount
+                            .multiply(BigDecimal.TEN.pow(pair.baseToken.decimals))
+                            .toBigInteger()
+                        val allowance = wallet.getTokenAllowance(pair.baseToken.address, routerV2Address)
+                        if (allowance < requiredBaseRaw) {
+                            logBalanceSkipIfDue(pair.id, "ALLOWANCE_ERC20_SELL",
+                                "SKIP[{}] {} sem aprovação Router SELL: allowance={} necessário={}",
+                                pair.id, pair.baseToken.symbol, allowance, requiredBaseRaw)
+                            return false
+                        }
                         if (ethBalance < ethReserve) {
                             logBalanceSkipIfDue(pair.id, "ETH_GAS_ERC20_SELL",
                                 "SKIP[{}] ETH insuficiente para gás: {} < {}",
