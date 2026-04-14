@@ -50,8 +50,25 @@ arbitrage:
     daily-loss-limit-usd: ${DAILY_LOSS_LIMIT_USD:500}
     max-concurrent-perp-positions: ${MAX_CONCURRENT_PERP_POSITIONS:5}
     perp-funding-guard-pct: ${PERP_FUNDING_GUARD_PCT:0.005}
+    # Multiplicador de margem exigida para abrir posições PERP.
+    # Fórmula: margem_mínima = tamanho_nocional × multiplier.
+    # Ex: posição de $1.000 com 1.5× exige $1.500 de USDT disponível na CEX.
+    # Aumente para reduzir risco de liquidação em mercados voláteis; diminua para
+    # liberar capital. Mínimo recomendado: 1.2×. Impacto: bloqueia novas entradas
+    # PERP quando o saldo CEX for insuficiente para o buffer configurado.
     perp-margin-buffer-multiplier: ${PERP_MARGIN_BUFFER_MULTIPLIER:1.5}
+    # Habilita a estratégia de saída Maker (Post-Only) para fechar posições CEX.
+    # Quando true: tenta postar ordem limit no bid/ask interno ao spread antes de
+    # agredir o book como taker, economizando a taxa taker (~0.05% OKX).
+    # Quando false (padrão): saída sempre via ordem market/taker (mais lenta, mais cara).
+    # Impacto: reduz custo de saída em mercados com spread amplo; em mercados
+    # com spread estreito o ganho é marginal e o risco de chase aumenta.
     maker-exit-enabled: ${MAKER_EXIT_ENABLED:false}
+    # Tempo máximo (ms) que a estratégia Maker aguarda o fill da ordem limit antes
+    # de cancelar e escalar para uma ordem taker como fallback.
+    # Só tem efeito quando maker-exit-enabled=true.
+    # Valores baixos (<1.000ms) aumentam a chance de fallback taker em mercados
+    # movidos; valores altos (>5.000ms) aumentam o risco de leg risk no delta-neutro.
     maker-chase-timeout-ms: ${MAKER_CHASE_TIMEOUT_MS:3000}
 
   orphan-watchdog:
