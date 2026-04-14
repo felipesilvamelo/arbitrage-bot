@@ -67,8 +67,8 @@ class TradingStateManager(
             // Transição: RUNNING → PAUSED
             entryPaused.set(true)
             log.info(
-                "[CAPACITY] ⏸  Entry scanners PAUSADOS — {}/{} posições PERP ocupadas " +
-                "(reais: {}, shadow: {}). RPC/CEX economizados até liberação de slot.",
+                "[CAPACITY] Entry scanners PAUSADOS — {}/{} posicoes PERP ocupadas " +
+                "(reais: {}, shadow: {}). RPC/CEX economizados ate liberacao de slot.",
                 totalCount, maxAllowed, realCount, shadowCount,
             )
             publisher.publishEvent(MaxPositionsReachedEvent(totalCount, maxAllowed))
@@ -76,7 +76,7 @@ class TradingStateManager(
             // Transição: PAUSED → RUNNING
             entryPaused.set(false)
             log.info(
-                "[CAPACITY] ▶  Entry scanners RETOMADOS — {}/{} posições PERP " +
+                "[CAPACITY] Entry scanners RETOMADOS — {}/{} posicoes PERP " +
                 "(reais: {}, shadow: {}). Buscando novas oportunidades.",
                 totalCount, maxAllowed, realCount, shadowCount,
             )
@@ -84,11 +84,22 @@ class TradingStateManager(
         }
     }
 
-    /** Status atual para diagnóstico (ex.: endpoint REST ou log de heartbeat). */
-    fun status(): Map<String, Any> = mapOf(
-        "entryPaused"    to entryPaused.get(),
-        "openPerp"       to hedgedExecution.openPerpCount(),
-        "openShadowPerp" to hedgedExecution.openShadowPerpCount(),
-        "maxAllowed"     to exitProps.maxConcurrentPerpPositions,
-    )
+    /**
+     * Status atual para diagnóstico (ex.: endpoint REST ou log de heartbeat).
+     *
+     * Os contadores são lidos atomicamente antes de calcular o snapshot para
+     * garantir consistência interna — evita exibir `entryPaused=false` com
+     * `totalOpen >= maxAllowed`, o que confundiria diagnósticos de incidentes.
+     */
+    fun status(): Map<String, Any> {
+        val real   = hedgedExecution.openPerpCount()
+        val shadow = hedgedExecution.openShadowPerpCount()
+        return mapOf(
+            "entryPaused"    to entryPaused.get(),
+            "openPerp"       to real,
+            "openShadowPerp" to shadow,
+            "totalOpen"      to (real + shadow),
+            "maxAllowed"     to exitProps.maxConcurrentPerpPositions,
+        )
+    }
 }

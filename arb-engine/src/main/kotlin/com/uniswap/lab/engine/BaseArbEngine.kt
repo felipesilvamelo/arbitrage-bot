@@ -301,10 +301,15 @@ abstract class BaseArbEngine(
     // ─────────────────────────────────────────────────────────────────────────
 
     fun evaluate() {
-        // Circuit breaker de capacidade: quando todas as vagas de posições PERP estão
-        // ocupadas, aborta silenciosamente ANTES de qualquer chamada RPC ou CEX API.
-        // Economiza cota de infraestrutura (RPC limits, rate limits, CPU).
-        if (tradingStateManager?.isEntryPaused() == true) return
+        // Circuit breaker de capacidade: OTIMIZAÇÃO de infra, não é o único guard de risco.
+        // Quando todas as vagas de posições PERP estão ocupadas, aborta ANTES de qualquer
+        // chamada RPC ou CEX API, economizando cota (RPC limits, rate limits, CPU).
+        // O guard definitivo de risco financeiro é evaluatePositionLimits() mais abaixo —
+        // ele checa o contador atômico ao vivo e é a única fonte de verdade para limites.
+        if (tradingStateManager?.isEntryPaused() == true) {
+            log.debug("[CIRCUIT-BREAKER][{}] Vagas PERP esgotadas — evaluate() abortado antes de I/O.", pair.id)
+            return
+        }
 
         if (hedged.isShuttingDown()) return
 

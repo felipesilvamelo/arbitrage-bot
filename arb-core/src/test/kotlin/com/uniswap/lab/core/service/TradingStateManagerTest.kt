@@ -185,7 +185,10 @@ class TradingStateManagerTest {
 
     @Test
     fun `PositionSlotFreedEvent should contain correct counts`() {
-        val eventSlot = slot<PositionSlotFreedEvent>()
+        // Coleta TODOS os eventos publicados para filtrar por tipo — evita capturar
+        // o MaxPositionsReachedEvent anterior ao invés do PositionSlotFreedEvent.
+        val publishedEvents = mutableListOf<Any>()
+        every { publisher.publishEvent(capture(publishedEvents)) } returns Unit
 
         // Saturar primeiro
         every { hedged.openPerpCount() } returns 3
@@ -195,9 +198,9 @@ class TradingStateManagerTest {
         every { hedged.openPerpCount() } returns 1
         manager.checkCapacity()
 
-        verify { publisher.publishEvent(capture(eventSlot)) }
-        assertThat(eventSlot.captured.currentCount).isEqualTo(1)
-        assertThat(eventSlot.captured.maxAllowed).isEqualTo(3)
+        val event = publishedEvents.filterIsInstance<PositionSlotFreedEvent>().single()
+        assertThat(event.currentCount).isEqualTo(1)
+        assertThat(event.maxAllowed).isEqualTo(3)
     }
 
     // ── status() ─────────────────────────────────────────────────────────────
@@ -212,6 +215,7 @@ class TradingStateManagerTest {
         assertThat(status["entryPaused"]).isEqualTo(false)
         assertThat(status["openPerp"]).isEqualTo(2)
         assertThat(status["openShadowPerp"]).isEqualTo(1)
+        assertThat(status["totalOpen"]).isEqualTo(3)
         assertThat(status["maxAllowed"]).isEqualTo(3)
     }
 }
