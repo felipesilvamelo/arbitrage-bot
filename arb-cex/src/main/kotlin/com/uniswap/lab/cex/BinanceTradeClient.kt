@@ -46,6 +46,37 @@ class BinanceTradeClient(
         .writeTimeout(10, TimeUnit.SECONDS)
         .build()
 
+    /**
+     * Delta entre o clock local e o servidor da Binance (em ms).
+     * Calculado uma vez no startup e re-sincronizado a cada 10 minutos.
+     * Resolve o erro -1021 ("Timestamp ahead of server time") comum no WSL2.
+     */
+    @Volatile private var serverTimeOffsetMs: Long = 0L
+    @Volatile private var lastTimeSyncMs: Long = 0L
+
+    /**
+     * Sincroniza o offset de tempo com o servidor da Binance.
+     * Consulta /api/v3/time e calcula delta = serverTime - localTime.
+     * Idempotente — re-sincroniza apenas se o TTL de 10 minutos expirou.
+     */
+    fun syncServerTime() {
+        val now = System.currentTimeMillis()
+        if (now - lastTimeSyncMs < 600_000L) return
+        try {
+            val response = execute(Request.Builder().url("$BASE_URL/api/v3/time").get().build())
+            val root = objectMapper.readTree(response)
+            val serverTime = root.get("serverTime")?.asLong() ?: return
+            serverTimeOffsetMs = serverTime - System.currentTimeMillis()
+            lastTimeSyncMs = System.currentTimeMillis()
+            log.info("[CEX-BINANCE] Clock sincronizado — offset={}ms (local vs. Binance)", serverTimeOffsetMs)
+        } catch (e: Exception) {
+            log.warn("[CEX-BINANCE] Falha ao sincronizar clock com Binance: {}", e.message)
+        }
+    }
+
+    /** Retorna o timestamp corrigido pelo offset do servidor Binance. */
+    private fun correctedTimestamp(): String = (System.currentTimeMillis() + serverTimeOffsetMs).toString()
+
     // ─── Public API ───────────────────────────────────────────────────────────
 
     /** Cache da taxa taker da conta (fetched uma vez, TTL 1h). */
@@ -311,6 +342,7 @@ class BinanceTradeClient(
      * Idempotente: retorna true se já configurado ou se configuração teve sucesso.
      */
     fun ensureHedgeMode(): Boolean {
+        syncServerTime()
         return try {
             val response = signedPost("/fapi/v1/positionSide/dual", mapOf("dualSidePosition" to "true"), baseUrl = FUTURES_BASE_URL)
             log.info("[CEX-BINANCE] Hedge mode (dualSidePosition=true) configurado: {}", response)
@@ -429,7 +461,8 @@ class BinanceTradeClient(
     }
 
     private fun signedGet(path: String, params: Map<String, String>, baseUrl: String = BASE_URL): String {
-        val timestamp = System.currentTimeMillis().toString()
+        syncServerTime()
+        val timestamp = correctedTimestamp()
         val queryWithTs = buildQueryString(params + mapOf("timestamp" to timestamp))
         val signature = hmacHex(queryWithTs, secretKey)
         val url = "$baseUrl$path?$queryWithTs&signature=$signature"
@@ -441,7 +474,8 @@ class BinanceTradeClient(
     }
 
     private fun signedPost(path: String, params: Map<String, String>, baseUrl: String = BASE_URL): String {
-        val timestamp = System.currentTimeMillis().toString()
+        syncServerTime()
+        val timestamp = correctedTimestamp()
         val queryWithTs = buildQueryString(params + mapOf("timestamp" to timestamp))
         val signature = hmacHex(queryWithTs, secretKey)
         val body = "$queryWithTs&signature=$signature"
