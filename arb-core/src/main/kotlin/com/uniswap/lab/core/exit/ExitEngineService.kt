@@ -404,7 +404,19 @@ class ExitEngineService(
                 exitGasCostUsd = null,
                 netPnlUsd      = shadowPnl,
             )
-            if (closed != null) hedgeRepo.save(closed.copy(exitCexFeeUsd = exitCexFeeEst))
+            if (closed != null) {
+                // Decrementar ANTES do save: se o save lançar exceção, a posição já está
+                // marcada como fechada no DB (via markClosed) e o contador refletirá isso.
+                // Evita drift permanente do contador que pausaria engines indefinidamente.
+                hedgedExecution.decrementShadowPerpCount()
+                hedgeRepo.save(closed.copy(exitCexFeeUsd = exitCexFeeEst))
+            } else {
+                log.warn(
+                    "[SHADOW-EXIT][{}] markClosed retornou null para id={} — posição já fechada " +
+                    "ou não encontrada. Contador shadow NÃO decrementado (evita double-decrement).",
+                    entry.pair, entry.id,
+                )
+            }
             return
         }
 

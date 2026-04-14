@@ -17,6 +17,7 @@ import com.uniswap.lab.core.inventory.PairInventoryService
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
 import com.uniswap.lab.core.service.TelegramNotifier
 import com.uniswap.lab.core.service.TradingModeToggleService
+import com.uniswap.lab.core.service.TradingStateManager
 import com.uniswap.lab.domain.models.PairConfig
 import com.uniswap.lab.domain.models.TradeDirection
 import com.uniswap.lab.monitor.OkxPriceFeed
@@ -75,6 +76,7 @@ class PerpArbEngine(
     gasPriceOracle:          com.uniswap.lab.core.blockchain.GasPriceOracle,
     sessionPnlAggregator:    SessionPnlAggregator?  = null,
     toggleService:           TradingModeToggleService? = null,
+    tradingStateManager:     TradingStateManager? = null,
     /** Serviço de validação de margem PERP — substitui a lógica SPOT de inventário físico. */
     private val perpMarginService: PerpMarginService,
 ) : BaseArbEngine(
@@ -103,6 +105,7 @@ class PerpArbEngine(
     gasPriceOracle             = gasPriceOracle,
     sessionPnlAggregator       = sessionPnlAggregator,
     toggleService              = toggleService,
+    tradingStateManager        = tradingStateManager,
 ) {
     private val log = LoggerFactory.getLogger(PerpArbEngine::class.java)
 

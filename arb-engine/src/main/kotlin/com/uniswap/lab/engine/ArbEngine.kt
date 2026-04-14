@@ -15,6 +15,7 @@ import com.uniswap.lab.core.inventory.PairInventoryService
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
 import com.uniswap.lab.core.service.TelegramNotifier
 import com.uniswap.lab.core.service.TradingModeToggleService
+import com.uniswap.lab.core.service.TradingStateManager
 import com.uniswap.lab.domain.models.PairConfig
 import com.uniswap.lab.monitor.OkxPriceFeed
 import com.uniswap.lab.monitor.UniswapDexPriceFeed
@@ -62,6 +63,7 @@ open class ArbEngine(
     gasPriceOracle:          com.uniswap.lab.core.blockchain.GasPriceOracle,
     sessionPnlAggregator:    SessionPnlAggregator?  = null,
     toggleService:           TradingModeToggleService? = null,
+    tradingStateManager:     TradingStateManager? = null,
 ) : BaseArbEngine(
     pair                       = pair,
     execution                  = execution,
@@ -88,6 +90,7 @@ open class ArbEngine(
     gasPriceOracle             = gasPriceOracle,
     sessionPnlAggregator       = sessionPnlAggregator,
     toggleService              = toggleService,
+    tradingStateManager        = tradingStateManager,
 ) {
     // ArbEngine (SPOT) usa os defaults da BaseArbEngine:
     // - resolveMarginCosts()              → custo zero, sem skip (sem funding rate)
