@@ -404,7 +404,10 @@ class ExitEngineService(
                 exitGasCostUsd = null,
                 netPnlUsd      = shadowPnl,
             )
-            if (closed != null) hedgeRepo.save(closed.copy(exitCexFeeUsd = exitCexFeeEst))
+            if (closed != null) {
+                hedgeRepo.save(closed.copy(exitCexFeeUsd = exitCexFeeEst))
+                hedgedExecution.decrementShadowPerpCount()
+            }
             return
         }
 

@@ -164,6 +164,11 @@ class HedgedExecutionService(
     /** Retorna o número de posições PERP shadow abertas (sem acesso a BD — O(1)). */
     fun openShadowPerpCount(): Int = openShadowPerpPositions.get()
 
+    /** Decrementa o contador in-memory de posições PERP shadow. Chamado pelo ExitEngineService no fechamento simulado. */
+    fun decrementShadowPerpCount() {
+        openShadowPerpPositions.updateAndGet { maxOf(0, it - 1) }
+    }
+
     companion object {
         private val WEI_PER_ETH           = BigDecimal("1e18")
         private val GAS_ESTIMATE          = ExecutionService.GAS_ESTIMATE
