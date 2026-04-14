@@ -402,18 +402,13 @@ class BinanceTradeClient(
                 ?: throw RuntimeException("Binance Futures Post-Only response missing orderId")
 
             if (root.status == "EXPIRED") {
-                // GTX rejeição: preço cruzaria o spread — a ordem não foi postada no book
+                // GTX rejeição: preço cruzaria o spread — a ordem NÃO foi postada no book.
+                // Retorna null: sinaliza ao MakerExitStrategy que deve buscar novo preço e resubmeter.
+                // Semântica consistente: null = "ordem não está no book, reprice necessário".
                 log.info("[CEX-BINANCE] Post-Only rejeitada (GTX expired) para {} — preço cruzaria spread", productId)
-                return CexOrderResult(
-                    orderId      = orderId,
-                    filled       = false,
-                    filledSize   = BigDecimal.ZERO,
-                    filledValue  = BigDecimal.ZERO,
-                    avgFillPrice = BigDecimal.ZERO,
-                    fee          = BigDecimal.ZERO,
-                )
+                return null
             }
-            // Retorna resultado imediato — o caller (MakerExitStrategy) fará polling separado
+            // Ordem aceita no book (filled=false → polling, filled=true → fill imediato)
             parseOrderResponse(root, isFutures = true)
         } catch (e: Exception) {
             log.warn("[CEX-BINANCE] Post-Only falhou para {}: {}", productId, e.message)

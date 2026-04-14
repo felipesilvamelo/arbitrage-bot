@@ -38,7 +38,7 @@ import java.math.RoundingMode
  *  - **Limite de Posições**: bloqueia novos trades quando o número de posições PERP abertas
  *    atinge [maxConcurrentPerpPositions] (leitura O(1) via contador atômico).
  *  - **Buffer de Margem configurável**: protege contra liquidação exigindo USDT disponível ≥
- *    [perpMarginBufferMultiplier]× o nocional. Default 1.2× (antes era 2× hardcoded).
+ *    [perpMarginBufferMultiplier]× o nocional. Default 1.5× (mínimo recomendado 1.2×, antes era 2× hardcoded).
  *  - **Validação de Margem**: usa [PerpMarginService] para validar apenas USDT de margem,
  *    sem verificar saldo físico do token base (invariante de eficiência de capital PERP).
  *
@@ -82,10 +82,10 @@ class PerpArbEngine(
     private val perpMarginService: PerpMarginService,
     /**
      * Multiplicador do buffer de margem sobre o nocional do trade.
-     * Default 1.2× — com 1× cross-margin e hedge delta-neutro, 20% de buffer é suficiente.
-     * Injetado via [ExitEngineProperties.perpMarginBufferMultiplier].
+     * Default 1.5× — absorve gap de preço e funding fees acumuladas com margem confortável.
+     * Valor mínimo recomendado: 1.2×. Injetado via [ExitEngineProperties.perpMarginBufferMultiplier].
      */
-    private val perpMarginBufferMultiplier: BigDecimal = BigDecimal("1.2"),
+    private val perpMarginBufferMultiplier: BigDecimal = BigDecimal("1.5"),
 ) : BaseArbEngine(
     pair                       = pair,
     execution                  = execution,
@@ -226,7 +226,8 @@ class PerpArbEngine(
      * PERP quando estiver próximo do limite. Com hedge delta-neutro, risco de liquidação é mínimo.
      *
      * Histórico: era hardcoded 2× — exigia $7.500 para 5 posições de $750.
-     * Agora com 1.2×: exige $4.500 para as mesmas 5 posições (economia de $3.000 em capital travado).
+     * Default atual 1.5×: exige $5.625 para as mesmas 5 posições.
+     * Com PERP_MARGIN_BUFFER_MULTIPLIER=1.2: exige $4.500 (valor mínimo recomendado).
      */
     override fun calculateRequiredLeverageBalance(tradeSizeUsd: BigDecimal): String? {
         val marginRequired = tradeSizeUsd.multiply(perpMarginBufferMultiplier)
