@@ -50,6 +50,9 @@ arbitrage:
     daily-loss-limit-usd: ${DAILY_LOSS_LIMIT_USD:500}
     max-concurrent-perp-positions: ${MAX_CONCURRENT_PERP_POSITIONS:5}
     perp-funding-guard-pct: ${PERP_FUNDING_GUARD_PCT:0.005}
+    perp-margin-buffer-multiplier: ${PERP_MARGIN_BUFFER_MULTIPLIER:1.2}
+    maker-exit-enabled: ${MAKER_EXIT_ENABLED:false}
+    maker-chase-timeout-ms: ${MAKER_CHASE_TIMEOUT_MS:3000}
 
   orphan-watchdog:
     check-interval-ms: 60000

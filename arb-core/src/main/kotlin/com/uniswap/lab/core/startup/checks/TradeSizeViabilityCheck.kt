@@ -3,6 +3,7 @@ package com.uniswap.lab.core.startup.checks
 import com.uniswap.lab.cex.CexFeeProvider
 import com.uniswap.lab.core.blockchain.GasPriceOracle
 import com.uniswap.lab.core.config.ArbitrageDefaults
+import com.uniswap.lab.core.config.ExitEngineProperties
 import com.uniswap.lab.core.config.PairConfigProvider
 import com.uniswap.lab.core.execution.DexAdapterRegistry
 import com.uniswap.lab.core.execution.ExecutionService
@@ -42,6 +43,7 @@ class TradeSizeViabilityCheck(
     private val cexFeeProvider: CexFeeProvider,
     private val defaults:       ArbitrageDefaults,
     private val gasPriceOracle: GasPriceOracle,
+    private val exitProps:      ExitEngineProperties,
 ) : PreflightCheck {
     override val name     = "PAIR_VIABILITY"
     override val severity = CheckSeverity.WARNING
@@ -105,8 +107,9 @@ class TradeSizeViabilityCheck(
 
             // Margem mínima adaptativa por tipo de par
             val marginLabel = if (isPerp) {
-                val margin2x = tradeSize.multiply(BigDecimal.TWO).setScale(2, RoundingMode.HALF_UP)
-                "Margem USDT: \$$margin2x (2× trade)"
+                val marginMult = exitProps.perpMarginBufferMultiplier
+                val marginReq = tradeSize.multiply(marginMult).setScale(2, RoundingMode.HALF_UP)
+                "Margem USDT: \$$marginReq (${marginMult.stripTrailingZeros().toPlainString()}× trade)"
             } else {
                 val marginMin = tradeSize.add(pair.minCexQuoteReserve).setScale(2, RoundingMode.HALF_UP)
                 "Margem CEX: \$$marginMin (trade + reserva \$${ pair.minCexQuoteReserve.setScale(2)})"
