@@ -28,6 +28,7 @@ import com.uniswap.lab.domain.models.TradeError
 import com.uniswap.lab.domain.models.TradeEvent
 import com.uniswap.lab.domain.models.TradeMetrics
 import com.uniswap.lab.core.service.TradingModeToggleService
+import com.uniswap.lab.core.service.TradingStateManager
 import com.uniswap.lab.monitor.OkxPriceFeed
 import com.uniswap.lab.monitor.UniswapDexPriceFeed
 import org.slf4j.LoggerFactory
@@ -83,6 +84,7 @@ abstract class BaseArbEngine(
     private val gasPriceOracle:          com.uniswap.lab.core.blockchain.GasPriceOracle,
     private val sessionPnlAggregator:    SessionPnlAggregator? = null,
     private val toggleService:           TradingModeToggleService? = null,
+    private val tradingStateManager:     TradingStateManager? = null,
 ) {
     private val log = LoggerFactory.getLogger(this::class.java)
 
@@ -299,6 +301,11 @@ abstract class BaseArbEngine(
     // ─────────────────────────────────────────────────────────────────────────
 
     fun evaluate() {
+        // Circuit breaker de capacidade: quando todas as vagas de posições PERP estão
+        // ocupadas, aborta silenciosamente ANTES de qualquer chamada RPC ou CEX API.
+        // Economiza cota de infraestrutura (RPC limits, rate limits, CPU).
+        if (tradingStateManager?.isEntryPaused() == true) return
+
         if (hedged.isShuttingDown()) return
 
         val now = System.currentTimeMillis()

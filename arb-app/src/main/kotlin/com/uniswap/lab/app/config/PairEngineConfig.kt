@@ -25,6 +25,7 @@ import com.uniswap.lab.core.inventory.SharedUsdcReserve
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
 import com.uniswap.lab.core.service.TelegramNotifier
 import com.uniswap.lab.core.service.TradingModeToggleService
+import com.uniswap.lab.core.service.TradingStateManager
 import com.uniswap.lab.domain.models.PairConfig
 import com.uniswap.lab.cex.PerpMarginService
 import com.uniswap.lab.engine.AltArbEngine
@@ -101,6 +102,8 @@ class PairEngineConfig(
     private val exitProps: ExitEngineProperties,
     private val gasPriceOracle: GasPriceOracle,
     private val toggleService: TradingModeToggleService,
+    /** Gerenciador de capacidade — pausa scanners de entrada quando posições PERP estão saturadas. */
+    private val tradingStateManager: TradingStateManager,
     /** Serviço de validação de margem PERP — injetado nos engines PerpArbEngine. */
     private val perpMarginService: PerpMarginService,
     /** Propriedades do adapter Uniswap V3 — sempre presente mesmo quando v3.enabled=false. */
@@ -352,6 +355,7 @@ class PairEngineConfig(
                         gasPriceOracle             = gasPriceOracle,
                         sessionPnlAggregator       = pnlAggregator,
                         toggleService              = toggleService,
+                        tradingStateManager        = tradingStateManager,
                         perpMarginService          = perpMarginService,
                     )
                 }
@@ -381,6 +385,7 @@ class PairEngineConfig(
                     gasPriceOracle             = gasPriceOracle,
                     sessionPnlAggregator       = pnlAggregator,
                     toggleService              = toggleService,
+                    tradingStateManager        = tradingStateManager,
                 )
                 else -> AltArbEngine(
                     pair                       = pair,
@@ -408,6 +413,7 @@ class PairEngineConfig(
                     gasPriceOracle             = gasPriceOracle,
                     sessionPnlAggregator       = pnlAggregator,
                     toggleService              = toggleService,
+                    tradingStateManager        = tradingStateManager,
                 )
             }
 
