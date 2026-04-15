@@ -134,7 +134,9 @@ abstract class BaseArbEngine(
         // Tempo máximo de reuso do preço DEX obtido via RPC.
         // Pools com WebSocket stale (poucos swaps on-chain) fariam um eth_call por tick;
         // o cache elimina chamadas redundantes em ticks consecutivos.
-        private const val RPC_DEX_PRICE_TTL_MS = 8_000L
+        // 30s: modo degradado (sem WebSocket) não precisa de granularidade de 8s —
+        // preço on-chain só muda a cada bloco (~2s), mas o fallback é só para sizing, não execução.
+        private const val RPC_DEX_PRICE_TTL_MS = 30_000L
 
         val DEFAULT_CEX_BALANCE_BUFFER = BigDecimal("1.005")
 
