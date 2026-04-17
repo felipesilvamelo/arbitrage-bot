@@ -101,7 +101,7 @@ O projeto é dividido em módulos Gradle para garantir separação de responsabi
 - **Docker e Docker Compose** (para infraestrutura local).
 - **Conta OKX/Binance** com API Key de Trade.
 - **Carteira Base** com saldo em ETH (gas) e USDC (DEX).
-- **URL RPC Base** (Alchemy, Infura ou nó próprio).
+- **URL RPC Base** (Chainstack recomendado — modelo por request, previsível; Infura ou QuickNode também funcionam).
 
 ---
 
@@ -126,7 +126,8 @@ Serviços: PostgreSQL (`5432`), Prometheus (`9090`), Grafana (`3000`), Metabase 
 
 Copie `.env.example` para `.env` e configure:
 ```env
-BASE_RPC_URL=...
+BASE_RPC_URL=https://base-mainnet.core.chainstack.com/SEU_TOKEN   # Chainstack: endpoint HTTPS do node Base (WSS derivado automaticamente)
+DISPATCH_RPC_URL=https://rpc.mevblocker.io                        # MEV Blocker (suporta Base L2). Flashbots NÃO suporta Base.
 WALLET_PK=...
 OKX_API_KEY=...
 CONFIGCAT_SDK_KEY=...
