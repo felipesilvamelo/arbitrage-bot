@@ -82,7 +82,9 @@ class UniswapDexPriceFeed(
 
         private val TWO_POW_96 = BigDecimal("79228162514264337593543950336")
 
-        private const val MAX_RECONNECT_DELAY_MS = 60_000L
+        // 5 minutos: quando Alchemy retorna 429, backoff agressivo reduz pressão
+        // e evita que tentativas frequentes agravem o rate-limit.
+        private const val MAX_RECONNECT_DELAY_MS = 300_000L
         const val STALE_TIMEOUT_MS               = 30_000L
 
         /**

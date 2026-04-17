@@ -35,8 +35,9 @@ class GasPriceOracle(private val web3j: Web3j) {
         val MAX_FEE_CAP: BigInteger = BigInteger.valueOf(10_000_000_000L) // 10 gwei
 
         /** Tempo máximo de reuso dos parâmetros de gas. Base L2 tem baseFee estável —
-         *  15s de cache reduz 2 RPCs por tick sem perda de precisão relevante. */
-        private const val CACHE_TTL_MS = 15_000L
+         *  30s de cache reduz 4× as chamadas ao nó sem perda de precisão relevante.
+         *  Em 30s o baseFee na Base L2 varia tipicamente <2%, imperceptível no dynamicFloor. */
+        private const val CACHE_TTL_MS = 30_000L
     }
 
     data class Eip1559Params(

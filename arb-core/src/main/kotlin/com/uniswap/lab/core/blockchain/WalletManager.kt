@@ -63,8 +63,11 @@ class WalletManager(
         private val MIN_USDC_RESCUE_WEI = BigInteger.valueOf(1_000_000L)
 
         // ── Cache de saldo ETH por endereço ────────────────────────────────────
-        /** TTL do cache de saldo ETH nativo. Saldo muda só após confirmação de tx. */
-        private const val ETH_BALANCE_CACHE_TTL_MS = 5_000L
+        // Saldo ETH só muda após confirmação de tx on-chain (~2s/bloco na Base).
+        // 30s reduz 6× as chamadas eth_getBalance sem impactar segurança —
+        // o guard definitivo de saldo pré-trade usa o valor cacheado e é suficiente
+        // para detectar insuficiência dentro do mesmo ciclo de execução.
+        private const val ETH_BALANCE_CACHE_TTL_MS = 30_000L
         
         /** TTL extensivo para ERC20 (90s). Em 90s, no pior dos casos, recarrega via REST se WSS falhar. */
         private const val ERC20_BALANCE_CACHE_TTL_MS = 90_000L

@@ -48,7 +48,7 @@ import java.util.concurrent.ConcurrentHashMap
  * |---|---|
  * | [resolveMarginCosts] | Calcula custo de margem/funding; PERP retorna funding rate; SPOT retorna zero. |
  * | [evaluatePositionLimits] | Valida limite de posições simultâneas; PERP verifica `openPerpCount`. |
- * | [calculateRequiredLeverageBalance] | Valida buffer de margem; PERP exige 2× o nocional em USDT. |
+ * | [calculateRequiredLeverageBalance] | Valida buffer de margem; PERP exige configurável× nocional em USDT. |
  *
  * Subclasses concretas:
  * - [ArbEngine] — motor SPOT para pares nativos ETH/USDC (implementação histórica, defaults no-op)
@@ -134,7 +134,9 @@ abstract class BaseArbEngine(
         // Tempo máximo de reuso do preço DEX obtido via RPC.
         // Pools com WebSocket stale (poucos swaps on-chain) fariam um eth_call por tick;
         // o cache elimina chamadas redundantes em ticks consecutivos.
-        private const val RPC_DEX_PRICE_TTL_MS = 8_000L
+        // 30s: modo degradado (sem WebSocket) não precisa de granularidade de 8s —
+        // preço on-chain só muda a cada bloco (~2s), mas o fallback é só para sizing, não execução.
+        private const val RPC_DEX_PRICE_TTL_MS = 30_000L
 
         val DEFAULT_CEX_BALANCE_BUFFER = BigDecimal("1.005")
 
@@ -611,7 +613,7 @@ abstract class BaseArbEngine(
 
         // ─── Hook: buffer de margem/alavancagem ──────────────────────────────────
         // calculateRequiredLeverageBalance() é sobrescrito por PerpArbEngine para
-        // validar o buffer 2× USDT (proteção contra liquidação).
+        // validar o buffer configurável× USDT (proteção contra liquidação).
         // Para ArbEngine (SPOT), retorna null (sem requisito de leverage).
         //
         // Em shadow mode bypassed — a simulação assume que capital existe.

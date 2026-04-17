@@ -357,6 +357,7 @@ class PairEngineConfig(
                         toggleService              = toggleService,
                         tradingStateManager        = tradingStateManager,
                         perpMarginService          = perpMarginService,
+                        perpMarginBufferMultiplier = exitProps.perpMarginBufferMultiplier,
                     )
                 }
                 pair.baseIsNativeEth -> ArbEngine(

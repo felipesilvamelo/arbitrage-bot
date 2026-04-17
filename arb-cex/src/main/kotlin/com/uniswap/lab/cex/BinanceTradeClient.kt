@@ -312,6 +312,111 @@ class BinanceTradeClient(
     }
 
     /**
+     * Cancela uma ordem por orderId + symbol na Binance.
+     * Necessário para o algoritmo de order chasing (Maker Exit).
+     */
+    override fun cancelOrderWithSymbol(orderId: String, productId: String): Boolean {
+        return try {
+            syncServerTime()
+            val isFutures = futuresSymbols.contains(productId.uppercase())
+            val baseUrl = if (isFutures) FUTURES_BASE_URL else BASE_URL
+            val path = if (isFutures) "/fapi/v1/order" else "/api/v3/order"
+            val params = mapOf("symbol" to productId, "orderId" to orderId)
+            val timestamp = correctedTimestamp()
+            val queryWithTs = buildQueryString(params + mapOf("timestamp" to timestamp))
+            val signature = hmacHex(queryWithTs, secretKey)
+            val url = "$baseUrl$path?$queryWithTs&signature=$signature"
+            val request = Request.Builder().url(url)
+                .header("X-MBX-APIKEY", apiKey)
+                .delete()
+                .build()
+            val response = httpClient.newCall(request).execute()
+            val body = response.body?.string() ?: ""
+            if (response.isSuccessful) {
+                log.info("[CEX-BINANCE] Ordem {} cancelada com sucesso para {}", orderId, productId)
+                true
+            } else {
+                // -2011 = "Unknown order" (já executada ou cancelada)
+                if (body.contains("-2011")) {
+                    log.debug("[CEX-BINANCE] Ordem {} já terminal (FILLED/CANCELED) para {}", orderId, productId)
+                    false
+                } else {
+                    log.warn("[CEX-BINANCE] Falha ao cancelar ordem {} para {}: {}", orderId, productId, body)
+                    false
+                }
+            }
+        } catch (e: Exception) {
+            log.warn("[CEX-BINANCE] Exceção ao cancelar ordem {} para {}: {}", orderId, productId, e.message)
+            false
+        }
+    }
+
+    /**
+     * Submete ordem LIMIT Post-Only (Maker) na Binance Futures.
+     *
+     * Binance Futures suporta `timeInForce=GTX` (Good-Till-Crossing / Post-Only):
+     * a ordem é rejeitada automaticamente se cruzaria o spread imediatamente.
+     * Garante execução como Maker (taxa tipicamente 0.00%-0.02%).
+     *
+     * Para SPOT, Binance não suporta Post-Only nativamente — retorna null (fallback para taker).
+     */
+    override fun placeLimitPostOnly(
+        productId: String,
+        side: String,
+        baseSize: BigDecimal,
+        price: BigDecimal,
+        clientOrderId: String,
+        tradeType: CexTradeType,
+        reduceOnly: Boolean,
+    ): CexOrderResult? {
+        if (tradeType != CexTradeType.PERP) {
+            log.debug("[CEX-BINANCE] Post-Only não suportado para SPOT — fallback para taker")
+            return null
+        }
+
+        val sideUpper = side.uppercase()
+        val quantity = baseSize.stripTrailingZeros().toPlainString()
+        val params = mutableMapOf(
+            "symbol"           to productId,
+            "side"             to sideUpper,
+            "type"             to "LIMIT",
+            "quantity"         to quantity,
+            "price"            to price.setScale(8, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString(),
+            "timeInForce"      to "GTX",   // Post-Only: rejeita se cruzaria o spread
+            "newClientOrderId" to clientOrderId.take(36),
+        )
+        // Hedge mode positioning
+        params["positionSide"] = if (reduceOnly) {
+            if (sideUpper == "SELL") "LONG" else "SHORT"
+        } else {
+            if (sideUpper == "BUY") "LONG" else "SHORT"
+        }
+        if (reduceOnly) {
+            params["reduceOnly"] = "true"
+        }
+
+        return try {
+            val response = signedPost("/fapi/v1/order", params, baseUrl = FUTURES_BASE_URL)
+            val root = objectMapper.readValue(response, BinanceOrderResponse::class.java)
+            val orderId = root.orderId?.toString()
+                ?: throw RuntimeException("Binance Futures Post-Only response missing orderId")
+
+            if (root.status == "EXPIRED") {
+                // GTX rejeição: preço cruzaria o spread — a ordem NÃO foi postada no book.
+                // Retorna null: sinaliza ao MakerExitStrategy que deve buscar novo preço e resubmeter.
+                // Semântica consistente: null = "ordem não está no book, reprice necessário".
+                log.info("[CEX-BINANCE] Post-Only rejeitada (GTX expired) para {} — preço cruzaria spread", productId)
+                return null
+            }
+            // Ordem aceita no book (filled=false → polling, filled=true → fill imediato)
+            parseOrderResponse(root, isFutures = true)
+        } catch (e: Exception) {
+            log.warn("[CEX-BINANCE] Post-Only falhou para {}: {}", productId, e.message)
+            null
+        }
+    }
+
+    /**
      * Lê o funding rate mais recente do contrato perpétuo via Binance Futures REST.
      *
      * GET https://fapi.binance.com/fapi/v1/fundingRate?symbol={productId}&limit=1

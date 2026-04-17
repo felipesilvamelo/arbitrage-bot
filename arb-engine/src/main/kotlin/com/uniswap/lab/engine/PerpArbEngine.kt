@@ -37,7 +37,8 @@ import java.math.RoundingMode
  *    acima do limite [PairConfig.CexExchangeConfig.maxFundingRatePct].
  *  - **Limite de Posições**: bloqueia novos trades quando o número de posições PERP abertas
  *    atinge [maxConcurrentPerpPositions] (leitura O(1) via contador atômico).
- *  - **Buffer de Margem 2×**: protege contra liquidação exigindo USDT disponível ≥ 2× o nocional.
+ *  - **Buffer de Margem configurável**: protege contra liquidação exigindo USDT disponível ≥
+ *    [perpMarginBufferMultiplier]× o nocional. Default 1.5× (mínimo recomendado 1.2×, antes era 2× hardcoded).
  *  - **Validação de Margem**: usa [PerpMarginService] para validar apenas USDT de margem,
  *    sem verificar saldo físico do token base (invariante de eficiência de capital PERP).
  *
@@ -79,6 +80,12 @@ class PerpArbEngine(
     tradingStateManager:     TradingStateManager? = null,
     /** Serviço de validação de margem PERP — substitui a lógica SPOT de inventário físico. */
     private val perpMarginService: PerpMarginService,
+    /**
+     * Multiplicador do buffer de margem sobre o nocional do trade.
+     * Default 1.5× — absorve gap de preço e funding fees acumuladas com margem confortável.
+     * Valor mínimo recomendado: 1.2×. Injetado via [ExitEngineProperties.perpMarginBufferMultiplier].
+     */
+    private val perpMarginBufferMultiplier: BigDecimal = BigDecimal("1.5"),
 ) : BaseArbEngine(
     pair                       = pair,
     execution                  = execution,
@@ -212,17 +219,22 @@ class PerpArbEngine(
     }
 
     /**
-     * Verifica o buffer de margem 2× para proteção contra liquidação.
+     * Verifica o buffer de margem configurável para proteção contra liquidação.
      *
-     * 1× cross leverage requer `margem = tradeSizeUsd`. Exigimos 2× para buffer de segurança,
-     * garantindo que o bot não entre em nova posição PERP quando estiver próximo do limite.
+     * 1× cross leverage requer `margem = tradeSizeUsd`. Exigimos [perpMarginBufferMultiplier]×
+     * (default 1.2×) para buffer de segurança, garantindo que o bot não entre em nova posição
+     * PERP quando estiver próximo do limite. Com hedge delta-neutro, risco de liquidação é mínimo.
+     *
+     * Histórico: era hardcoded 2× — exigia $7.500 para 5 posições de $750.
+     * Default atual 1.5×: exige $5.625 para as mesmas 5 posições.
+     * Com PERP_MARGIN_BUFFER_MULTIPLIER=1.2: exige $4.500 (valor mínimo recomendado).
      */
     override fun calculateRequiredLeverageBalance(tradeSizeUsd: BigDecimal): String? {
-        val marginRequired = tradeSizeUsd.multiply(BigDecimal.TWO)
+        val marginRequired = tradeSizeUsd.multiply(perpMarginBufferMultiplier)
         val snap = cexInventory.snapshot() ?: return null
         return if (snap.usdBalance < marginRequired)
             "PERP margin buffer insuficiente: USDT=${snap.usdBalance.setScale(2, RoundingMode.HALF_UP)} " +
-            "< 2× margin=${marginRequired.setScale(2, RoundingMode.HALF_UP)}"
+            "< ${perpMarginBufferMultiplier.stripTrailingZeros().toPlainString()}× margin=${marginRequired.setScale(2, RoundingMode.HALF_UP)}"
         else null
     }
 

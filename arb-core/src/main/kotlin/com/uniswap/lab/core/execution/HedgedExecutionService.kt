@@ -69,6 +69,8 @@ class HedgedExecutionService(
     private val cexFeeProvider: CexFeeProvider,
     @Value("\${blockchain.gas-price-gwei:0.1}")
     private val gasPriceGwei: Double = 0.1,
+    /** Estratégia de saída maker (Post-Only) com order-chasing. Nullable para compatibilidade. */
+    private val makerExitStrategy: com.uniswap.lab.core.exit.MakerExitStrategy? = null,
 ) {
     private val log = LoggerFactory.getLogger(HedgedExecutionService::class.java)
 
@@ -661,35 +663,75 @@ class HedgedExecutionService(
         val cexExitSide      = exitDirection.cexSide
 
         // ── Perna CEX (saída) ─────────────────────────────────────────────────
+        // Fluxo de prioridade:
+        //   1. Tenta saída como Maker (Post-Only) via MakerExitStrategy — taxa ~0.00%-0.02%
+        //   2. Se maker não disponível ou timeout: escala para taker (market/IOC) — taxa ~0.04%-0.05%
+        //
         // Para PERP: tradeType=PERP faz o OkxTradeClient enviar posSide oposto,
         // que fecha o contrato existente sem abrir nova posição.
         // reduceOnly=true garante que não abre nova posição caso o estado CEX divirja
         // (ex: posição já foi parcialmente fechada por outro processo).
         val isPerp        = entry.tradeType == com.uniswap.lab.domain.models.CexTradeType.PERP
         val cexStart: Long = System.currentTimeMillis()
-        val cexExitResult: CexOrderResult? = try {
-            val baseSize  = if (cexExitSide == "SELL")
-                confirmedExitAmt.setScale(pair.cexBaseDecimals, RoundingMode.DOWN) else null
-            val quoteSize = if (cexExitSide == "BUY")
-                confirmedExitAmt.multiply(exitCexExpectedPrice).setScale(2, RoundingMode.HALF_UP) else null
-            val exitPriceLimit = if (cexExitSide == "BUY")
-                exitCexExpectedPrice.multiply(BigDecimal.ONE.add(CEX_SLIPPAGE_PCT)).setScale(8, RoundingMode.HALF_UP)
-            else
-                exitCexExpectedPrice.multiply(BigDecimal.ONE.subtract(CEX_SLIPPAGE_PCT)).setScale(8, RoundingMode.HALF_UP)
-            exitCexClient.placeMarketOrder(
-                productId     = pair.cexTradingProductId,
-                side          = cexExitSide,
-                baseSize      = baseSize,
-                quoteSize     = quoteSize,
-                clientOrderId = exitClientOrderId,
-                tradeType     = entry.tradeType,
-                reduceOnly    = isPerp,
-                priceLimit    = exitPriceLimit,
-            )
-        } catch (e: Exception) {
-            log.warn("[HEDGE-EXIT][{}] CEX de saída falhou (1ª tentativa): {}", entry.pair, e.message)
-            executeCexWithRetry(pair, cexExitSide, confirmedExitAmt,
-                exitCexExpectedPrice, exitClientOrderId, exitCexClient, entry.tradeType, reduceOnly = isPerp)
+
+        // ── Tentativa Maker (Post-Only) ───────────────────────────────────────
+        var cexExitResult: CexOrderResult? = null
+        var usedMaker = false
+
+        if (makerExitStrategy != null && makerExitStrategy.makerExitEnabled) {
+            val exitBook = try {
+                cexRegistryProvider.getObject().getBook(entry.exchangeId, pair.cexTradingProductId)
+                    ?: exitCexClient.getOrderBookDepth(pair.cexTradingProductId, levels = 10)
+            } catch (e: Exception) { null }
+
+            if (exitBook != null) {
+                val makerResult = makerExitStrategy.attemptMakerExit(
+                    cexClient       = exitCexClient,
+                    productId       = pair.cexTradingProductId,
+                    exitSide        = cexExitSide,
+                    size            = confirmedExitAmt,
+                    book            = exitBook,
+                    tradeType       = entry.tradeType,
+                    reduceOnly      = isPerp,
+                    cexBaseDecimals = pair.cexBaseDecimals,
+                )
+                cexExitResult = makerResult.result
+                usedMaker     = makerResult.usedMaker
+                if (usedMaker) {
+                    log.info("[HEDGE-EXIT][{}] CEX saída via MAKER (Post-Only) — fee reduzida", entry.pair)
+                }
+            }
+        }
+
+        // ── Fallback Taker (market/IOC) — quando maker não disponível ou timeout ───
+        if (cexExitResult == null || !cexExitResult.filled) {
+            if (usedMaker) {
+                log.info("[HEDGE-EXIT][{}] Maker timeout — escalando para taker", entry.pair)
+            }
+            cexExitResult = try {
+                val baseSize  = if (cexExitSide == "SELL")
+                    confirmedExitAmt.setScale(pair.cexBaseDecimals, RoundingMode.DOWN) else null
+                val quoteSize = if (cexExitSide == "BUY")
+                    confirmedExitAmt.multiply(exitCexExpectedPrice).setScale(2, RoundingMode.HALF_UP) else null
+                val exitPriceLimit = if (cexExitSide == "BUY")
+                    exitCexExpectedPrice.multiply(BigDecimal.ONE.add(CEX_SLIPPAGE_PCT)).setScale(8, RoundingMode.HALF_UP)
+                else
+                    exitCexExpectedPrice.multiply(BigDecimal.ONE.subtract(CEX_SLIPPAGE_PCT)).setScale(8, RoundingMode.HALF_UP)
+                exitCexClient.placeMarketOrder(
+                    productId     = pair.cexTradingProductId,
+                    side          = cexExitSide,
+                    baseSize      = baseSize,
+                    quoteSize     = quoteSize,
+                    clientOrderId = exitClientOrderId,
+                    tradeType     = entry.tradeType,
+                    reduceOnly    = isPerp,
+                    priceLimit    = exitPriceLimit,
+                )
+            } catch (e: Exception) {
+                log.warn("[HEDGE-EXIT][{}] CEX de saída falhou (1ª tentativa): {}", entry.pair, e.message)
+                executeCexWithRetry(pair, cexExitSide, confirmedExitAmt,
+                    exitCexExpectedPrice, exitClientOrderId, exitCexClient, entry.tradeType, reduceOnly = isPerp)
+            }
         }
         val cexExitLatencyMs = System.currentTimeMillis() - cexStart
 

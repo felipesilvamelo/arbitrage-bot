@@ -246,18 +246,18 @@ class PerpArbEngineInvariantTest {
         // Assert: não deve ter pulado por MAX_PERP_POSITIONS
     }
 
-    // ── Invariante 3: Buffer de Margem 2× ────────────────────────────────────
+    // ── Invariante 3: Buffer de Margem configurável ──────────────────────────
 
     /**
-     * Inv3 — Buffer de margem 2× insuficiente → trade PERP bloqueado.
+     * Inv3 — Buffer de margem configurável insuficiente → trade PERP bloqueado.
      *
-     * tradeSizeUsd ≈ $100 → marginRequired = $200.
-     * Com saldo USDT = $150 < $200 → deve bloquear.
+     * tradeSizeUsd ≈ $100 e perpMarginBufferMultiplier=1.5 → marginRequired = $150.
+     * Com saldo USDT = $100 < $150 → deve bloquear.
      */
     @Test
-    fun `should_blockPerpTrade_when_margemInsuficientePara2xBuffer`() {
-        // Arrange: USDT = 150 < 2× trade size (≈ 200)
-        every { cexInventory.snapshot() } returns CexSnapshot(BigDecimal("0.0"), BigDecimal("150"))
+    fun `should_blockPerpTrade_when_margemInsuficienteParaBufferConfiguravel`() {
+        // Arrange: USDT = 100 < 1.5× trade size (≈ 150)
+        every { cexInventory.snapshot() } returns CexSnapshot(BigDecimal("0.0"), BigDecimal("100"))
         every { cex.getOrderBookDepth(any(), any()) } returns validBookForDexSell
         every { dexFeed.latestPriceFor(any()) } returns BigDecimal("3050")
         every { priceFeed.getLatestPriceFor("ETH-USDT") } returns BigDecimal("3000")

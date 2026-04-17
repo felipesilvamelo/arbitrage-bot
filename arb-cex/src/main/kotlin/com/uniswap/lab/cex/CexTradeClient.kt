@@ -59,7 +59,51 @@ interface CexTradeClient {
 
     fun cancelOrder(orderId: String): Boolean
 
+    /**
+     * Cancela uma ordem por orderId em um instrumento específico.
+     *
+     * Necessário para o algoritmo de order chasing (Maker Exit):
+     * se a ordem Post-Only não for preenchida dentro do timeout,
+     * o bot cancela e escala para uma ordem a mercado (taker).
+     *
+     * @param orderId   ID da ordem a cancelar
+     * @param productId Instrumento (ex: "AAVEUSDT")
+     * @return true se cancelada com sucesso
+     */
+    fun cancelOrderWithSymbol(orderId: String, productId: String): Boolean = cancelOrder(orderId)
+
     fun getOrderBookDepth(productId: String, levels: Int = 5): OrderBookDepth
+
+    /**
+     * Submete uma ordem LIMIT Post-Only na CEX.
+     *
+     * Post-Only garante que a ordem será adicionada ao book como Maker (nunca cruza o spread).
+     * Se o preço cruzaria imediatamente, a exchange rejeita a ordem em vez de executá-la.
+     * Resultado: taxa Maker (tipicamente 0.00%-0.02%) em vez de Taker (0.04%-0.05%).
+     *
+     * Usado pelo algoritmo de order chasing do ExitEngine para reduzir custos de saída:
+     * 1. Posta ordem Maker no topo do book
+     * 2. Monitora preenchimento (polling)
+     * 3. Se não preencher no timeout, cancela e escala para taker
+     *
+     * @param productId     Instrumento (ex: "AAVEUSDT")
+     * @param side          "BUY" ou "SELL"
+     * @param baseSize      Volume em token base
+     * @param price         Preço limite da ordem
+     * @param clientOrderId UUID para idempotência
+     * @param tradeType     [CexTradeType.SPOT] ou [CexTradeType.PERP]
+     * @param reduceOnly    true para fechar posição PERP existente
+     * @return [CexOrderResult] ou null se a exchange não suporta Post-Only
+     */
+    fun placeLimitPostOnly(
+        productId: String,
+        side: String,
+        baseSize: BigDecimal,
+        price: BigDecimal,
+        clientOrderId: String,
+        tradeType: CexTradeType = CexTradeType.SPOT,
+        reduceOnly: Boolean = false,
+    ): CexOrderResult? = null
 
     /**
      * Lê o funding rate atual do contrato perpétuo.

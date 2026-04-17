@@ -83,4 +83,21 @@ data class ExitEngineProperties(
      * Default: 0.005 (0.5%)
      */
     var perpFundingGuardPct: BigDecimal = BigDecimal("0.005"),
+
+    /**
+     * Multiplicador do buffer de margem PERP aplicado sobre o nocional do trade.
+     *
+     * Para abrir uma posição PERP de $750, o bot exige `750 × perpMarginBufferMultiplier` em USDT
+     * livres na carteira de Futuros. Com 1× leverage cross-margin e hedge delta-neutro,
+     * o risco de liquidação é mínimo — 50% de buffer absorve gap de preço de até ~33%
+     * (raro em delta-neutro) além de funding fees acumuladas.
+     *
+     * Histórico: o valor anterior era 2.0× (hardcoded), que travava o dobro do capital necessário
+     * e limitava a capacidade de abertura de posições simultâneas.
+     *
+     * Variável de ambiente: PERP_MARGIN_BUFFER_MULTIPLIER=1.5
+     * Default: 1.5 (50% de buffer sobre o nocional) — mínimo recomendado 1.2×
+     * AVISO: valores abaixo de 1.2× podem expor a conta a liquidação em gap de preço.
+     */
+    var perpMarginBufferMultiplier: BigDecimal = BigDecimal("1.5"),
 )
