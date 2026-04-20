@@ -23,7 +23,7 @@ import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 
 /**
- * Feed de preço DEX via eth_subscribe("logs") sobre WebSocket RPC (Alchemy / QuickNode).
+ * Feed de preço DEX via eth_subscribe("logs") sobre WebSocket RPC (Chainstack / QuickNode).
  *
  * Assina o evento Swap do PoolManager V4 para todos os pares registrados via [registerPairs].
  * A cada swap on-chain, decodifica sqrtPriceX96 do calldata do log e converte para preço
@@ -31,7 +31,8 @@ import java.util.concurrent.TimeUnit
  *
  * A URL WebSocket é derivada automaticamente de [rpcUrl] (BASE_RPC_URL):
  *   https:// → wss://    http:// → ws://
- * Providers Alchemy e QuickNode expõem o mesmo path para HTTP e WSS.
+ * Chainstack e QuickNode expõem o mesmo path para HTTP e WSS; o token de autenticação
+ * presente na URL Chainstack (ex: /TOKEN) é preservado automaticamente pelo replace.
  *
  * - Preço por par armazenado em [ConcurrentHashMap] — zero eth_call no hot-path
  * - Guard de stale: [isStaleFor] detecta feed inativo por par (padrão 30 s)
@@ -97,7 +98,7 @@ class UniswapDexPriceFeed(
 
     private val client = OkHttpClient.Builder()
         .readTimeout(0, TimeUnit.MILLISECONDS)
-        .pingInterval(20, TimeUnit.SECONDS)
+        .pingInterval(10, TimeUnit.SECONDS)  // 10s: previne encerramento silencioso pelo proxy reverso da Chainstack
         .build()
 
     fun connect() {

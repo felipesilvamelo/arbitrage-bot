@@ -5,7 +5,7 @@ Módulo responsável pela coleta de dados de mercado em tempo real e monitoramen
 ## Market Feeds (WebSocket)
 
 - **`OkxPriceFeed`**: Conexão WebSocket estável com OKX (V5) para obter preços de mark e index em tempo real.
-- **`UniswapDexPriceFeed`**: Assinatura via `eth_subscribe` para novos blocos e eventos Uniswap V4.
+- **`UniswapDexPriceFeed`**: Assinatura via `eth_subscribe("logs")` sobre WebSocket (Chainstack / QuickNode). Deriva a URL WSS automaticamente do endpoint HTTP (`https→wss`), preservando o token de autenticação na URL. Ping interval de 10s para evitar encerramento silencioso pelo proxy reverso da Chainstack.
 - **`DiagnosticHeartbeat`**: Emite métricas periódicas (equity, latência, uptime).
 
 ---
