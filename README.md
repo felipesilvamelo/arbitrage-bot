@@ -177,6 +177,28 @@ Configurado para graceful shutdown (30s) e health probes:
 
 ---
 
+## Hardening de Funding e Sizing (Guards por Par)
+
+Além dos limites globais em `application-arbitrage.yml`, cada par pode sobrepor os seguintes
+guards via `arbitrage.multi-pair.pairs[].*` (ou colunas equivalentes em `pair_configs`):
+
+| Campo | Default | Guard |
+|---|---|---|
+| `maxBookSlippageBps` | `10` | Slippage máximo tolerado no book da CEX ao dimensionar o trade. Pares altcoins com spread mais amplo devem aumentar para evitar `NO_LIQUIDITY` em oportunidades reais. |
+| `selfArbBookDepthRatio` | `0.9` | Fração máxima da liquidez (dentro de `maxBookSlippageBps`) que o trade pode consumir antes de ser bloqueado como `SELF_ARB_RISK` no hot-path. |
+| `perpFundingGuardPct` | `null` → usa `arbitrage.exit.perp-funding-guard-pct` | Override por par do limite dinâmico de funding fees acumuladas (% do nocional) que dispara `PERP_EMERGENCY_CLOSE`. |
+
+**Fail-closed de funding:** `CexFundingRateService` passou a expor `isWarmedUp()` e
+`isRegisteredPerp()`. Em `PerpArbEngine.resolveMarginCosts()`, se o cache ainda não
+completou o primeiro refresh e o produto é candidato PERP registrado, o trade é
+bloqueado com `FUNDING_CACHE_COLD` — evita abrir posições PERP cegas nos primeiros
+~60s pós-boot. Produtos não-PERP ou cache já aquecido mantêm o fail-open conservador.
+
+A racional completa e alternativas consideradas estão no ADR em
+[`docs/architecture.md#adr--hardening-de-funding-threshold-e-position-sizing`](docs/architecture.md#adr--hardening-de-funding-threshold-e-position-sizing).
+
+---
+
 ## Roadmap DEX
 
 | Prioridade | Protocolo | Status | Notas |
