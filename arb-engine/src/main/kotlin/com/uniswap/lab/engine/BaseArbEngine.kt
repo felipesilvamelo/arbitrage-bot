@@ -514,10 +514,22 @@ abstract class BaseArbEngine(
         val maxSafeSize = pairInventory.computeMaxTradeSizeForSlippage(
             bookDepth      = bookDepth,
             direction      = direction,
-            maxSlippageBps = 10,
+            maxSlippageBps = pair.maxBookSlippageBps,
         )
         if (maxSafeSize <= BigDecimal.ZERO) {
-            logSkipIfDue("NO_LIQUIDITY", "book sem liquidez dentro de 10bps")
+            logSkipIfDue("NO_LIQUIDITY", "book sem liquidez dentro de ${pair.maxBookSlippageBps}bps")
+            return
+        }
+        // Self-arb guard: agredir mais que selfArbBookDepthRatio da liquidez dentro do
+        // limite de slippage caracteriza mover o próprio book contra si mesmo.
+        val selfArbLimit = maxSafeSize.multiply(pair.selfArbBookDepthRatio)
+        if (tradeSizeBase > selfArbLimit) {
+            logSkipIfDue(
+                "SELF_ARB_RISK",
+                "trade planejado ${tradeSizeBase.setScale(4, RoundingMode.HALF_UP)} excede " +
+                "${pair.selfArbBookDepthRatio.multiply(BigDecimal("100")).setScale(0, RoundingMode.HALF_UP)}% " +
+                "da liquidez ${maxSafeSize.setScale(4, RoundingMode.HALF_UP)} dentro de ${pair.maxBookSlippageBps}bps",
+            )
             return
         }
         val effectiveTradeSizeBase = tradeSizeBase.min(maxSafeSize)

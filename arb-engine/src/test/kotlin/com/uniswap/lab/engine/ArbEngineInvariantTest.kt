@@ -851,18 +851,20 @@ class ArbEngineInvariantTest {
     }
 
     /**
-     * Invariante 15 — PERP, fundingRateService retorna null (stale/indisponível): fail-open.
+     * Invariante 15 — PERP, cache aquecido mas sem entrada para este produto: fail-open.
      *
-     * DEX_SELL (LONG na CEX). Quando o cache está vazio (serviço não inicializado ou exchange
-     * temporariamente indisponível), null é tratado como ZERO — o bot opera sem custo de funding
-     * (fail-open conservador).
+     * DEX_SELL (LONG na CEX). Cenário: o serviço já completou ao menos um refresh
+     * (isWarmedUp=true), mas o produto específico não está mapeado (isRegisteredPerp=false).
+     * null é tratado como ZERO — o bot opera sem custo de funding (fail-open conservador).
      *
      * Assert: executePairHedgedTrade É chamado (trade não é bloqueado por funding desconhecido).
      */
     @Test
-    fun `PERP trade executado quando fundingRateService retorna null fail-open`() {
+    fun `PERP trade executado quando cache aquecido retorna null fail-open`() {
         val fundingRateService = mockk<CexFundingRateService>()
         every { fundingRateService.getLatestFundingRate(any(), any()) } returns null
+        every { fundingRateService.isRegisteredPerp(any(), any()) } returns false
+        every { fundingRateService.isWarmedUp() } returns true
 
         setupPerpSellScenario()
         every {
@@ -872,6 +874,32 @@ class ArbEngineInvariantTest {
         buildPerpEngine(fundingRateService).evaluate()
 
         verify(exactly = 1) {
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+        }
+    }
+
+    /**
+     * Invariante 15-B — PERP, cache frio com produto registado: fail-closed.
+     *
+     * DEX_SELL (LONG na CEX). Nos primeiros segundos pós-boot o cache ainda não
+     * completou a primeira rodada de refresh (isWarmedUp=false) e o produto é
+     * candidato PERP registado (isRegisteredPerp=true). O engine deve bloquear
+     * o trade para não abrir posição cega ao funding rate atual.
+     *
+     * Assert: executePairHedgedTrade NÃO é chamado.
+     */
+    @Test
+    fun `PERP trade bloqueado quando cache frio e produto registrado fail-closed`() {
+        val fundingRateService = mockk<CexFundingRateService>()
+        every { fundingRateService.getLatestFundingRate(any(), any()) } returns null
+        every { fundingRateService.isRegisteredPerp(any(), any()) } returns true
+        every { fundingRateService.isWarmedUp() } returns false
+
+        setupPerpSellScenario()
+
+        buildPerpEngine(fundingRateService).evaluate()
+
+        verify(exactly = 0) {
             hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
         }
     }

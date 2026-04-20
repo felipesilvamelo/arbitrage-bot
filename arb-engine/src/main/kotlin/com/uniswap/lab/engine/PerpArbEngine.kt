@@ -167,7 +167,20 @@ class PerpArbEngine(
         defaults: ArbitrageDefaults,
     ): MarginCostResult {
         val fundingRate = fundingRateService.getLatestFundingRate(exchangeId, productId)
-            ?: return MarginCostResult(costUsd = BigDecimal.ZERO, skipReason = null)
+            ?: run {
+                // Fail-closed: se o produto está registado como PERP mas o cache ainda
+                // não completou a primeira rodada de refresh, bloqueia o trade. Evita
+                // abrir posições cegas ao funding rate nos primeiros segundos pós-boot.
+                if (fundingRateService.isRegisteredPerp(exchangeId, productId) &&
+                    !fundingRateService.isWarmedUp()) {
+                    return MarginCostResult(
+                        costUsd = BigDecimal.ZERO,
+                        skipReason = "funding cache frio — aguardando primeiro refresh de $exchangeId:$productId",
+                    )
+                }
+                // Produto não-PERP ou cache aquecido sem entrada: fail-open conservador.
+                return MarginCostResult(costUsd = BigDecimal.ZERO, skipReason = null)
+            }
 
         val isFundingAdverse = when (direction) {
             TradeDirection.DEX_SELL -> fundingRate > BigDecimal.ZERO

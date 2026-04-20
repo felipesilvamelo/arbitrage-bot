@@ -216,15 +216,17 @@ class ExitEngineService(
             val fillPrice = entry.avgFillPrice ?: BigDecimal.ONE
             val size = entry.filledSize ?: entry.sizeBase
             val notionalUsd = size.multiply(fillPrice)
-            val maxLossUsd = notionalUsd.multiply(props.perpFundingGuardPct)
-            
+            // Override por par tem precedência sobre o guard global.
+            val guardPct = pair.perpFundingGuardPct ?: props.perpFundingGuardPct
+            val maxLossUsd = notionalUsd.multiply(guardPct)
+
             if (fundingLoss >= maxLossUsd && maxLossUsd > BigDecimal.ZERO) {
                 log.error(
                     "[EXIT-ENGINE][{}] PERP EMERGENCY CLOSE — funding fees acumuladas=\${} " +
                     "excedem o limite dinâmico de \${} ({}% do nocional de \${}). Abandono de barco.",
                     entry.pair, fundingLoss.setScale(4, RoundingMode.HALF_UP),
                     maxLossUsd.setScale(4, RoundingMode.HALF_UP),
-                    props.perpFundingGuardPct.multiply(BigDecimal("100")).setScale(2, RoundingMode.HALF_UP),
+                    guardPct.multiply(BigDecimal("100")).setScale(2, RoundingMode.HALF_UP),
                     notionalUsd.setScale(2, RoundingMode.HALF_UP)
                 )
                 attemptClose(entry, pair, reason = "PERP_FUNDING_GUARD_EXCEEDED")
