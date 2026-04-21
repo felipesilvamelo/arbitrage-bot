@@ -56,7 +56,7 @@ arbitrage:
     # Aumente para reduzir risco de liquidação em mercados voláteis; diminua para
     # liberar capital. Mínimo recomendado: 1.2×. Impacto: bloqueia novas entradas
     # PERP quando o saldo CEX for insuficiente para o buffer configurado.
-    perp-margin-buffer-multiplier: ${PERP_MARGIN_BUFFER_MULTIPLIER:1.1}
+    perp-margin-buffer-multiplier: ${PERP_MARGIN_BUFFER_MULTIPLIER:1.2}
     # Habilita a estratégia de saída Maker (Post-Only) para fechar posições CEX.
     # Quando true: tenta postar ordem limit no bid/ask interno ao spread antes de
     # agredir o book como taker, economizando a taxa taker (~0.05% OKX).

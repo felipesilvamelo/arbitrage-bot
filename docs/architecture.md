@@ -188,17 +188,108 @@ UPDATE pair_configs SET dex_protocol = 'AERODROME' WHERE id = 'USDC/USDbC';
 ```
 fundingRate = CexFundingRateService.getLatestFundingRate(exchangeId, productId)  [cache O(1)]
 
+Cache miss (null):
+  if isRegisteredPerp(exchangeId, productId) && !hasRateForProduct(exchangeId, productId)
+    →  SKIP[FUNDING_CACHE_COLD]          (fail-closed per-product, ver ADR)
+  else
+    →  fundingCostUsd = 0, trade prossegue (fail-open — produto não-PERP)
+
 isFundingAdverse:
   DEX_SELL (LONG)  → fundingRate > 0
   DEX_BUY  (SHORT) → fundingRate < 0
 
 fundingCostUsd = |rate| × tradeSizeUsd  (se adverso, senão 0)
 
-if |rate| > maxFundingRatePct  →  SKIP[TOXIC_FUNDING_RATE]
+if |rate| > maxFundingRatePct  →  SKIP[TOXIC_FUNDING_RATE]   (por par + exchange)
 else                           →  dynamicFloor += fundingCostUsd / tradeSizeUsd
 
-null (desconhecido)            →  fail-open: custo = 0, trade prossegue
+Guard dinâmico de saída (ExitEngineService @5s):
+  guardPct = pair.perpFundingGuardPct ?: props.perpFundingGuardPct   (override por par)
+  if accumulatedFundingFees ≥ notionalUsd × guardPct
+    →  attemptClose(reason = "PERP_FUNDING_GUARD_EXCEEDED")
 ```
+
+---
+
+## ADR — Hardening de Funding Threshold e Position Sizing
+
+**Status:** Aceito. **Data:** 2026-04-20. **Escopo:** `arb-engine`, `arb-cex`, `arb-core`, `arb-domain`.
+
+### Contexto
+
+Diagnóstico dos dois eixos críticos de capital do bot delta-neutro identificou 5 gaps:
+
+1. `perp-margin-buffer-multiplier` no YAML estava em **1.1×**, contrariando o próprio
+   comentário inline (mínimo recomendado 1.2×) e o default da classe Kotlin (1.5×).
+2. `maxSlippageBps = 10` estava **hardcoded** em `BaseArbEngine`, rejeitando pares com
+   spread nativo maior como `NO_LIQUIDITY` — problema em altcoins.
+3. O guard dinâmico `perp-funding-guard-pct` era **global**, impossibilitando calibrar
+   pares de alta liquidez (ETH/BTC) separadamente de altcoins com funding historicamente
+   volátil.
+4. `CexFundingRateService` operava **fail-open** no cache vazio: os primeiros ~60s pós-boot
+   (ou produtos PERP recém-registrados) abriam posições **sem validar o funding** —
+   viola a invariante de nunca abrir posição cega.
+5. O **self-arbitrage check** só rodava no endpoint REST `PairSizingController` — nunca no
+   hot-path de execução.
+
+### Decisão
+
+Introduzir **três overrides por par** em `PairConfig` e um **guard fail-closed per-product** no cache de funding:
+
+| Campo / Método | Camada | Comportamento |
+|---|---|---|
+| `PairConfig.maxBookSlippageBps` | domain | Substitui o valor hardcoded em `BaseArbEngine.computeMaxTradeSizeForSlippage`. Default 10 bps preserva comportamento. |
+| `PairConfig.selfArbBookDepthRatio` | domain | Novo guard no hot-path: `tradeSizeBase > maxSafeSize × ratio` → `SKIP[SELF_ARB_RISK]`. Default 0.9. |
+| `PairConfig.perpFundingGuardPct` | domain | Override nullable; `ExitEngineService` usa `pair.x ?: props.x`. Fallback preserva semântica global. |
+| `CexFundingRateService.hasRateForProduct()` + `isRegisteredPerp()` | cex | `PerpArbEngine` faz fail-closed com `SKIP[FUNDING_CACHE_COLD]` quando produto é PERP registrado E cache não possui rate **deste produto específico**. Granularidade per-product evita que o warm-up de um produto libere outro cujo rate nunca foi obtido. |
+
+Também corrigido o default do YAML: `perp-margin-buffer-multiplier: 1.1` → `1.2`.
+
+### Alternativas consideradas
+
+- **Unificar `perpFundingGuardPct` apenas no DB (`pair_cex_configs`)**, como já é feito para
+  `maxFundingRatePct`. Rejeitado: o guard é por *par* (impacta a posição inteira, spot+perp),
+  não por combinação par+exchange. Manter em `PairConfig` é coerente.
+- **Sempre fail-closed** (bloquear se qualquer cache miss). Rejeitado: produtos SPOT ou
+  exchanges sem suporte a funding cairiam em skip permanente. A combinação
+  `isRegisteredPerp() && !hasRateForProduct()` é o teste mínimo suficiente.
+- **Warm-up global** (flag booleana `isWarmedUp` após primeiro refresh de qualquer produto).
+  Rejeitado: se o refresh do produto A sucede mas o do produto B falha, B seria liberado
+  como fail-open — exatamente o gap que o guard visa fechar. Granularidade per-product
+  via `cache.containsKey` é O(1) e elimina essa brecha.
+- **Tornar `maxBookSlippageBps` também override no DB via `pair_configs`**. Fica como
+  evolução futura; a prop YAML atende o caso atual sem mudar migrations.
+
+### Invariantes preservadas
+
+- **Fim da Ilusão do Mid-Price**: nenhum cálculo novo usa mid; todos os guards agem sobre
+  VWAP e profundidade real do book.
+- **Zero Fee Leakage**: mudanças não tocam `HedgedExecutionService.executePairHedgedTrade`
+  — o espelhamento via `dexResult.actualOutputAmount` permanece intocado.
+- **Zero Legging Risk**: nenhum caminho novo chama a CEX sem confirmação DEX.
+- **Hot-Path Livre de I/O**: os guards consultam `PairConfig` (imutável, carregado no
+  startup) e flags volatile em memória — sem RPC, DB ou HTTP no hot-path.
+
+### Consequências
+
+- **Positivas**: pares altcoins deixam de ser artificialmente rejeitados por `NO_LIQUIDITY`;
+  PERP não entra cego pós-boot; liquidação menos provável com buffer de 1.2×; guard de
+  funding pode ser calibrado por volatilidade real do par.
+- **Neutras**: todos os defaults preservam semântica anterior — pares existentes continuam
+  operando sem configuração adicional.
+- **Negativas / risco residual**: fail-closed bloqueia trades PERP para cada produto até
+  o primeiro refresh bem-sucedido (~60s pós-boot). Aceito — bloquear é mais seguro que
+  abrir cego. O log `[FUNDING-RATE] Cache aquecido para X:Y` sinaliza a transição por produto.
+
+### Testes
+
+- `ArbEngineInvariantTest`:
+  - `PERP trade executado quando produto nao registrado retorna null fail-open`.
+  - `PERP trade bloqueado quando cache frio per-product e produto registrado fail-closed`.
+  - `PERP trade bloqueado quando cache aquecido para outro produto mas frio para este` (granularidade per-product).
+  - `should_skipSelfArbRisk_when_tradeSizeExceedsBookDepthRatio` (self-arb guard).
+- Testes existentes (`PerpArbEngineInvariantTest`, `ExitEngineServiceInvariantTest`,
+  `AltArbEngineHftGuardsInvariantTest`) continuam passando — defaults preservam semântica.
 
 ---
 

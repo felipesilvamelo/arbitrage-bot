@@ -168,6 +168,41 @@ data class PairConfig(
      */
     val cexBalanceBufferPct: BigDecimal? = null,
 
+    /**
+     * Slippage máximo (em basis points) tolerado ao consumir o book da CEX para
+     * dimensionar o trade. Usado por [com.uniswap.lab.engine.BaseArbEngine] no cálculo
+     * de `maxSafeSize` via `PairInventoryService.computeMaxTradeSizeForSlippage`.
+     *
+     * Default 10 bps — adequado para pares profundos (ETH/USDC). Pares com spread
+     * típico maior (altcoins) devem aumentar este valor para evitar rejeições
+     * artificiais como `NO_LIQUIDITY` em oportunidades reais.
+     */
+    val maxBookSlippageBps: Int = 10,
+
+    /**
+     * Override por par do guard dinâmico de funding fees acumuladas (% do nocional).
+     * Quando definido, sobrepõe `arbitrage.exit.perp-funding-guard-pct` apenas para
+     * este par no `ExitEngineService.evaluateEntry`.
+     *
+     * null (padrão) = usa o valor global do `ExitEngineProperties.perpFundingGuardPct`.
+     * Útil para diferenciar pares de alta liquidez (ETH/BTC, funding baixo) de altcoins
+     * com funding historicamente mais volátil.
+     */
+    val perpFundingGuardPct: BigDecimal? = null,
+
+    /**
+     * Fração máxima da liquidez da CEX (dentro de [maxBookSlippageBps]) que o trade
+     * planejado pode consumir antes de ser rejeitado como `SELF_ARB_RISK`.
+     *
+     * Se `tradeSizeBase > maxSafeSize × selfArbBookDepthRatio`, o [BaseArbEngine]
+     * aborta a execução — agredir o book além desse limite caracteriza movimento
+     * contra si mesmo (o bot move o preço e invalida o próprio spread).
+     *
+     * Default 0.9 (90%). Pares em que o bot é participante dominante do book
+     * devem reduzir para 0.5–0.7.
+     */
+    val selfArbBookDepthRatio: BigDecimal = BigDecimal("0.9"),
+
     // ── Smart Order Routing — DEX ─────────────────────────────────────────────
 
     /**

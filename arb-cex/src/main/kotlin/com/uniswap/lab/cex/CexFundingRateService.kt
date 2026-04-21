@@ -55,10 +55,29 @@ class CexFundingRateService(
      * Leitura O(1) do funding rate em cache para uso no hot-path do ArbEngine.
      *
      * @return taxa por período de 8h, ou null se não disponível / não monitorado.
-     *         null deve ser tratado como taxa ZERO pelo motor (fail-open conservador).
+     *         O chamador deve combinar com [hasRateForProduct] e [isRegisteredPerp] para
+     *         decidir entre fail-closed (cache frio pós-boot) e fail-open (miss genuíno).
      */
     fun getLatestFundingRate(exchangeId: String, productId: String): BigDecimal? =
         cache[cacheKey(exchangeId, productId)]
+
+    /**
+     * Consulta se um produto (exchangeId:productId) foi registado como candidato PERP.
+     * Usado para diferenciar "produto PERP com cache frio" (fail-closed) de
+     * "produto que nem é PERP" (fail-open — retorna custo zero normalmente).
+     */
+    fun isRegisteredPerp(exchangeId: String, productId: String): Boolean =
+        candidates.contains(CandidateKey(exchangeId.uppercase(), productId))
+
+    /**
+     * Indica se o cache já possui o funding rate para um produto específico.
+     *
+     * Granularidade per-product: evita que o warm-up de um produto (ex: ETH-USDT-SWAP)
+     * libere trades em outro produto PERP (ex: LINK-USDT-SWAP) cujo rate ainda não foi
+     * obtido. Leitura O(1) via [ConcurrentHashMap.containsKey] — sem I/O no hot-path.
+     */
+    fun hasRateForProduct(exchangeId: String, productId: String): Boolean =
+        cache.containsKey(cacheKey(exchangeId, productId))
 
     /**
      * Atualiza o cache de funding rates para todos os candidatos PERP registados.
@@ -72,7 +91,11 @@ class CexFundingRateService(
                 val client = cexClientRegistry.getClient(candidate.exchangeId) ?: continue
                 val rate = client.getFundingRate(candidate.productId) ?: continue
                 val key = cacheKey(candidate.exchangeId, candidate.productId)
+                val isFirstFetch = !cache.containsKey(key)
                 cache[key] = rate
+                if (isFirstFetch) {
+                    log.info("[FUNDING-RATE] Cache aquecido para {}:{} — trades PERP liberados.", candidate.exchangeId, candidate.productId)
+                }
                 log.debug("[FUNDING-RATE] {}:{} = {}", candidate.exchangeId, candidate.productId, rate)
             } catch (ex: Exception) {
                 log.warn(

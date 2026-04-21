@@ -151,6 +151,25 @@ class PairArbitrageProperties {
          * Padrão: 0.0005 (0.05%) — adequado para pools profundas.
          */
         var priceImpactEstPct: BigDecimal = BigDecimal("0.0005"),
+
+        /**
+         * Slippage máximo (bps) tolerado no book da CEX ao dimensionar o trade.
+         * Padrão 10 bps — pares com spread mais amplo (altcoins) devem aumentar
+         * para evitar rejeições `NO_LIQUIDITY` em oportunidades reais.
+         */
+        var maxBookSlippageBps: Int = 10,
+
+        /**
+         * Override por par do guard dinâmico de funding fees acumuladas (% do nocional).
+         * null (padrão) = usa o valor global `arbitrage.exit.perp-funding-guard-pct`.
+         */
+        var perpFundingGuardPct: BigDecimal? = null,
+
+        /**
+         * Fração máxima da liquidez do book (dentro de [maxBookSlippageBps]) que um
+         * trade pode consumir antes de ser bloqueado como `SELF_ARB_RISK`. Default 0.9.
+         */
+        var selfArbBookDepthRatio: BigDecimal = BigDecimal("0.9"),
     ) {
         /** Converte para o modelo de domínio imutável [PairConfig]. */
         fun toDomain(): PairConfig = PairConfig(
@@ -173,8 +192,11 @@ class PairArbitrageProperties {
             rebalance            = rebalanceTargetBasePct?.let {
                 PairRebalanceConfig(targetBasePct = it, thresholdPct = rebalanceThresholdPct)
             },
-            minNetProfitUsd      = minNetProfitUsd,
-            priceImpactEstPct    = priceImpactEstPct,
+            minNetProfitUsd       = minNetProfitUsd,
+            priceImpactEstPct     = priceImpactEstPct,
+            maxBookSlippageBps    = maxBookSlippageBps,
+            perpFundingGuardPct   = perpFundingGuardPct,
+            selfArbBookDepthRatio = selfArbBookDepthRatio,
         )
     }
 
