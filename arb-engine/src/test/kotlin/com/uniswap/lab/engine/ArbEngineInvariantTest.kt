@@ -851,20 +851,20 @@ class ArbEngineInvariantTest {
     }
 
     /**
-     * Invariante 15 — PERP, cache aquecido mas sem entrada para este produto: fail-open.
+     * Invariante 15 — PERP, produto não-PERP (não registado): fail-open.
      *
-     * DEX_SELL (LONG na CEX). Cenário: o serviço já completou ao menos um refresh
-     * (isWarmedUp=true), mas o produto específico não está mapeado (isRegisteredPerp=false).
-     * null é tratado como ZERO — o bot opera sem custo de funding (fail-open conservador).
+     * DEX_SELL (LONG na CEX). Cenário: o produto não foi registado como candidato PERP
+     * (isRegisteredPerp=false). null é tratado como ZERO — o bot opera sem custo de
+     * funding (fail-open conservador).
      *
      * Assert: executePairHedgedTrade É chamado (trade não é bloqueado por funding desconhecido).
      */
     @Test
-    fun `PERP trade executado quando cache aquecido retorna null fail-open`() {
+    fun `PERP trade executado quando produto nao registrado retorna null fail-open`() {
         val fundingRateService = mockk<CexFundingRateService>()
         every { fundingRateService.getLatestFundingRate(any(), any()) } returns null
         every { fundingRateService.isRegisteredPerp(any(), any()) } returns false
-        every { fundingRateService.isWarmedUp() } returns true
+        every { fundingRateService.hasRateForProduct(any(), any()) } returns false
 
         setupPerpSellScenario()
         every {
@@ -879,21 +879,46 @@ class ArbEngineInvariantTest {
     }
 
     /**
-     * Invariante 15-B — PERP, cache frio com produto registado: fail-closed.
+     * Invariante 15-B — PERP, cache frio per-product com produto registado: fail-closed.
      *
-     * DEX_SELL (LONG na CEX). Nos primeiros segundos pós-boot o cache ainda não
-     * completou a primeira rodada de refresh (isWarmedUp=false) e o produto é
-     * candidato PERP registado (isRegisteredPerp=true). O engine deve bloquear
-     * o trade para não abrir posição cega ao funding rate atual.
+     * DEX_SELL (LONG na CEX). O produto é candidato PERP registado (isRegisteredPerp=true)
+     * mas o cache ainda não possui o rate DESTE produto (hasRateForProduct=false).
+     * O engine deve bloquear o trade para não abrir posição cega ao funding rate atual.
      *
      * Assert: executePairHedgedTrade NÃO é chamado.
      */
     @Test
-    fun `PERP trade bloqueado quando cache frio e produto registrado fail-closed`() {
+    fun `PERP trade bloqueado quando cache frio per-product e produto registrado fail-closed`() {
         val fundingRateService = mockk<CexFundingRateService>()
         every { fundingRateService.getLatestFundingRate(any(), any()) } returns null
         every { fundingRateService.isRegisteredPerp(any(), any()) } returns true
-        every { fundingRateService.isWarmedUp() } returns false
+        every { fundingRateService.hasRateForProduct(any(), any()) } returns false
+
+        setupPerpSellScenario()
+
+        buildPerpEngine(fundingRateService).evaluate()
+
+        verify(exactly = 0) {
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+        }
+    }
+
+    /**
+     * Invariante 15-C — PERP, cache aquecido para OUTRO produto mas frio para ESTE: fail-closed.
+     *
+     * DEX_SELL (LONG na CEX). Cenário que motivou a granularidade per-product: o refresh
+     * completou com sucesso para outro produto (ex: ETH-USDT-SWAP), mas falhou para este
+     * (ex: LINK-USDT-SWAP). Com warm-up global seria fail-open; com per-product é fail-closed.
+     *
+     * Assert: executePairHedgedTrade NÃO é chamado.
+     */
+    @Test
+    fun `PERP trade bloqueado quando cache aquecido para outro produto mas frio para este`() {
+        val fundingRateService = mockk<CexFundingRateService>()
+        every { fundingRateService.getLatestFundingRate(any(), any()) } returns null
+        every { fundingRateService.isRegisteredPerp(any(), any()) } returns true
+        // Outro produto tem rate, este não — a diferença entre warm-up global e per-product
+        every { fundingRateService.hasRateForProduct(any(), any()) } returns false
 
         setupPerpSellScenario()
 
@@ -1062,6 +1087,71 @@ class ArbEngineInvariantTest {
         // 4.50 ≤ 4.5045 ✓, 4.501 ≤ 4.5045 ✓, 4.52 > 4.5045 ✗
         // Disponível: 3.0 + 2.0 = 5.0
         assertThat(maxSize).isEqualByComparingTo(BigDecimal("5.0"))
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Invariante 3-B — Self-arb guard: trade rejeitado quando consome mais que
+    // selfArbBookDepthRatio da liquidez disponível dentro do limite de slippage.
+    //
+    // Cenário: book com 5.0 ETH dentro de 10bps, ratio=0.9 → limite=4.5 ETH.
+    // Trade de 4.8 ETH > 4.5 → SELF_ARB_RISK.
+    // ─────────────────────────────────────────────────────────────────────────
+    @Test
+    fun `should_skipSelfArbRisk_when_tradeSizeExceedsBookDepthRatio`() {
+        // Book com exatamente 5.0 ETH dentro de 10bps do top-of-book
+        val shallowBook = OrderBookDepth(
+            bids = listOf(BookLevel(BigDecimal("3.90"), BigDecimal("1000"))),
+            asks = listOf(
+                BookLevel(BigDecimal("4.40"), BigDecimal("3.0")),
+                BookLevel(BigDecimal("4.401"), BigDecimal("2.0")),
+            ),
+        )
+        // selfArbBookDepthRatio = 0.9 → maxSafe=5.0, selfArbLimit=4.5
+        // tradeSizeUsd=22.50 / dexPrice=4.50 ≈ 5.0 ETH > 4.5 → SELF_ARB_RISK
+        val selfArbPair = pair.copy(selfArbBookDepthRatio = BigDecimal("0.9"))
+        val selfArbInventory = PairInventoryService(
+            pair       = selfArbPair,
+            wallet     = wallet,
+            priceFeed  = mockk<PriceFeed>(relaxed = true),
+            defaults   = defaults,
+            sharedUsdc = sharedUsdc,
+        )
+        val selfArbEngine = ArbEngine(
+            pair                    = selfArbPair,
+            execution               = execution,
+            poolReader              = poolReader,
+            dexRegistry             = dexRegistry,
+            hedged                  = hedged,
+            pairInventory           = selfArbInventory,
+            cexInventory            = cexInventory,
+            priceFeed               = priceFeed,
+            dexFeed                 = dexFeed,
+            metrics                 = metrics,
+            telegram                = telegram,
+            objectMapper            = objectMapper,
+            cexFeeProvider          = cexFeeProvider,
+            cexRegistry             = cexRegistry,
+            cooldownBetweenTradesMs = 0L,
+            gasPriceGwei            = 0.1,
+            loggingConfig           = ArbitrageLoggingConfig(skipLogsEnabled = false),
+            fundingRateService      = fundingRate,
+            gasPriceOracle          = gasOracle,
+        )
+
+        every { wallet.getEthBalanceRaw(any()) } returns
+            BigDecimal("10.0").multiply(BigDecimal("1e18")).toBigInteger()
+        every { cexRegistry.getBook(any(), any()) } returns shallowBook
+        every { dexFeed.latestPriceFor(any()) } returns BigDecimal("4.50")
+        sharedUsdc.update(BigDecimal("500"))
+        every { execution.checkPairTradeBalance(any(), any(), any(), any(), any(), any(), any()) } returns true
+        every { cexInventory.snapshot() } returns CexSnapshot(ethBalance = BigDecimal("10.0"), usdBalance = BigDecimal("500.0"))
+        every { cexInventory.refreshBalances() } returns CexSnapshot(ethBalance = BigDecimal("10.0"), usdBalance = BigDecimal("500.0"))
+
+        selfArbEngine.evaluate()
+
+        verify(exactly = 0) {
+            hedged.executePairHedgedTrade(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+        }
     }
 
     // ─────────────────────────────────────────────────────────────────────────

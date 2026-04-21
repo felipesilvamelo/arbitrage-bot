@@ -189,10 +189,10 @@ UPDATE pair_configs SET dex_protocol = 'AERODROME' WHERE id = 'USDC/USDbC';
 fundingRate = CexFundingRateService.getLatestFundingRate(exchangeId, productId)  [cache O(1)]
 
 Cache miss (null):
-  if isRegisteredPerp(exchangeId, productId) && !isWarmedUp()
-    →  SKIP[FUNDING_CACHE_COLD]          (fail-closed pós-boot, ver ADR)
+  if isRegisteredPerp(exchangeId, productId) && !hasRateForProduct(exchangeId, productId)
+    →  SKIP[FUNDING_CACHE_COLD]          (fail-closed per-product, ver ADR)
   else
-    →  fundingCostUsd = 0, trade prossegue (fail-open — cache aquecido sem entrada)
+    →  fundingCostUsd = 0, trade prossegue (fail-open — produto não-PERP)
 
 isFundingAdverse:
   DEX_SELL (LONG)  → fundingRate > 0
@@ -234,14 +234,14 @@ Diagnóstico dos dois eixos críticos de capital do bot delta-neutro identificou
 
 ### Decisão
 
-Introduzir **três overrides por par** em `PairConfig` e uma **flag de warm-up** no cache de funding:
+Introduzir **três overrides por par** em `PairConfig` e um **guard fail-closed per-product** no cache de funding:
 
 | Campo / Método | Camada | Comportamento |
 |---|---|---|
 | `PairConfig.maxBookSlippageBps` | domain | Substitui o valor hardcoded em `BaseArbEngine.computeMaxTradeSizeForSlippage`. Default 10 bps preserva comportamento. |
 | `PairConfig.selfArbBookDepthRatio` | domain | Novo guard no hot-path: `tradeSizeBase > maxSafeSize × ratio` → `SKIP[SELF_ARB_RISK]`. Default 0.9. |
 | `PairConfig.perpFundingGuardPct` | domain | Override nullable; `ExitEngineService` usa `pair.x ?: props.x`. Fallback preserva semântica global. |
-| `CexFundingRateService.isWarmedUp()` + `isRegisteredPerp()` | cex | `PerpArbEngine` faz fail-closed com `SKIP[FUNDING_CACHE_COLD]` apenas quando produto é PERP registrado E cache ainda frio. |
+| `CexFundingRateService.hasRateForProduct()` + `isRegisteredPerp()` | cex | `PerpArbEngine` faz fail-closed com `SKIP[FUNDING_CACHE_COLD]` quando produto é PERP registrado E cache não possui rate **deste produto específico**. Granularidade per-product evita que o warm-up de um produto libere outro cujo rate nunca foi obtido. |
 
 Também corrigido o default do YAML: `perp-margin-buffer-multiplier: 1.1` → `1.2`.
 
@@ -252,7 +252,11 @@ Também corrigido o default do YAML: `perp-margin-buffer-multiplier: 1.1` → `1
   não por combinação par+exchange. Manter em `PairConfig` é coerente.
 - **Sempre fail-closed** (bloquear se qualquer cache miss). Rejeitado: produtos SPOT ou
   exchanges sem suporte a funding cairiam em skip permanente. A combinação
-  `isRegisteredPerp() && !isWarmedUp()` é o teste mínimo suficiente.
+  `isRegisteredPerp() && !hasRateForProduct()` é o teste mínimo suficiente.
+- **Warm-up global** (flag booleana `isWarmedUp` após primeiro refresh de qualquer produto).
+  Rejeitado: se o refresh do produto A sucede mas o do produto B falha, B seria liberado
+  como fail-open — exatamente o gap que o guard visa fechar. Granularidade per-product
+  via `cache.containsKey` é O(1) e elimina essa brecha.
 - **Tornar `maxBookSlippageBps` também override no DB via `pair_configs`**. Fica como
   evolução futura; a prop YAML atende o caso atual sem mudar migrations.
 
@@ -273,15 +277,17 @@ Também corrigido o default do YAML: `perp-margin-buffer-multiplier: 1.1` → `1
   funding pode ser calibrado por volatilidade real do par.
 - **Neutras**: todos os defaults preservam semântica anterior — pares existentes continuam
   operando sem configuração adicional.
-- **Negativas / risco residual**: fail-closed bloqueia trades PERP nos primeiros ~60s após
-  cada restart. Aceito — bloquear é mais seguro que abrir cego. Caso o refresh inicial
-  demore além do esperado, o log `[FUNDING-RATE] Cache aquecido` sinaliza a transição.
+- **Negativas / risco residual**: fail-closed bloqueia trades PERP para cada produto até
+  o primeiro refresh bem-sucedido (~60s pós-boot). Aceito — bloquear é mais seguro que
+  abrir cego. O log `[FUNDING-RATE] Cache aquecido para X:Y` sinaliza a transição por produto.
 
 ### Testes
 
 - `ArbEngineInvariantTest`:
-  - `PERP trade executado quando cache aquecido retorna null fail-open` (mock de `isWarmedUp=true`).
-  - `PERP trade bloqueado quando cache frio e produto registrado fail-closed` (novo).
+  - `PERP trade executado quando produto nao registrado retorna null fail-open`.
+  - `PERP trade bloqueado quando cache frio per-product e produto registrado fail-closed`.
+  - `PERP trade bloqueado quando cache aquecido para outro produto mas frio para este` (granularidade per-product).
+  - `should_skipSelfArbRisk_when_tradeSizeExceedsBookDepthRatio` (self-arb guard).
 - Testes existentes (`PerpArbEngineInvariantTest`, `ExitEngineServiceInvariantTest`,
   `AltArbEngineHftGuardsInvariantTest`) continuam passando — defaults preservam semântica.
 
