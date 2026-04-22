@@ -54,6 +54,7 @@ import org.springframework.boot.context.event.ApplicationReadyEvent
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.context.annotation.Lazy
+import org.springframework.context.annotation.Primary
 import org.springframework.context.event.EventListener
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -164,10 +165,16 @@ class PairEngineConfig(
         SessionPnlAggregator(exitProps.dailyLossLimitUsd)
 
     /**
-     * Expõe o SessionPnlAggregator como GlobalKillSwitch para injeção no ExitEngineService (arb-core).
-     * O módulo arb-core não depende de arb-engine, mas depende de arb-core onde a interface vive.
+     * Expõe o SessionPnlAggregator como GlobalKillSwitch para injeção no ExitEngineService (arb-core)
+     * e no MarginCriticalKillSwitchListener. O módulo arb-core não depende de arb-engine, mas depende
+     * de arb-core onde a interface vive.
+     *
+     * Marcado como @Primary porque o bean [sessionPnlAggregator] também satisfaz o tipo
+     * [com.uniswap.lab.core.risk.GlobalKillSwitch] (via herança) — sem o @Primary, o Spring
+     * não consegue escolher qual injetar em consumidores tipados pela interface.
      */
     @Bean
+    @Primary
     fun globalKillSwitch(aggregator: SessionPnlAggregator): com.uniswap.lab.core.risk.GlobalKillSwitch = aggregator
 
     /**

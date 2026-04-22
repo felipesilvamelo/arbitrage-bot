@@ -1,6 +1,7 @@
 package com.uniswap.lab.cex
 
 import org.slf4j.LoggerFactory
+import org.springframework.beans.factory.ObjectProvider
 import org.springframework.context.ApplicationEventPublisher
 import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Service
@@ -38,13 +39,21 @@ data class CexAccountHealthUpdated(val health: CexAccountHealth)
  *
  * Quando [registry] está vazio (ex: ambiente de teste sem exchange registrada), o serviço
  * é no-op — [latest] retorna sempre `null` e o scheduler não faz chamadas de rede.
+ *
+ * Nota de injeção:
+ *  - O acesso a [CexClientRegistry] é feito via [ObjectProvider] para quebrar o ciclo
+ *    de dependência circular — o registry é declarado como `@Bean` dentro de
+ *    `PairEngineConfig`, que por sua vez depende (transitivamente) deste serviço
+ *    através do `PerpMarginHealthCheck`. Mesmo padrão já usado em [CexFeeProvider].
  */
 @Service
 class CexAccountHealthService(
-    private val registry:        CexClientRegistry,
-    private val eventPublisher:  ApplicationEventPublisher,
+    private val registryProvider: ObjectProvider<CexClientRegistry>,
+    private val eventPublisher:   ApplicationEventPublisher,
 ) {
     private val log = LoggerFactory.getLogger(CexAccountHealthService::class.java)
+
+    private val registry get() = registryProvider.getObject()
 
     private val cache = ConcurrentHashMap<String, CexAccountHealth>()
 
