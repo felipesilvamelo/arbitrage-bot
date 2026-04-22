@@ -108,8 +108,14 @@ class TradeSizeViabilityCheck(
             // Margem mínima adaptativa por tipo de par
             val marginLabel = if (isPerp) {
                 val marginMult = exitProps.perpMarginBufferMultiplier
-                val marginReq = tradeSize.multiply(marginMult).setScale(2, RoundingMode.HALF_UP)
-                "Margem USDT: \$$marginReq (${marginMult.stripTrailingZeros().toPlainString()}× trade)"
+                // Leverage máximo entre os candidatos PERP — divide a margem requerida.
+                val leverage = pair.cexCandidates
+                    .filter { it.tradeType == CexTradeType.PERP }
+                    .maxOf { it.leverage }
+                    .coerceAtLeast(1)
+                val marginReq = tradeSize.multiply(marginMult)
+                    .divide(leverage.toBigDecimal(), 2, RoundingMode.HALF_UP)
+                "Margem USDT: \$$marginReq (${marginMult.stripTrailingZeros().toPlainString()}× trade ÷ ${leverage}x lev)"
             } else {
                 val marginMin = tradeSize.add(pair.minCexQuoteReserve).setScale(2, RoundingMode.HALF_UP)
                 "Margem CEX: \$$marginMin (trade + reserva \$${ pair.minCexQuoteReserve.setScale(2)})"

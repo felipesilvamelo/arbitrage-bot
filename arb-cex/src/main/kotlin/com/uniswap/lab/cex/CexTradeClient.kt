@@ -116,4 +116,17 @@ interface CexTradeClient {
      * via @Scheduled — NUNCA chamar diretamente no hot-path do ArbEngine.
      */
     fun getFundingRate(productId: String): BigDecimal? = null
+
+    /**
+     * Lê snapshot agregado da saúde da conta (equity, margem, PnL não realizado).
+     *
+     * Usado pelo [CexInventoryService] em scheduler dedicado (Onda 2 — leverage 2x)
+     * para alimentar o `PerpMarginHealthCheck`, métricas Prometheus e alertas Telegram.
+     *
+     * Retorna `null` se a exchange não suportar (ex: client mock) ou se ocorrer
+     * erro na consulta. Consumidores devem fail-closed quando o retorno for `null`.
+     *
+     * NUNCA chamar no hot-path — apenas em background via @Scheduled.
+     */
+    fun fetchAccountHealth(): CexAccountHealth? = null
 }

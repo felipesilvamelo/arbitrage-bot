@@ -15,12 +15,13 @@ import org.springframework.stereotype.Component
  * nas exchanges CEX antes do bot iniciar operação.
  *
  * Arquitetura adaptável: contratos perpétuos recebem configuração de alavancagem
- * e margem cruzada. Contratos SPOT são ignorados (visto que operam em conta padrão sem leverage).
+ * e margem cruzada per-par. Contratos SPOT são ignorados (operam em conta padrão sem leverage).
  *
- * Para cada par ativo PERP, verifica e configura:
+ * Para cada par PERP ativo, verifica e configura:
  *   1. Hedge mode (dual side position) — obrigatório para posições LONG + SHORT simultâneas
- *   2. Leverage = 1x — obrigatório para estratégia delta-neutra (>1x expõe a liquidação)
- *   3. Cross margin — alinhado com a estratégia (1x cross)
+ *   2. Leverage per-par (lido de [com.uniswap.lab.domain.models.CexExchangeConfig.leverage])
+ *      — propaga o valor configurado no banco (V33) para a exchange
+ *   3. Cross margin — alinhado com a estratégia delta-neutra
  *
  * Severidade: CRITICAL quando execution_enabled=true (trades reais).
  *             WARNING quando execution_enabled=false (shadow mode) — sem trades reais,
@@ -31,10 +32,6 @@ class CexLeverageEnforcerCheck(
     private val pairConfigProvider: PairConfigProvider,
     private val okxTradeClient: OkxTradeClient,
     private val binanceTradeClient: BinanceTradeClient?,
-    @org.springframework.beans.factory.annotation.Value("\${arbitrage.exchanges.okx.leverage:1}")
-    private val okxLeverage: Int,
-    @org.springframework.beans.factory.annotation.Value("\${arbitrage.exchanges.binance.leverage:1}")
-    private val binanceLeverage: Int,
     @org.springframework.beans.factory.annotation.Value("\${arbitrage.configcat.flags.execution_enabled:false}")
     private val executionEnabled: Boolean = false,
 ) : PreflightCheck {
@@ -56,9 +53,10 @@ class CexLeverageEnforcerCheck(
 
         val perpCandidates = candidates.filter { it.tradeType == com.uniswap.lab.domain.models.CexTradeType.PERP }
         val spotCandidates = candidates.filter { it.tradeType == com.uniswap.lab.domain.models.CexTradeType.SPOT }
-        
+
         if (spotCandidates.isNotEmpty()) {
-            log.info("[CEX_LEVERAGE] Ignorando configuração de leverage para pares SPOT: {}", spotCandidates.map { "${it.exchangeId}:${it.productId}" })
+            log.info("[CEX_LEVERAGE] Ignorando configuração de leverage para pares SPOT: {}",
+                spotCandidates.map { "${it.exchangeId}:${it.productId}" })
         }
 
         val failures = mutableListOf<String>()
@@ -70,15 +68,18 @@ class CexLeverageEnforcerCheck(
             if (!okxTradeClient.ensureHedgeMode()) {
                 failures.add("OKX: falha ao configurar hedge mode (long_short_mode)")
             }
-            // 2. Ensure leverage for each instrument
+            // 2. Ensure leverage per instrument (lido do banco)
             for (candidate in okxCandidates) {
+                val targetLever = candidate.leverage.coerceAtLeast(1)
                 val currentLever = okxTradeClient.getLeverage(candidate.productId)
-                if (currentLever != null && currentLever != okxLeverage) {
+                if (currentLever != null && currentLever != targetLever) {
                     log.warn("[CEX_LEVERAGE] OKX {} leverage atual={}x — configurando para {}x",
-                        candidate.productId, currentLever, okxLeverage)
+                        candidate.productId, currentLever, targetLever)
                 }
-                if (!okxTradeClient.setLeverage(candidate.productId, leverage = okxLeverage)) {
-                    failures.add("OKX: falha ao setar leverage ${okxLeverage}x para ${candidate.productId}")
+                if (!okxTradeClient.setLeverage(candidate.productId, leverage = targetLever)) {
+                    failures.add("OKX: falha ao setar leverage ${targetLever}x para ${candidate.productId}")
+                } else {
+                    log.info("[CEX_LEVERAGE] OKX {} configurado para {}x cross", candidate.productId, targetLever)
                 }
             }
         }
@@ -94,10 +95,13 @@ class CexLeverageEnforcerCheck(
                 if (!client.ensureHedgeMode()) {
                     failures.add("BINANCE: falha ao configurar hedge mode (dualSidePosition=true)")
                 }
-                // 2. Ensure leverage + cross margin for each symbol
+                // 2. Ensure leverage + cross margin per symbol (lido do banco)
                 for (candidate in binanceCandidates) {
-                    if (!client.setLeverage(candidate.productId, leverage = binanceLeverage)) {
-                        failures.add("BINANCE: falha ao setar leverage ${binanceLeverage}x para ${candidate.productId}")
+                    val targetLever = candidate.leverage.coerceAtLeast(1)
+                    if (!client.setLeverage(candidate.productId, leverage = targetLever)) {
+                        failures.add("BINANCE: falha ao setar leverage ${targetLever}x para ${candidate.productId}")
+                    } else {
+                        log.info("[CEX_LEVERAGE] BINANCE {} configurado para {}x cross", candidate.productId, targetLever)
                     }
                     if (!client.setMarginType(candidate.productId, marginType = "CROSSED")) {
                         failures.add("BINANCE: falha ao setar margin type CROSSED para ${candidate.productId}")
@@ -109,8 +113,9 @@ class CexLeverageEnforcerCheck(
         }
 
         return if (failures.isEmpty()) {
-            val summary = perpCandidates.joinToString(", ") { "${it.exchangeId}:${it.productId}" }.ifEmpty { "sem PERPs" }
-            CheckResult(name, true, "leverage (OKX=${okxLeverage}x, BINANCE=${binanceLeverage}x) cross + hedge mode: $summary", severity)
+            val summary = perpCandidates.joinToString(", ") { "${it.exchangeId}:${it.productId}=${it.leverage}x" }
+                .ifEmpty { "sem PERPs" }
+            CheckResult(name, true, "leverage per-par + cross + hedge mode: $summary", severity)
         } else {
             CheckResult(name, false,
                 "falha em ${failures.size} configuração(ões) de leverage: ${failures.joinToString("; ")}", severity)

@@ -91,8 +91,9 @@ class CexInventoryService(
      * - [CexTradeType.SPOT] + [TradeDirection.DEX_BUY]: exige saldo físico do token base na CEX
      *   (precisamos vender o base token spot para fazer o hedge).
      * - [CexTradeType.PERP] + [TradeDirection.DEX_BUY]: **bypass** — usamos Short perpétuo.
-     *   Apenas USDT de margem é exigido (1x leverage cross margin).
-     * - [TradeDirection.DEX_SELL] (SPOT ou PERP): exige USDT para comprar/long na CEX.
+     *   Apenas margem USDT é exigida; o nocional é dividido por `leverage`.
+     * - [TradeDirection.DEX_SELL] SPOT: exige USDT total para comprar à vista.
+     * - [TradeDirection.DEX_SELL] PERP: exige apenas margem USDT (nocional / leverage).
      *
      * Não faz chamadas de rede — lê apenas o cache em memória (volatile).
      * A atualização do cache é responsabilidade do chamador (ver ArbEngine.checkCexBalance).
@@ -105,6 +106,8 @@ class CexInventoryService(
      * @param minCexQuoteReserve Reserva mínima de USDT configurada no par
      * @param minCexBaseReserve  Reserva mínima de base token configurada no par (SPOT only)
      * @param baseSymbol        Símbolo do token base (ex: "LINK") — usado para lookup SPOT
+     * @param leverage          Alavancagem cross margin do par (default 1). Aplicada apenas
+     *                          ao branch PERP — SPOT continua exigindo nocional total.
      * @return true se o saldo é suficiente para o trade
      */
     fun hasAdequateBalance(
@@ -116,19 +119,22 @@ class CexInventoryService(
         minCexQuoteReserve:  BigDecimal,
         minCexBaseReserve:   BigDecimal,
         baseSymbol:          String,
+        leverage:            Int = 1,
     ): Boolean {
+        val safeLeverage = leverage.coerceAtLeast(1).toBigDecimal()
         return when {
             direction == TradeDirection.DEX_BUY && tradeType == CexTradeType.PERP -> {
-                // Hedge via Short perpétuo: apenas margem USDT necessária (1x cross leverage).
-                // Não exige saldo físico do token base.
+                // Hedge via Short perpétuo: apenas margem USDT necessária.
+                // Margem real = (nocional × buffer) / leverage + reserva.
                 val snap = snapshot() ?: return false
                 val required = tradeSizeBase.multiply(cexAsk)
                     .multiply(bufferMultiplier)
+                    .divide(safeLeverage, 8, RoundingMode.HALF_UP)
                     .add(minCexQuoteReserve)
                     .setScale(2, RoundingMode.HALF_UP)
                 val ok = snap.usdBalance >= required
-                if (!ok) log.warn("[CEX][PERP] USDT insuficiente para margem — disp={} req={}",
-                    snap.usdBalance.setScale(2, RoundingMode.HALF_UP), required)
+                if (!ok) log.warn("[CEX][PERP] USDT insuficiente para margem — disp={} req={} lev={}x",
+                    snap.usdBalance.setScale(2, RoundingMode.HALF_UP), required, leverage)
                 ok
             }
             direction == TradeDirection.DEX_BUY -> {
@@ -141,15 +147,18 @@ class CexInventoryService(
                 ok
             }
             else -> {
-                // DEX_SELL (SPOT ou PERP): exige USDT para comprar/long na CEX
+                // DEX_SELL: PERP usa margem (nocional / leverage); SPOT usa nocional total.
                 val snap = snapshot() ?: return false
+                val divisor = if (tradeType == CexTradeType.PERP) safeLeverage else BigDecimal.ONE
                 val required = tradeSizeBase.multiply(cexAsk)
                     .multiply(bufferMultiplier)
+                    .divide(divisor, 8, RoundingMode.HALF_UP)
                     .add(minCexQuoteReserve)
                     .setScale(2, RoundingMode.HALF_UP)
                 val ok = snap.usdBalance >= required
-                if (!ok) log.warn("[CEX] USDT insuficiente — disp={} req={}",
-                    snap.usdBalance.setScale(2, RoundingMode.HALF_UP), required)
+                if (!ok) log.warn("[CEX][{}] USDT insuficiente — disp={} req={} lev={}x",
+                    tradeType.name,
+                    snap.usdBalance.setScale(2, RoundingMode.HALF_UP), required, leverage)
                 ok
             }
         }

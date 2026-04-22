@@ -106,6 +106,8 @@ class PairEngineConfig(
     private val tradingStateManager: TradingStateManager,
     /** Serviço de validação de margem PERP — injetado nos engines PerpArbEngine. */
     private val perpMarginService: PerpMarginService,
+    /** Trava de saúde de margem CEX (Onda 2 — leverage 2x) — injetada nos engines PERP. */
+    private val perpMarginHealthCheck: com.uniswap.lab.core.risk.PerpMarginHealthCheck,
     /** Propriedades do adapter Uniswap V3 — sempre presente mesmo quando v3.enabled=false. */
     private val v3Props: UniswapV3Properties,
     @Value("\${arbitrage.max-consecutive-reverts:5}")
@@ -358,6 +360,7 @@ class PairEngineConfig(
                         tradingStateManager        = tradingStateManager,
                         perpMarginService          = perpMarginService,
                         perpMarginBufferMultiplier = exitProps.perpMarginBufferMultiplier,
+                        perpMarginHealthCheck      = perpMarginHealthCheck,
                     )
                 }
                 pair.baseIsNativeEth -> ArbEngine(

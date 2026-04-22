@@ -91,6 +91,40 @@ class TelegramService(
         )
     }
 
+    /**
+     * Envia alerta operacional genérico (margem baixa, kill-switch, etc.).
+     *
+     * Disparado por listeners de risco como
+     * [com.uniswap.lab.core.risk.MarginAlertListener] (Onda 2 — leverage 2x).
+     */
+    @Async
+    override fun sendOperationalAlert(severity: String, title: String, body: String) {
+        if (botToken.isBlank() || chatId.isBlank()) {
+            log.warn("[TELEGRAM] Credenciais ausentes — alerta {} suprimido: {}", severity, title)
+            return
+        }
+        val emoji = when (severity.uppercase()) {
+            "CRITICAL" -> "🚨"
+            "WARNING"  -> "⚠️"
+            else        -> "ℹ️"
+        }
+        val timestamp = LocalDateTime.now().format(timestampFmt)
+        val text = """
+            $emoji <b>${severity.uppercase()}</b> — $title
+            🕐 <i>$timestamp</i>
+
+            $body
+        """.trimIndent()
+        try {
+            val url  = "https://api.telegram.org/bot$botToken/sendMessage"
+            val body = mapOf("chat_id" to chatId, "text" to text, "parse_mode" to "HTML")
+            rest.postForObject(url, body, Map::class.java)
+            log.info("[TELEGRAM] Alerta operacional enviado: {} — {}", severity, title)
+        } catch (ex: Exception) {
+            log.error("[TELEGRAM] Falha ao enviar alerta operacional: {}", ex.message)
+        }
+    }
+
     // ──────────────────────────────────────────────────────────────────────────
     // Roteamento por tipo de evento
     // ──────────────────────────────────────────────────────────────────────────

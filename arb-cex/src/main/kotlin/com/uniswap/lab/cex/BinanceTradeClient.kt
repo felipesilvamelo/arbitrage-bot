@@ -189,6 +189,43 @@ class BinanceTradeClient(
             ?.free?.toBigDecimalOrNull() ?: BigDecimal.ZERO
     }
 
+    /**
+     * Lê snapshot agregado de equity, margem e PnL não realizado via `/fapi/v2/account`.
+     *
+     * Binance USD-M Futures retorna:
+     *  - `totalMarginBalance` = wallet + unrealizedPnl → usamos como equity total.
+     *  - `totalMaintMargin`   = margem de manutenção exigida.
+     *  - `totalUnrealizedProfit` = PnL não realizado.
+     *
+     * marginRatio = 1 - (totalMaintMargin / totalMarginBalance). 1.0 = nada usado.
+     *
+     * Fallback seguro: retorna `null` em qualquer erro (fail-closed).
+     */
+    override fun fetchAccountHealth(): CexAccountHealth? {
+        return try {
+            val response = signedGet("/fapi/v2/account", emptyMap(), baseUrl = FUTURES_BASE_URL)
+            val root = objectMapper.readValue(response, BinanceFuturesAccountResponse::class.java)
+            val equity = root.totalMarginBalance?.toBigDecimalOrNull() ?: return null
+            val mmr = root.totalMaintMargin?.toBigDecimalOrNull() ?: BigDecimal.ZERO
+            val upl = root.totalUnrealizedProfit?.toBigDecimalOrNull() ?: BigDecimal.ZERO
+            val marginRatio = if (equity <= BigDecimal.ZERO) BigDecimal.ZERO
+            else BigDecimal.ONE
+                .subtract(mmr.divide(equity, 8, RoundingMode.HALF_UP))
+                .max(BigDecimal.ZERO)
+                .min(BigDecimal.ONE)
+            CexAccountHealth(
+                exchangeId           = exchangeId(),
+                accountEquityUsd     = equity,
+                maintenanceMarginUsd = mmr,
+                marginRatio          = marginRatio,
+                unrealizedPnlUsd     = upl,
+            )
+        } catch (e: Exception) {
+            log.warn("[CEX][HEALTH] Falha ao ler saúde da conta Binance: {}", e.message)
+            null
+        }
+    }
+
     override fun getOrder(orderId: String, instId: String): CexOrderStatus {
         val params = mapOf("symbol" to instId, "orderId" to orderId)
         val response = signedGet("/api/v3/order", params)
@@ -708,6 +745,16 @@ class BinanceTradeClient(
         @JsonIgnoreProperties(ignoreUnknown = true)
         data class Balance(val asset: String = "", val free: String? = null)
     }
+
+    /** Resposta de `/fapi/v2/account` (USD-M Futures). */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private data class BinanceFuturesAccountResponse(
+        val totalWalletBalance:        String? = null,
+        val totalUnrealizedProfit:     String? = null,
+        val totalMarginBalance:        String? = null,
+        val totalMaintMargin:          String? = null,
+        val availableBalance:          String? = null,
+    )
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     private data class BinanceDepthResponse(

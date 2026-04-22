@@ -246,9 +246,29 @@ abstract class BaseArbEngine(
      * Implementação padrão (SPOT): sem verificação (retorna null).
      *
      * @param tradeSizeUsd Valor nocional do trade em USD
+     * @param leverage     Alavancagem cross margin do par no exchange selecionado pelo SOR.
+     *                     PERP divide o nocional por este valor para calcular margem real.
      * @return Motivo de skip se margem insuficiente; null para continuar.
      */
-    protected open fun calculateRequiredLeverageBalance(tradeSizeUsd: BigDecimal): String? = null
+    protected open fun calculateRequiredLeverageBalance(tradeSizeUsd: BigDecimal, leverage: Int = 1): String? = null
+
+    /**
+     * Hook de risco "soft" — avaliado **antes** de abrir nova posição PERP, **após**
+     * todos os checks econômicos (spread, fees, funding, position limits, leverage buffer).
+     *
+     * Diferença para [calculateRequiredLeverageBalance]:
+     *  - [calculateRequiredLeverageBalance] valida disponibilidade absoluta de USDT no momento.
+     *  - [evaluateRiskGuards] valida saúde holística da conta (margin ratio, equity drawdown).
+     *
+     * Sobrescrito por [PerpArbEngine] para consultar
+     * [com.uniswap.lab.core.risk.PerpMarginHealthCheck.canOpenNewPosition] (Onda 2 — leverage 2x).
+     *
+     * Implementação padrão (SPOT): sem verificação (retorna null).
+     *
+     * Invariante (inv.20): exits NUNCA são bloqueados — apenas entradas novas.
+     * Esta lógica só é chamada no caminho de abertura de posição.
+     */
+    protected open fun evaluateRiskGuards(): String? = null
 
     /**
      * Resolve o saldo base disponível para a direção DEX_SELL.
@@ -348,7 +368,7 @@ abstract class BaseArbEngine(
                 ?: runCatching { client.getOrderBookDepth(cexConfig.productId, levels = 10) }.getOrNull()
                 ?: return@mapNotNull null
             if (book.bestBid <= BigDecimal.ZERO || book.bestAsk <= BigDecimal.ZERO) return@mapNotNull null
-            CexRouter.CexCandidate(client, cexConfig.productId, book, cexConfig.tradeType)
+            CexRouter.CexCandidate(client, cexConfig.productId, book, cexConfig.tradeType, cexConfig.leverage)
         }
         if (cexCandidates.isEmpty()) {
             val allModeDisabled = toggleService != null && pair.cexCandidates.isNotEmpty() &&
@@ -632,8 +652,19 @@ abstract class BaseArbEngine(
         // Em execução real verifica aqui (antes de qualquer RPC) para evitar
         // chamadas desnecessárias quando margem é insuficiente.
         if (toggleService?.isExecutionEnabled != false) {
-            calculateRequiredLeverageBalance(tradeSizeUsd)?.let { reason ->
+            calculateRequiredLeverageBalance(tradeSizeUsd, winner.leverage)?.let { reason ->
                 logSkipIfDue("PERP_MARGIN_BUFFER", reason)
+                return
+            }
+
+            // ─── Hook: trava de risco baseada em saúde da conta CEX (Onda 2 — leverage 2x) ──
+            // evaluateRiskGuards() é sobrescrito por PerpArbEngine para consultar o
+            // PerpMarginHealthCheck (margin ratio < 0.30 → bloqueio de novas entradas).
+            // Aplicado apenas em execução real — shadow mode preserva observabilidade
+            // do sinal mesmo sob margem baixa, sem abrir posição.
+            // Para ArbEngine (SPOT), retorna null (margem CEX não aplica).
+            evaluateRiskGuards()?.let { reason ->
+                logSkipIfDue("MARGIN_HEALTH", reason)
                 return
             }
         }
@@ -702,7 +733,7 @@ abstract class BaseArbEngine(
         }
 
         // ── Verificações operacionais de saldo (apenas execução real) ─────────────
-        if (!checkCexBalance(direction, effectiveTradeSizeBase, cexAsk, winnerTradeType)) {
+        if (!checkCexBalance(direction, effectiveTradeSizeBase, cexAsk, winnerTradeType, winner.leverage)) {
             log.warn("[{}] CEX sem saldo suficiente — trade pulado.", pair.id)
             return
         }
@@ -869,12 +900,16 @@ abstract class BaseArbEngine(
      * (apenas USDT de margem, sem token base físico).
      *
      * Implementação padrão (SPOT): delega para [CexInventoryService.hasAdequateBalance].
+     *
+     * @param leverage Alavancagem cross margin do par no exchange selecionado pelo SOR.
+     *                 Aplicada no branch PERP para calcular margem real (nocional / leverage).
      */
     protected open fun checkCexBalance(
         direction: TradeDirection,
         tradeSizeBase: BigDecimal,
         cexAsk: BigDecimal,
         tradeType: CexTradeType = CexTradeType.SPOT,
+        leverage: Int = 1,
     ): Boolean {
         val now = System.currentTimeMillis()
         when {
@@ -907,6 +942,7 @@ abstract class BaseArbEngine(
             minCexQuoteReserve = pair.minCexQuoteReserve,
             minCexBaseReserve  = pair.minCexBaseReserve,
             baseSymbol         = pair.baseToken.symbol,
+            leverage           = leverage,
         )
     }
 
