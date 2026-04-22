@@ -785,7 +785,15 @@ class HedgedExecutionServiceInvariantTest {
     @Test
     fun `inv20 - closeHedgePosition executa exit mesmo com margem critica`() {
         val healthService = mockk<com.uniswap.lab.cex.CexAccountHealthService>()
-        every { healthService.worstMarginRatio() } returns BigDecimal("0.05")  // crítica
+        val criticalHealth = com.uniswap.lab.cex.CexAccountHealth(
+            exchangeId           = "OKX",
+            accountEquityUsd     = java.math.BigDecimal("1000"),
+            maintenanceMarginUsd = java.math.BigDecimal("950"),
+            marginRatio          = java.math.BigDecimal("0.05"), // crítica
+            unrealizedPnlUsd     = java.math.BigDecimal.ZERO,
+            timestamp            = java.time.Instant.now(),
+        )
+        every { healthService.worstHealth() } returns criticalHealth
         val marginCheck = com.uniswap.lab.core.risk.PerpMarginHealthCheck(
             healthService        = healthService,
             minFreeMarginRatio   = BigDecimal("0.30"),

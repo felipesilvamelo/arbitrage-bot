@@ -656,17 +656,18 @@ abstract class BaseArbEngine(
                 logSkipIfDue("PERP_MARGIN_BUFFER", reason)
                 return
             }
+        }
 
-            // ─── Hook: trava de risco baseada em saúde da conta CEX (Onda 2 — leverage 2x) ──
-            // evaluateRiskGuards() é sobrescrito por PerpArbEngine para consultar o
-            // PerpMarginHealthCheck (margin ratio < 0.30 → bloqueio de novas entradas).
-            // Aplicado apenas em execução real — shadow mode preserva observabilidade
-            // do sinal mesmo sob margem baixa, sem abrir posição.
-            // Para ArbEngine (SPOT), retorna null (margem CEX não aplica).
-            evaluateRiskGuards()?.let { reason ->
-                logSkipIfDue("MARGIN_HEALTH", reason)
-                return
-            }
+        // ─── Hook: trava de risco baseada em saúde da conta CEX (Onda 2 — leverage 2x) ──
+        // evaluateRiskGuards() é sobrescrito por PerpArbEngine para consultar o
+        // PerpMarginHealthCheck (margin ratio < 0.30, stale snapshot, ou grace esgotado →
+        // bloqueio de novas entradas). Para ArbEngine (SPOT), retorna null.
+        //
+        // Aplicado **mesmo em shadow mode**: queremos que o backtest sintético reflita
+        // o gate de risco real para evitar viés otimista em métricas de P&L teórico.
+        evaluateRiskGuards()?.let { reason ->
+            logSkipIfDue("MARGIN_HEALTH", reason)
+            return
         }
 
         // ── Shadow Mode — caminho independente ─────────────────────────────────────

@@ -175,7 +175,15 @@ class OkxTradeClient(
      * Lê snapshot agregado de equity, margem e PnL não realizado via `/api/v5/account/balance`
      * (sem filtro de moeda — retorna dados agregados da conta).
      *
-     * Fallback seguro: retorna `null` em qualquer erro (fail-closed).
+     * Padronização do `marginRatio` (Onda 2 — leverage 2x):
+     *   Usa a **mesma fórmula da Binance** — `1 - (mmr / equity)` — e ignora o campo
+     *   `mgnRatio` bruto da OKX. Motivação: OKX retorna `mgnRatio` em escala aberta
+     *   (valores > 1.0 em contas saudáveis), enquanto Binance retorna razão normalizada
+     *   0..1. Manter as duas semânticas simultaneamente tornava o threshold único
+     *   (`minFreeMarginRatio=0.30`) inconsistente entre exchanges. Agora ambas reportam
+     *   na mesma escala: `1.0 = 0% utilizado`, `0.0 = liquidação iminente`.
+     *
+     * Fail-closed: retorna `null` em qualquer erro (parse, HTTP, equity inválido).
      */
     override fun fetchAccountHealth(): CexAccountHealth? {
         return try {
@@ -189,18 +197,15 @@ class OkxTradeClient(
             val equity = data.totalEq?.toBigDecimalOrNull() ?: return null
             val mmr = data.mmr?.toBigDecimalOrNull() ?: BigDecimal.ZERO
             val upl = data.upl?.toBigDecimalOrNull() ?: BigDecimal.ZERO
-            // OKX mgnRatio: quanto maior, mais seguro. Normaliza para 0..1 (acima de 1.0 vira 1.0).
-            val rawRatio = data.mgnRatio?.toBigDecimalOrNull()
-            val marginRatio = when {
-                rawRatio == null -> {
-                    // Deriva de equity/mmr quando não vem explicitamente.
-                    if (mmr <= BigDecimal.ZERO) BigDecimal.ONE
-                    else BigDecimal.ONE.subtract(mmr.divide(equity.max(BigDecimal.ONE), 8, RoundingMode.HALF_UP))
-                        .max(BigDecimal.ZERO)
-                }
-                rawRatio > BigDecimal.ONE -> BigDecimal.ONE
-                else -> rawRatio
-            }
+
+            // Fórmula unificada com Binance: marginRatio = 1 - (mmr / equity).
+            // 1.0 = zero utilização; 0.0 = liquidação iminente.
+            val marginRatio = if (equity <= BigDecimal.ZERO) BigDecimal.ZERO
+            else BigDecimal.ONE
+                .subtract(mmr.divide(equity, 8, RoundingMode.HALF_UP))
+                .max(BigDecimal.ZERO)
+                .min(BigDecimal.ONE)
+
             CexAccountHealth(
                 exchangeId           = exchangeId(),
                 accountEquityUsd     = equity,
@@ -709,8 +714,6 @@ class OkxTradeClient(
             val details: List<CcyDetail>? = null,
             /** Equity total da conta em USD (somatório de todas as moedas). */
             val totalEq: String? = null,
-            /** Razão margem de manutenção: mmr / equity. Quanto menor, mais perto da liquidação. */
-            val mgnRatio: String? = null,
             /** Margem de manutenção total agregada em USD. */
             val mmr: String? = null,
             /** PnL não realizado total em USD (pode ser negativo). */

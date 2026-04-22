@@ -1,5 +1,6 @@
 package com.uniswap.lab.core.risk
 
+import com.uniswap.lab.cex.CexAccountHealth
 import com.uniswap.lab.cex.CexAccountHealthService
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
@@ -16,36 +17,44 @@ import java.math.BigDecimal
  *  - **Exits são SEMPRE permitidos** — [isExitAllowed] retorna `true` incondicionalmente.
  *    Bloquear exit em margem baixa pioraria a situação (delta-neutro quebrado).
  *
- * Fonte de verdade: [CexAccountHealthService.worstMarginRatio] (pior margem entre exchanges).
+ * Fonte de verdade: [CexAccountHealthService.worstHealth] (pior snapshot entre exchanges).
  *
- * Comportamento fail-open na inicialização: enquanto `worstMarginRatio == null` (snapshot
- * ainda não obtido), permite entradas. Isso evita bloqueio total no startup antes do
- * scheduler rodar pela primeira vez. O alinhamento com o resto da estratégia (fail-closed
- * em runtime) é garantido pelo `CexInventoryService`/`PerpMarginService` que continuam
- * validando saldo USDT real.
+ * Política anti-stale (inv.21):
+ *  - **Grace period pós-boot** (`startupGraceMs`, default 60s): enquanto nenhum snapshot
+ *    existir e o bot tiver iniciado há menos que esse intervalo, [canOpenNewPosition]
+ *    retorna `true`. Permite o scheduler dar sua primeira passada.
+ *  - **Staleness gate** (`maxSnapshotAgeMs`, default 150s = 5× refresh): snapshots mais
+ *    antigos são tratados como `null` e bloqueiam entradas. Evita operar com dado
+ *    congelado quando a API da exchange fica offline prolongadamente.
+ *  - **Fail-closed após grace**: passado `startupGraceMs` sem nenhum snapshot,
+ *    bloqueia entradas — o bot não deve operar 2x às cegas.
  */
 @Service
 class PerpMarginHealthCheck(
     private val healthService: CexAccountHealthService,
     @Value("\${arbitrage.risk.min_free_margin_ratio:0.30}")
     private val minFreeMarginRatio: BigDecimal = BigDecimal("0.30"),
+    @Value("\${arbitrage.risk.max_snapshot_age_ms:150000}")
+    private val maxSnapshotAgeMs: Long = 150_000L,
+    @Value("\${arbitrage.risk.startup_grace_ms:60000}")
+    private val startupGraceMs: Long = 60_000L,
+    private val nowMs: () -> Long = { System.currentTimeMillis() },
 ) {
     private val log = LoggerFactory.getLogger(PerpMarginHealthCheck::class.java)
+
+    private val bootTimeMs: Long = nowMs()
 
     /**
      * Verifica se o bot pode abrir uma nova posição PERP.
      *
-     * @return `false` apenas se a margem livre conhecida estiver abaixo de [minFreeMarginRatio].
-     *         `true` se nenhum snapshot existe ainda (fail-open no boot).
+     * @return `false` se: (a) snapshot atual abaixo do threshold, (b) snapshot envelhecido
+     *         além de [maxSnapshotAgeMs], ou (c) nenhum snapshot após [startupGraceMs].
+     *         `true` durante o grace period inicial (boot) ou quando ratio ≥ threshold.
      */
     fun canOpenNewPosition(): Boolean {
-        val worst = healthService.worstMarginRatio() ?: return true
-        val ok = worst >= minFreeMarginRatio
-        if (!ok) {
-            log.warn("[MARGIN-HEALTH] Bloqueando nova entrada — marginRatio={} < threshold={}",
-                worst, minFreeMarginRatio)
-        }
-        return ok
+        val reason = evaluateBlock() ?: return true
+        log.warn("[MARGIN-HEALTH] Bloqueando nova entrada — {}", reason)
+        return false
     }
 
     /**
@@ -55,10 +64,35 @@ class PerpMarginHealthCheck(
     fun isExitAllowed(): Boolean = true
 
     /** Razão textual do bloqueio (para SKIP logs do engine). null se não bloqueado. */
-    fun blockReason(): String? {
-        val worst = healthService.worstMarginRatio() ?: return null
-        return if (worst < minFreeMarginRatio)
-            "Margem CEX insuficiente: ratio=${worst} < threshold=${minFreeMarginRatio}"
-        else null
+    fun blockReason(): String? = evaluateBlock()
+
+    /** Núcleo de decisão — compartilhado entre [canOpenNewPosition] e [blockReason]. */
+    private fun evaluateBlock(): String? {
+        val health = healthService.worstHealth()
+        val now = nowMs()
+
+        if (health == null) {
+            val bootAgeMs = now - bootTimeMs
+            return if (bootAgeMs <= startupGraceMs) {
+                null // grace period — ainda aguardando primeiro snapshot
+            } else {
+                "Sem snapshot de saúde CEX após ${bootAgeMs}ms de boot " +
+                    "(grace=${startupGraceMs}ms esgotado)"
+            }
+        }
+
+        val ageMs = now - health.timestamp.toEpochMilli()
+        if (ageMs > maxSnapshotAgeMs) {
+            return "Snapshot ${health.exchangeId} stale: age=${ageMs}ms > " +
+                "max=${maxSnapshotAgeMs}ms (threshold de frescor)"
+        }
+
+        return if (health.marginRatio < minFreeMarginRatio) {
+            "Margem CEX insuficiente em ${health.exchangeId}: " +
+                "ratio=${health.marginRatio} < threshold=${minFreeMarginRatio}"
+        } else null
     }
+
+    /** Exposto para métricas/diagnóstico — snapshot corrente usado nos checks. */
+    fun currentHealth(): CexAccountHealth? = healthService.worstHealth()
 }

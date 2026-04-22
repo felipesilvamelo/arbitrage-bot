@@ -28,9 +28,11 @@ data class CexAccountHealthUpdated(val health: CexAccountHealth)
  *
  * Invariantes:
  *  - **Zero I/O no hot-path** — ArbEngines leem apenas o cache volátil via [latest].
- *  - **Fail-closed**: se uma exchange retornar `null` em [CexTradeClient.fetchAccountHealth],
- *    o cache anterior **não é apagado** — mantemos o último valor conhecido para evitar
- *    falsos positivos de "margem desconhecida". Apenas o timestamp envelhece.
+ *  - **Tolerância a falhas transitórias**: se uma exchange retornar `null` em
+ *    [CexTradeClient.fetchAccountHealth], o cache anterior **não é apagado**.
+ *    Consumidores devem avaliar staleness via `timestamp` — o
+ *    [com.uniswap.lab.core.risk.PerpMarginHealthCheck] fail-closes quando o
+ *    snapshot envelhece além do threshold.
  *  - **Spring Event** — atualizações disparam [CexAccountHealthUpdated] para consumidores
  *    desacoplados (métricas, Telegram, kill-switch).
  *
@@ -53,12 +55,22 @@ class CexAccountHealthService(
     fun all(): Map<String, CexAccountHealth> = cache.toMap()
 
     /**
-     * Pior margin ratio entre todas as exchanges em cache.
-     * Usado pelo [com.uniswap.lab.core.risk.PerpMarginHealthCheck] e pelo kill-switch.
+     * Snapshot com o pior (menor) margin ratio entre todas as exchanges em cache.
+     *
+     * Expõe o snapshot completo — não apenas o ratio — para que consumidores
+     * possam avaliar staleness via [CexAccountHealth.timestamp] antes de confiar
+     * no valor. Retorna `null` se nenhum snapshot foi obtido ainda.
+     */
+    fun worstHealth(): CexAccountHealth? =
+        cache.values.minByOrNull { it.marginRatio }
+
+    /**
+     * Pior margin ratio entre todas as exchanges em cache (atalho sem staleness check).
+     *
+     * **Preferir** [worstHealth] em consumidores que precisam validar frescor do dado.
      * Retorna `null` se não houver snapshot algum.
      */
-    fun worstMarginRatio(): BigDecimal? =
-        cache.values.minByOrNull { it.marginRatio }?.marginRatio
+    fun worstMarginRatio(): BigDecimal? = worstHealth()?.marginRatio
 
     /**
      * Atualiza o snapshot de saúde de **todas** as exchanges registradas.
@@ -67,8 +79,9 @@ class CexAccountHealthService(
      * Publica [CexAccountHealthUpdated] para cada snapshot bem-sucedido.
      */
     fun refreshAll() {
-        if (registry.enabledExchangeIds().isEmpty()) return
-        for (exchangeId in registry.enabledExchangeIds()) {
+        val exchangeIds = registry.enabledExchangeIds()
+        if (exchangeIds.isEmpty()) return
+        for (exchangeId in exchangeIds) {
             val client = registry.getClient(exchangeId) ?: continue
             try {
                 val health = client.fetchAccountHealth()
@@ -84,8 +97,13 @@ class CexAccountHealthService(
         }
     }
 
-    /** Scheduler de 30s — frequência alta o bastante para reagir a movimentos adversos sob 2x. */
-    @Scheduled(fixedDelay = 30_000L, initialDelay = 15_000L)
+    /**
+     * Scheduler de 30s com `initialDelay=0` — dispara a primeira coleta imediatamente
+     * após a inicialização do bean. Combinado com o staleness gate do
+     * [com.uniswap.lab.core.risk.PerpMarginHealthCheck], reduz a janela pós-boot
+     * em que o bot operaria 2x sem visibilidade de margem.
+     */
+    @Scheduled(fixedDelay = 30_000L, initialDelay = 0L)
     fun scheduledRefresh() {
         refreshAll()
     }

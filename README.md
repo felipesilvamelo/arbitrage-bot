@@ -209,15 +209,29 @@ delta-neutra (interromper unwind piora o delta-break).
 
 | Componente | Função |
 |---|---|
-| `CexAccountHealthService` | Snapshot `accountEquity / maintenanceMargin / marginRatio` a cada 30s por exchange |
-| `PerpMarginHealthCheck` | Bloqueia `PerpArbEngine.evaluate()` quando `marginRatio < 0.30` (threshold `arbitrage.risk.min_free_margin_ratio`) |
-| `MarginCriticalKillSwitchListener` | Aciona `GlobalKillSwitch.trip()` quando `marginRatio < 0.15` (close-all PERPs) |
+| `CexAccountHealthService` | Snapshot `accountEquity / maintenanceMargin / marginRatio` a cada 30s por exchange (`initialDelay=0`) |
+| `PerpMarginHealthCheck` | Bloqueia `PerpArbEngine.evaluate()` quando `marginRatio < 0.30` (threshold `arbitrage.risk.min_free_margin_ratio`), snapshot stale, ou grace pós-boot esgotado |
+| `MarginCriticalKillSwitchListener` | Aciona `GlobalKillSwitch.trip()` quando `marginRatio < 0.15` (close-all PERPs). Idempotente — eventos subsequentes são no-op |
 | `MarginAlertListener` | Alertas Telegram WARNING/CRITICAL com deduplicação 5 min por exchange |
 | `CexAccountHealthMetrics` | Gauges Prometheus `arb.cex.{equity.usd, margin_ratio, free_margin_pct, unrealized_pnl.usd}` por exchange |
+
+**Semântica do `marginRatio` (unificada Onda 2):** ambas OKX e Binance reportam na
+mesma escala — `1 - (mmr / equity)`, onde `1.0 = 0% utilizado` e `0.0 = liquidação
+iminente`. O campo `mgnRatio` bruto da OKX é **ignorado** (escala aberta, incompatível
+com threshold único).
 
 **Invariante `inv.20`:** `marginRatio < threshold` ⇒ `canOpenNewPosition() = false`,
 **mas** `isExitAllowed() = true` sempre. Validado em `PerpMarginHealthCheckTest`
 e `HedgedExecutionServiceInvariantTest.inv20`.
+
+**Invariante `inv.21` (anti-stale):** snapshot mais antigo que `max_snapshot_age_ms`
+(default 150s = 5× refresh) é tratado como ausente → bloqueia entradas. Sem snapshot
+após `startup_grace_ms` (default 60s) de boot → também bloqueia. Exits permanecem
+permitidos mesmo sob staleness.
+
+**Gate de risco em shadow mode:** `evaluateRiskGuards()` é aplicado mesmo em shadow
+mode — o backtest sintético reflete o gate de produção para evitar viés otimista em
+métricas de P&L teórico.
 
 ### Variáveis de configuração
 
@@ -226,6 +240,8 @@ arbitrage.risk.min_free_margin_ratio=0.30    # threshold de bloqueio de entradas
 arbitrage.risk.warning_margin_ratio=0.30     # alerta Telegram WARNING
 arbitrage.risk.critical_margin_ratio=0.15    # alerta CRITICAL + kill-switch
 arbitrage.risk.alert_dedup_window_ms=300000  # 5 min
+arbitrage.risk.max_snapshot_age_ms=150000    # snapshot > 150s → stale (bloqueia)
+arbitrage.risk.startup_grace_ms=60000        # janela pós-boot sem snapshot
 ```
 
 ### Alterando a alavancagem de um par

@@ -34,6 +34,10 @@ class MarginCriticalKillSwitchListener(
 
     @EventListener
     fun onHealthUpdate(event: CexAccountHealthUpdated) {
+        // Short-circuit quando o kill-switch já está acionado: evita log.error repetido
+        // a cada 30s de snapshot (scheduler do CexAccountHealthService).
+        if (killSwitch.isKillSwitchTriggered()) return
+
         val health = event.health
         if (health.marginRatio < criticalMarginRatio) {
             val reason = "Margem CEX crítica em ${health.exchangeId}: " +
