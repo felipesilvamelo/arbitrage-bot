@@ -109,10 +109,11 @@ class WalletStateFeed(
 
             override fun onOpen(ws: WebSocket, response: Response) {
                 reconnectAttempt.set(0)
-                // Assina todos os eventos Transfer dos tokens monitorados.
-                // O filtro por from/to = wallet é feito no handler abaixo, pois
-                // eth_subscribe não suporta filtro OR em topics de forma nativa.
-                val msg = mapper.writeValueAsString(mapOf(
+                // Duas subscrições escopadas à wallet (outbound from + inbound to) porque
+                // eth_subscribe não suporta filtro OR em topics. Sem isso, o provedor
+                // entrega toda Transfer global dos tokens monitorados e cobra cada
+                // notificação em RU, mesmo que o handler as descarte depois.
+                val outboundMsg = mapper.writeValueAsString(mapOf(
                     "id"      to 1,
                     "jsonrpc" to "2.0",
                     "method"  to "eth_subscribe",
@@ -120,14 +121,27 @@ class WalletStateFeed(
                         "logs",
                         mapOf(
                             "address" to tokensToWatch.toList(),
-                            "topics"  to listOf(TRANSFER_EVENT_HASH),
+                            "topics"  to listOf<Any?>(TRANSFER_EVENT_HASH, paddedWallet, null),
                         )
                     )
                 ))
-                ws.send(msg)
+                val inboundMsg = mapper.writeValueAsString(mapOf(
+                    "id"      to 2,
+                    "jsonrpc" to "2.0",
+                    "method"  to "eth_subscribe",
+                    "params"  to listOf(
+                        "logs",
+                        mapOf(
+                            "address" to tokensToWatch.toList(),
+                            "topics"  to listOf<Any?>(TRANSFER_EVENT_HASH, null, paddedWallet),
+                        )
+                    )
+                ))
+                ws.send(outboundMsg)
+                ws.send(inboundMsg)
                 log.info(
-                    "[WALLET-FEED] Conectado — assinando Transfer de {} token(s).",
-                    tokensToWatch.size,
+                    "[WALLET-FEED] Conectado — Transfer escopado à wallet={} em {} token(s).",
+                    walletManager.walletAddress, tokensToWatch.size,
                 )
             }
 
@@ -135,11 +149,12 @@ class WalletStateFeed(
                 try {
                     val node = mapper.readTree(text)
 
-                    // Confirmação do eth_subscribe (id=1)
-                    if (node["id"]?.asInt() == 1 && node["result"] != null) {
+                    // Confirmação das subscrições escopadas (id=1 outbound, id=2 inbound).
+                    val msgId = node["id"]?.asInt()
+                    if ((msgId == 1 || msgId == 2) && node["result"] != null) {
                         log.info(
-                            "[WALLET-FEED] Assinado com sucesso (subscriptionId={}).",
-                            node["result"].asText(),
+                            "[WALLET-FEED] Assinado com sucesso (id={}, subscriptionId={}).",
+                            msgId, node["result"].asText(),
                         )
                         return
                     }
