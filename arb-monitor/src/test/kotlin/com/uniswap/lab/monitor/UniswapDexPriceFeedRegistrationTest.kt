@@ -51,6 +51,9 @@ class UniswapDexPriceFeedRegistrationTest {
         feed.registerPairs(listOf(pair("LINK/USDC", DexProtocol.UNISWAP_V3)))
 
         assertThat(feed.registeredPairIds()).isEmpty()
+        // Verifica diretamente que nenhum socket WebSocket foi aberto — economia
+        // efetiva do slot WS e dos RU gastos em (re)conexão.
+        assertThat(feed.isSocketConnected()).isFalse()
     }
 
     @Test
@@ -73,5 +76,6 @@ class UniswapDexPriceFeedRegistrationTest {
         feed.registerPairs(emptyList())
 
         assertThat(feed.registeredPairIds()).isEmpty()
+        assertThat(feed.isSocketConnected()).isFalse()
     }
 }

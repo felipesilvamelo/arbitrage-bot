@@ -305,6 +305,9 @@ class UniswapDexPriceFeed(
     /** Identificadores de pares atualmente subscritos (apenas V4). Visível para testes. */
     internal fun registeredPairIds(): Set<String> = pairIdToPoolId.keys.toSet()
 
+    /** true se o feed mantém socket WebSocket ativo no momento. Visível para testes. */
+    internal fun isSocketConnected(): Boolean = socket != null
+
     /**
      * true se o feed do par está stale (sem swap há mais de [maxAgeMs] ms ou nunca recebido).
      */
