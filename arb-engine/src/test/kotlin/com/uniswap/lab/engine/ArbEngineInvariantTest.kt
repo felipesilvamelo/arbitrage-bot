@@ -1324,4 +1324,20 @@ class ArbEngineInvariantTest {
         val window = field.getInt(engine)
         assertThat(window).isEqualTo(3)
     }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Invariante 22 — RPC_DEX_PRICE_TTL_MS é 60s (otimização de RPC)
+    //
+    // Cache do preço DEX obtido via RPC quando o WebSocket está stale.
+    // 60s é seguro porque o fallback é usado apenas para sizing/guard,
+    // não para execução — o WebSocket DEX continua sendo a fonte primária
+    // em pares V4 ativos.
+    // ─────────────────────────────────────────────────────────────────────────
+    @Test
+    fun `RPC_DEX_PRICE_TTL_MS e 60 segundos`() {
+        val field = BaseArbEngine::class.java.getDeclaredField("RPC_DEX_PRICE_TTL_MS")
+        field.isAccessible = true
+        val ttl = field.getLong(null)
+        assertThat(ttl).isEqualTo(60_000L)
+    }
 }
