@@ -17,18 +17,18 @@ import com.uniswap.lab.domain.models.PairConfig
 import com.uniswap.lab.domain.models.TokenDescriptor
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.mockkStatic
-import io.mockk.unmockkStatic
 import io.mockk.verify
 import org.assertj.core.api.Assertions.assertThat
-import org.junit.jupiter.api.AfterEach
-import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.math.BigDecimal
 
 /**
  * Valida que [ExitEngineService.fetchDexPrice] reusa o preço DEX cacheado dentro
- * da janela de TTL (30s), evitando repetir \`eth_call\` por posição a cada tick de 5s.
+ * da janela de TTL (30s), evitando repetir `eth_call` por posição a cada tick de 5s.
+ *
+ * O teste injeta uma fonte de tempo determinística via o parâmetro opcional
+ * `nowMillis` do construtor, evitando `mockkStatic(System::class)` (que é frágil
+ * em JDKs onde o ByteBuddy bundled pelo MockK não consegue instrumentar a JDK core).
  */
 class ExitEngineServicePriceCacheTest {
 
@@ -71,15 +71,11 @@ class ExitEngineServicePriceCacheTest {
         dexProtocol           = DexProtocol.UNISWAP_V3,
     )
 
-    private lateinit var service: ExitEngineService
-
-    @BeforeEach
-    fun setup() {
-        mockkStatic(System::class)
-        every { System.currentTimeMillis() } returns 0L
-        every { dexAdapter.fetchPrice(linkPair) } returns BigDecimal("18.50")
-
-        service = ExitEngineService(
+    /** Cria um service com relógio-teste que retorna os valores de [times] em ordem. */
+    private fun newServiceWithClock(times: List<Long>): ExitEngineService {
+        val iterator = times.iterator()
+        val clock: () -> Long = { if (iterator.hasNext()) iterator.next() else times.last() }
+        return ExitEngineService(
             hedgeRepo          = hedgeRepo,
             pairConfigProvider = pairProvider,
             poolReader         = poolReader,
@@ -91,17 +87,14 @@ class ExitEngineServicePriceCacheTest {
             telegram           = telegram,
             gasPriceOracle     = gasPriceOracle,
             priceFeed          = priceFeed,
+            nowMillis          = clock,
         )
-    }
-
-    @AfterEach
-    fun teardown() {
-        unmockkStatic(System::class)
     }
 
     @Test
     fun should_reuse_cached_dex_price_within_ttl_window() {
-        every { System.currentTimeMillis() } returnsMany listOf(0L, 10_000L, 29_999L)
+        every { dexAdapter.fetchPrice(linkPair) } returns BigDecimal("18.50")
+        val service = newServiceWithClock(listOf(0L, 10_000L, 29_999L))
 
         val first  = service.fetchDexPrice(linkPair)
         val second = service.fetchDexPrice(linkPair)
@@ -116,11 +109,11 @@ class ExitEngineServicePriceCacheTest {
 
     @Test
     fun should_refetch_after_ttl_expiration() {
-        every { System.currentTimeMillis() } returnsMany listOf(0L, 31_000L)
         every { dexAdapter.fetchPrice(linkPair) } returnsMany listOf(
             BigDecimal("18.50"),
             BigDecimal("18.75"),
         )
+        val service = newServiceWithClock(listOf(0L, 31_000L))
 
         val first  = service.fetchDexPrice(linkPair)
         val second = service.fetchDexPrice(linkPair)

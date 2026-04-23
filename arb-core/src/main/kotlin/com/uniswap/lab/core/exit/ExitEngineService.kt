@@ -63,6 +63,12 @@ class ExitEngineService(
     private val gasPriceGwei: Double = 0.1,
     /** Kill-switch global de P&L — quando dispara, força close de PERPs. Nullable para compatibilidade. */
     private val globalKillSwitch: com.uniswap.lab.core.risk.GlobalKillSwitch? = null,
+    /**
+     * Fonte de tempo para TTL de caches internos. Injetável para permitir testes
+     * determinísticos do cache de preço DEX sem dependência de `mockkStatic(System::class)`.
+     * Em produção, delegado a [System.currentTimeMillis].
+     */
+    private val nowMillis: () -> Long = System::currentTimeMillis,
 ) {
     private val log = LoggerFactory.getLogger(ExitEngineService::class.java)
 
@@ -510,7 +516,7 @@ class ExitEngineService(
      * acionar o \`evaluate\` scheduler inteiro.
      */
     internal fun fetchDexPrice(pair: PairConfig): BigDecimal? {
-        val now    = System.currentTimeMillis()
+        val now    = nowMillis()
         val cached = dexPriceCache[pair.id]
         if (cached != null && (now - cached.second) < DEX_PRICE_TTL_MS) {
             return cached.first
