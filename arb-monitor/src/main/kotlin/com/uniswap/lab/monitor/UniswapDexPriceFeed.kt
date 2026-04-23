@@ -3,6 +3,7 @@ package com.uniswap.lab.monitor
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.module.kotlin.registerKotlinModule
 import com.uniswap.lab.core.execution.TransactionFactory
+import com.uniswap.lab.domain.models.DexProtocol
 import com.uniswap.lab.domain.models.PairConfig
 import jakarta.annotation.PreDestroy
 import okhttp3.OkHttpClient
@@ -244,9 +245,14 @@ class UniswapDexPriceFeed(
      *
      * Deve ser chamado por [com.uniswap.lab.app.config.PairEngineConfig] com todos os pares
      * ativos (incluindo ETH/USDC). Substitui qualquer registro anterior com a nova lista.
+     *
+     * Apenas pares [DexProtocol.UNISWAP_V4] são subscritos — pares V3 emitem Swap na
+     * própria pool, não no PoolManager, portanto não geram eventos úteis aqui e manter
+     * a assinatura só queima RU do plano Chainstack.
      */
     fun registerPairs(pairs: List<PairConfig>) {
-        pairs.forEach { pair ->
+        val v4Pairs = pairs.filter { it.dexProtocol == DexProtocol.UNISWAP_V4 }
+        v4Pairs.forEach { pair ->
             val c0 = if (pair.baseIsToken0) pair.baseToken.address else pair.quoteToken.address
             val c1 = if (pair.baseIsToken0) pair.quoteToken.address else pair.baseToken.address
             val poolIdBytes = txFactory.computePoolId(c0, c1, pair.poolFee, pair.poolTickSpacing, pair.hooksAddress)
@@ -255,6 +261,20 @@ class UniswapDexPriceFeed(
             pairIdToPoolId[pair.id]  = poolIdHex
             log.info("[DEX-FEED] Par registrado: {} → poolId={}", pair.id, poolIdHex)
         }
+
+        if (v4Pairs.isEmpty()) {
+            val skipped = pairs.size
+            log.info(
+                "[DEX-FEED] Nenhum par V4 na lista ({} par(es) V3 ignorados) — WebSocket permanece desconectado.",
+                skipped,
+            )
+            // Se o feed já estava conectado a uma lista V4 prévia que agora foi substituída
+            // por uma lista sem V4, fechamos o socket para liberar o slot WS.
+            socket?.close(1000, "Nenhum par V4 restante após registerPairs")
+            socket = null
+            return
+        }
+
         reconnect()
     }
 
