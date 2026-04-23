@@ -302,6 +302,9 @@ class UniswapDexPriceFeed(
         return sqrtPrices[poolIdHex]?.takeIf { it > BigInteger.ZERO }
     }
 
+    /** Identificadores de pares atualmente subscritos (apenas V4). Visível para testes. */
+    internal fun registeredPairIds(): Set<String> = pairIdToPoolId.keys.toSet()
+
     /**
      * true se o feed do par está stale (sem swap há mais de [maxAgeMs] ms ou nunca recebido).
      */
