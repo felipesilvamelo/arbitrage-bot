@@ -334,9 +334,18 @@ class ExecutionService(
         // ── Polling de recibo ─────────────────────────────────────────────────
         val receipt = pollReceipt(txHash) ?: run {
             log.warn("[{}] TRADE SEM RECIBO APÓS 30s txHash={}", pair.id, txHash)
+            // A tx foi despachada mas não confirmou em tempo hábil — pode ter sido minerada
+            // em paralelo. Invalida o cache de ETH para que o próximo tick releia saldo real.
+            wallet.invalidateEthBalanceCache(wallet.walletAddress)
             return PairTradeResult(success = false, txHash = txHash,
                 revertReason = "Timeout aguardando recibo")
         }
+
+        // Recibo obtido (sucesso ou revert) — gás foi consumido em ambos os casos.
+        // Invalida o cache de ETH para que o saldo reflita o débito de gás no próximo read.
+        // Este é o ponto canônico de invalidação: sem ele, o TTL estendido de 120s do
+        // cache de saldo ETH ficaria servindo valor pré-gás por até 2 minutos no hot-path.
+        wallet.invalidateEthBalanceCache(wallet.walletAddress)
 
         if (receipt.status == "0x0") {
             val reason = fetchRevertReason(txHash)

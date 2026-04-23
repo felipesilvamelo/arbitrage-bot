@@ -226,10 +226,19 @@ class UniswapV3DexAdapter(
 
         // Polling de recibo
         val receipt = pollReceipt(txHash)
-            ?: return DexSwapResult(
-                success = false, txHash = txHash,
-                revertReason = "Timeout aguardando recibo (${receiptMaxAttempts * RECEIPT_POLL_MS / 1000}s)"
-            )
+            ?: run {
+                // Tx despachada mas não confirmou em tempo — pode ter sido minerada em paralelo.
+                // Invalida cache de ETH para releitura do saldo real no próximo ciclo.
+                wallet.invalidateEthBalanceCache(wallet.walletAddress)
+                return DexSwapResult(
+                    success = false, txHash = txHash,
+                    revertReason = "Timeout aguardando recibo (${receiptMaxAttempts * RECEIPT_POLL_MS / 1000}s)"
+                )
+            }
+
+        // Recibo obtido (sucesso ou revert) — gás foi consumido em ambos os casos.
+        // Invalida o cache de ETH para alimentar a releitura do saldo real no próximo read.
+        wallet.invalidateEthBalanceCache(wallet.walletAddress)
 
         if (receipt.status == "0x0") {
             log.error("[V3][{}] Transação reverteu on-chain. txHash={}", pair.id, txHash)
