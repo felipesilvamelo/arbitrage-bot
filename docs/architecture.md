@@ -156,7 +156,7 @@ graph TD
     ENG --> DOM[arb-domain\nPairConfig · DexProtocol\nDexSwapPort · DexSwapResult\nCexExchangeConfig · TradeDirection]
     CEX --> DOM
     CORE --> DOM
-    MON[arb-monitor\nOkxPriceFeed\nUniswapDexPriceFeed] --> DOM
+    MON[arb-monitor\nOkxPriceFeed\nUniswapDexPriceFeed V4-only\nWalletStateFeed wallet-scoped] --> DOM
     ENG --> MON
 ```
 

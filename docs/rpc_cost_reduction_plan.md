@@ -1,7 +1,7 @@
 # Relatório e plano — Redução de consumo RPC (Chainstack)
 
-**Status:** proposto. **Data:** 2026-04-22. **Escopo:** `arb-monitor`, `arb-core`, `arb-engine`, `arb-app`.
-**Branch:** `docs/rpc-cost-reduction-plan` (somente documentação; implementação em PRs posteriores).
+**Status:** Aceito — implementado em 2026-04-23. **Data original:** 2026-04-22. **Escopo:** `arb-monitor`, `arb-core`, `arb-engine`, `arb-app`.
+**Branch de execução:** `claude/execute-rpc-cost-plan-13xq6` (todas as mudanças P0+P1+P2 num único PR com commits atômicos).
 
 ---
 
