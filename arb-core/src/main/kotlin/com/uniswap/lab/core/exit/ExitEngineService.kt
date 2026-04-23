@@ -506,8 +506,10 @@ class ExitEngineService(
     /**
      * Preço DEX cacheado por [DEX_PRICE_TTL_MS] para o par informado. Entradas nulas
      * (falhas da fonte de preço) não são cacheadas — o próximo tick tenta novamente.
+     * Visibilidade \`internal\` para permitir testes diretos do TTL sem precisar
+     * acionar o \`evaluate\` scheduler inteiro.
      */
-    private fun fetchDexPrice(pair: PairConfig): BigDecimal? {
+    internal fun fetchDexPrice(pair: PairConfig): BigDecimal? {
         val now    = System.currentTimeMillis()
         val cached = dexPriceCache[pair.id]
         if (cached != null && (now - cached.second) < DEX_PRICE_TTL_MS) {
