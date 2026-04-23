@@ -54,6 +54,7 @@ import org.springframework.boot.context.event.ApplicationReadyEvent
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.context.annotation.Lazy
+import org.springframework.context.annotation.Primary
 import org.springframework.context.event.EventListener
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -106,6 +107,8 @@ class PairEngineConfig(
     private val tradingStateManager: TradingStateManager,
     /** Serviço de validação de margem PERP — injetado nos engines PerpArbEngine. */
     private val perpMarginService: PerpMarginService,
+    /** Trava de saúde de margem CEX (Onda 2 — leverage 2x) — injetada nos engines PERP. */
+    private val perpMarginHealthCheck: com.uniswap.lab.core.risk.PerpMarginHealthCheck,
     /** Propriedades do adapter Uniswap V3 — sempre presente mesmo quando v3.enabled=false. */
     private val v3Props: UniswapV3Properties,
     @Value("\${arbitrage.max-consecutive-reverts:5}")
@@ -162,10 +165,16 @@ class PairEngineConfig(
         SessionPnlAggregator(exitProps.dailyLossLimitUsd)
 
     /**
-     * Expõe o SessionPnlAggregator como GlobalKillSwitch para injeção no ExitEngineService (arb-core).
-     * O módulo arb-core não depende de arb-engine, mas depende de arb-core onde a interface vive.
+     * Expõe o SessionPnlAggregator como GlobalKillSwitch para injeção no ExitEngineService (arb-core)
+     * e no MarginCriticalKillSwitchListener. O módulo arb-core não depende de arb-engine, mas depende
+     * de arb-core onde a interface vive.
+     *
+     * Marcado como @Primary porque o bean [sessionPnlAggregator] também satisfaz o tipo
+     * [com.uniswap.lab.core.risk.GlobalKillSwitch] (via herança) — sem o @Primary, o Spring
+     * não consegue escolher qual injetar em consumidores tipados pela interface.
      */
     @Bean
+    @Primary
     fun globalKillSwitch(aggregator: SessionPnlAggregator): com.uniswap.lab.core.risk.GlobalKillSwitch = aggregator
 
     /**
@@ -358,6 +367,7 @@ class PairEngineConfig(
                         tradingStateManager        = tradingStateManager,
                         perpMarginService          = perpMarginService,
                         perpMarginBufferMultiplier = exitProps.perpMarginBufferMultiplier,
+                        perpMarginHealthCheck      = perpMarginHealthCheck,
                     )
                 }
                 pair.baseIsNativeEth -> ArbEngine(

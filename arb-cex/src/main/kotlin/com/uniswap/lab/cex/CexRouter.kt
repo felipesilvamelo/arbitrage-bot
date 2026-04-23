@@ -34,12 +34,17 @@ interface CexRouter {
     /**
      * Candidato CEX — agrupa cliente, product ID e order book em snapshot.
      * O order book deve ter sido lido no mesmo ciclo de avaliação (sub-segundo de staleness).
+     *
+     * @property leverage Alavancagem cross margin do par neste exchange (default 1x).
+     *                    Propagada para [com.uniswap.lab.cex.PerpMarginService] e
+     *                    [com.uniswap.lab.cex.CexInventoryService.hasAdequateBalance].
      */
     data class CexCandidate(
         val client:     CexTradeClient,
         val productId:  String,
         val orderBook:  OrderBookDepth,
         val tradeType:  CexTradeType = CexTradeType.SPOT,
+        val leverage:   Int = 1,
     )
 }
 

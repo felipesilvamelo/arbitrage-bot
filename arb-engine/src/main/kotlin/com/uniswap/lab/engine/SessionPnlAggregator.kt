@@ -64,4 +64,18 @@ class SessionPnlAggregator(
 
     /** P&L acumulado da sessão (read-only). */
     fun currentPnl(): BigDecimal = globalNetPnl.get()
+
+    /**
+     * Aciona o kill-switch externamente — usado pelo gatilho de margem crítica
+     * (Onda 2 — leverage 2x). Idempotente.
+     *
+     * Exemplo: [com.uniswap.lab.core.risk.MarginCriticalKillSwitchListener]
+     * dispara quando `marginRatio < 0.15`, forçando o ExitEngine a fechar
+     * todas as PERPs no próximo tick.
+     */
+    override fun trip(reason: String) {
+        if (killSwitchTriggered) return
+        killSwitchTriggered = true
+        log.error("🚨 [KILL-SWITCH-GLOBAL] Acionado externamente: {}", reason)
+    }
 }

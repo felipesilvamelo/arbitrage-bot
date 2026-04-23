@@ -15,6 +15,7 @@ import com.uniswap.lab.core.execution.HedgedExecutionService
 import com.uniswap.lab.core.execution.PoolStateReader
 import com.uniswap.lab.core.inventory.PairInventoryService
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
+import com.uniswap.lab.core.risk.PerpMarginHealthCheck
 import com.uniswap.lab.core.service.TelegramNotifier
 import com.uniswap.lab.core.service.TradingModeToggleService
 import com.uniswap.lab.core.service.TradingStateManager
@@ -86,6 +87,13 @@ class PerpArbEngine(
      * Valor mínimo recomendado: 1.2×. Injetado via [ExitEngineProperties.perpMarginBufferMultiplier].
      */
     private val perpMarginBufferMultiplier: BigDecimal = BigDecimal("1.5"),
+    /**
+     * Trava de saúde de margem CEX (Onda 2 — leverage 2x).
+     * Bloqueia novas entradas quando a margem livre cai abaixo do threshold;
+     * exits NUNCA são bloqueados (invariante inv.20).
+     * Opcional para retrocompatibilidade com testes que não exercitam o caminho de risco.
+     */
+    private val perpMarginHealthCheck: PerpMarginHealthCheck? = null,
 ) : BaseArbEngine(
     pair                       = pair,
     execution                  = execution,
@@ -235,20 +243,25 @@ class PerpArbEngine(
     /**
      * Verifica o buffer de margem configurável para proteção contra liquidação.
      *
-     * 1× cross leverage requer `margem = tradeSizeUsd`. Exigimos [perpMarginBufferMultiplier]×
-     * (default 1.2×) para buffer de segurança, garantindo que o bot não entre em nova posição
-     * PERP quando estiver próximo do limite. Com hedge delta-neutro, risco de liquidação é mínimo.
+     * Com leverage cross, a margem real exigida pelo exchange é `nocional / leverage`.
+     * Aplicamos [perpMarginBufferMultiplier] sobre essa base para garantir folga
+     * antes de abrir nova posição PERP.
      *
-     * Histórico: era hardcoded 2× — exigia $7.500 para 5 posições de $750.
-     * Default atual 1.5×: exige $5.625 para as mesmas 5 posições.
-     * Com PERP_MARGIN_BUFFER_MULTIPLIER=1.2: exige $4.500 (valor mínimo recomendado).
+     * Fórmula: `marginRequired = (tradeSizeUsd × perpMarginBufferMultiplier) / leverage`.
+     *
+     * Exemplo (default `perpMarginBufferMultiplier=1.2`):
+     *  - 1x: trade $1.000 → buffer $1.200
+     *  - 2x: trade $1.000 → buffer  $600 (libera 50% de capital CEX)
      */
-    override fun calculateRequiredLeverageBalance(tradeSizeUsd: BigDecimal): String? {
-        val marginRequired = tradeSizeUsd.multiply(perpMarginBufferMultiplier)
+    override fun calculateRequiredLeverageBalance(tradeSizeUsd: BigDecimal, leverage: Int): String? {
+        val safeLeverage = leverage.coerceAtLeast(1).toBigDecimal()
+        val marginRequired = tradeSizeUsd
+            .multiply(perpMarginBufferMultiplier)
+            .divide(safeLeverage, 2, RoundingMode.HALF_UP)
         val snap = cexInventory.snapshot() ?: return null
         return if (snap.usdBalance < marginRequired)
             "PERP margin buffer insuficiente: USDT=${snap.usdBalance.setScale(2, RoundingMode.HALF_UP)} " +
-            "< ${perpMarginBufferMultiplier.stripTrailingZeros().toPlainString()}× margin=${marginRequired.setScale(2, RoundingMode.HALF_UP)}"
+            "< ${perpMarginBufferMultiplier.stripTrailingZeros().toPlainString()}× margin=${marginRequired.setScale(2, RoundingMode.HALF_UP)} (leverage=${leverage}x)"
         else null
     }
 
@@ -258,12 +271,14 @@ class PerpArbEngine(
      * Invariante de Eficiência de Capital PERP:
      * NÃO verifica saldo físico do token base — contratos perpétuos operam com margem USDT.
      * Aplica-se tanto a DEX_BUY (Short PERP) quanto a DEX_SELL (Long PERP).
+     * O leverage do par divide o nocional para obter a margem real exigida.
      */
     override fun checkCexBalance(
         direction: TradeDirection,
         tradeSizeBase: BigDecimal,
         cexAsk: BigDecimal,
         tradeType: CexTradeType,
+        leverage: Int,
     ): Boolean {
         val now = System.currentTimeMillis()
         if (now - lastCexQuoteRefreshMs > 30_000L) {
@@ -276,6 +291,25 @@ class PerpArbEngine(
             cexAsk             = cexAsk,
             bufferMultiplier   = pair.cexBalanceBufferPct ?: DEFAULT_CEX_BALANCE_BUFFER,
             minCexQuoteReserve = pair.minCexQuoteReserve,
+            leverage           = leverage,
         )
+    }
+
+    /**
+     * Trava de risco baseada na saúde holística da conta CEX (Onda 2 — leverage 2x).
+     *
+     * Sob 2x cross margin, a tolerância a movimentos adversos cai pela metade. Para evitar
+     * empilhar nova exposição quando a conta já está sob estresse, consultamos o
+     * [PerpMarginHealthCheck] que monitora `marginRatio` em background via
+     * [com.uniswap.lab.cex.CexAccountHealthService]. Quando a margem livre cai abaixo
+     * de [com.uniswap.lab.core.risk.PerpMarginHealthCheck.minFreeMarginRatio] (default 30%),
+     * bloqueamos entradas novas — sem afetar o [com.uniswap.lab.core.exit.ExitEngineService],
+     * que continua fechando posições existentes (invariante inv.20).
+     *
+     * Fail-open quando [perpMarginHealthCheck] não foi injetado (ex: testes legados).
+     */
+    override fun evaluateRiskGuards(): String? {
+        val check = perpMarginHealthCheck ?: return null
+        return if (!check.canOpenNewPosition()) check.blockReason() else null
     }
 }

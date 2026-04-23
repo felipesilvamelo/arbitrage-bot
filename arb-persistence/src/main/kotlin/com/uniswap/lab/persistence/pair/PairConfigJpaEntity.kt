@@ -106,6 +106,7 @@ class PairConfigJpaEntity(
                     productId         = it.productId,
                     tradeType         = runCatching { CexTradeType.valueOf(it.tradeType) }.getOrDefault(CexTradeType.SPOT),
                     maxFundingRatePct = it.maxFundingRatePct,
+                    leverage          = it.leverage,
                 )
             }
         } else {

@@ -178,6 +178,85 @@ Configurado para graceful shutdown (30s) e health probes:
 
 ---
 
+## Alavancagem PERP (Onda 2 — Leverage 2x)
+
+O bot opera posições PERP com alavancagem configurável por par (default 2x em todos os PERPs).
+A alavancagem é um atributo do `pair_cex_configs` (coluna `leverage`, migration `V33`),
+aplicado no startup via `CexLeverageEnforcerCheck` que chama `setLeverage(productId, leverage)`
+por instrumento PERP em cada exchange (OKX via `/api/v5/account/set-leverage`, Binance via
+`POST /fapi/v1/leverage` + `POST /fapi/v1/marginType = CROSSED`).
+
+### Matemática de margem
+
+Toda validação de saldo CEX em PERP agora divide o nocional pela alavancagem:
+
+```
+required_margin = (tradeSize × cexAsk × bufferMultiplier) / leverage + minCexQuoteReserve
+```
+
+Com 2x, `$10.000` de nocional exige ~`$5.000` de margem (em vez de ~$10.000 em 1x),
+liberando capital CEX para redeploy em USDC no lado DEX. SPOT **ignora** leverage —
+continua exigindo saldo físico do quote ou base token (não há margin trading em SPOT).
+
+Sanitização defensiva: `leverage <= 0` é coerced para `1` em `PerpMarginService` e
+`CexInventoryService` para evitar divisão por zero em caso de schema quebrado.
+
+### Controles de Risco (obrigatório antes de 2x em produção)
+
+Para operar com alavancagem, o bot monitora a saúde da conta CEX em background e bloqueia
+entradas sob margem crítica — **exits nunca são bloqueados**, por mandato da constituição
+delta-neutra (interromper unwind piora o delta-break).
+
+| Componente | Função |
+|---|---|
+| `CexAccountHealthService` | Snapshot `accountEquity / maintenanceMargin / marginRatio` a cada 30s por exchange (`initialDelay=0`) |
+| `PerpMarginHealthCheck` | Bloqueia `PerpArbEngine.evaluate()` quando `marginRatio < 0.30` (threshold `arbitrage.risk.min_free_margin_ratio`), snapshot stale, ou grace pós-boot esgotado |
+| `MarginCriticalKillSwitchListener` | Aciona `GlobalKillSwitch.trip()` quando `marginRatio < 0.15` (close-all PERPs). Idempotente — eventos subsequentes são no-op |
+| `MarginAlertListener` | Alertas Telegram WARNING/CRITICAL com deduplicação 5 min por exchange |
+| `CexAccountHealthMetrics` | Gauges Prometheus `arb.cex.{equity.usd, margin_ratio, free_margin_pct, unrealized_pnl.usd}` por exchange |
+
+**Semântica do `marginRatio` (unificada Onda 2):** ambas OKX e Binance reportam na
+mesma escala — `1 - (mmr / equity)`, onde `1.0 = 0% utilizado` e `0.0 = liquidação
+iminente`. O campo `mgnRatio` bruto da OKX é **ignorado** (escala aberta, incompatível
+com threshold único).
+
+**Invariante `inv.20`:** `marginRatio < threshold` ⇒ `canOpenNewPosition() = false`,
+**mas** `isExitAllowed() = true` sempre. Validado em `PerpMarginHealthCheckTest`
+e `HedgedExecutionServiceInvariantTest.inv20`.
+
+**Invariante `inv.21` (anti-stale):** snapshot mais antigo que `max_snapshot_age_ms`
+(default 150s = 5× refresh) é tratado como ausente → bloqueia entradas. Sem snapshot
+após `startup_grace_ms` (default 60s) de boot → também bloqueia. Exits permanecem
+permitidos mesmo sob staleness.
+
+**Gate de risco em shadow mode:** `evaluateRiskGuards()` é aplicado mesmo em shadow
+mode — o backtest sintético reflete o gate de produção para evitar viés otimista em
+métricas de P&L teórico.
+
+### Variáveis de configuração
+
+```properties
+arbitrage.risk.min_free_margin_ratio=0.30    # threshold de bloqueio de entradas
+arbitrage.risk.warning_margin_ratio=0.30     # alerta Telegram WARNING
+arbitrage.risk.critical_margin_ratio=0.15    # alerta CRITICAL + kill-switch
+arbitrage.risk.alert_dedup_window_ms=300000  # 5 min
+arbitrage.risk.max_snapshot_age_ms=150000    # snapshot > 150s → stale (bloqueia)
+arbitrage.risk.startup_grace_ms=60000        # janela pós-boot sem snapshot
+```
+
+### Alterando a alavancagem de um par
+
+```sql
+-- Ajustar leverage de um par PERP individual (ex: 3x em ETH/USDC)
+UPDATE pair_cex_configs SET leverage = 3
+ WHERE pair_id = 'ETH/USDC' AND exchange_id = 'OKX' AND trade_type = 'PERP';
+```
+
+A próxima reinicialização propaga o valor via `setLeverage` na CEX e as validações de
+margem passam a usar o novo divisor. Pares SPOT ignoram a coluna.
+
+---
+
 ## Hardening de Funding e Sizing (Guards por Par)
 
 Além dos limites globais em `application-arbitrage.yml`, cada par pode sobrepor os seguintes

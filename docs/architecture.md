@@ -51,13 +51,76 @@ flowchart TD
     DD -->|sim| EE[checkPairTradeBalance]
     EE --> FF{balance ok?}
     FF -->|não| Z
-    FF -->|sim| GG{DEX_BUY?}
+    FF -->|sim| PMH{PerpMarginHealthCheck\ncanOpenNewPosition?}
+    PMH -->|não\nmarginRatio < 0.30| Z
+    PMH -->|sim / SPOT| GG{DEX_BUY?}
     GG -->|sim| HH[reserveUsdc]
     GG -->|não| II[Guard: re-fetch dexPrice fresco]
     HH --> II
     II --> JJ{spread ainda válido?}
     JJ -->|não| Z
     JJ -->|sim| KK([executePairHedgedTrade])
+```
+
+---
+
+## Alavancagem PERP e Observabilidade de Margem (Onda 2 — Leverage 2x)
+
+Ao operar posições PERP com leverage > 1x, o bot monitora a saúde da conta CEX
+em background via `CexAccountHealthService` e propaga o snapshot por evento Spring
+para serviços desacoplados (health check, kill-switch, métricas, alertas).
+
+```mermaid
+flowchart TD
+    SCH([@Scheduled 30s]) --> CAHS[CexAccountHealthService\nsnapshot por exchange\nequity / maintenanceMargin / marginRatio]
+    CAHS --> OKX_API[OKX /api/v5/account/balance]
+    CAHS --> BIN_API[Binance /fapi/v2/account]
+    CAHS -->|publishEvent CexAccountHealthUpdated| EB[Spring EventBus]
+
+    EB --> PMH[PerpMarginHealthCheck\ncanOpenNewPosition marginRatio ≥ 0.30\nisExitAllowed SEMPRE true]
+    EB --> MCL[MarginCriticalKillSwitchListener\ntrip quando marginRatio < 0.15]
+    EB --> MAL[MarginAlertListener\nWARNING 0.30 · CRITICAL 0.15\ndedup 5 min por exchange]
+    EB --> CAHM[CexAccountHealthMetrics\narb.cex.equity.usd\narb.cex.margin_ratio\narb.cex.free_margin_pct\narb.cex.unrealized_pnl.usd]
+
+    PMH -->|blockReason| PAE[PerpArbEngine.evaluateRiskGuards\nSKIP MARGIN_HEALTH]
+    MCL --> GKS[GlobalKillSwitch.trip\nclose-all PERPs]
+    MAL --> TG[TelegramNotifier.sendOperationalAlert]
+    CAHM --> PROM[Prometheus / Grafana]
+
+    subgraph "Startup (CexLeverageEnforcerCheck)"
+        SL[CexLeverageEnforcerCheck] --> LEV[OkxTradeClient.setLeverage\nBinanceTradeClient.setLeverage + setMarginType CROSSED]
+        LEV --> CFG[(pair_cex_configs.leverage\nV33 migration)]
+    end
+```
+
+### Invariante `inv.20` — Exits irrestritos sob margem crítica
+
+```
+PerpMarginHealthCheck:
+  marginRatio ≥ 0.30  → canOpenNewPosition() = true
+  marginRatio < 0.30  → canOpenNewPosition() = false   (SKIP[MARGIN_HEALTH])
+  qualquer marginRatio → isExitAllowed()     = true    (sempre permite unwind)
+  marginRatio == null  → canOpenNewPosition() = true   (fail-open no boot)
+```
+
+Racional: interromper exit sob margem crítica piora o delta-break (perna DEX já
+foi fechada mas CEX continua aberta), transformando uma margem baixa em perda
+realizada. O único gate válido sob margem crítica é o kill-switch, que fecha
+TUDO simultaneamente via `GlobalKillSwitch.trip()`.
+
+### Matemática de margem com leverage
+
+```
+PerpMarginService.hasAdequatePerpMargin:
+  effectiveLeverage = leverage.coerceAtLeast(1)
+  required = (tradeSize × cexAsk × bufferMultiplier) / effectiveLeverage + minCexQuoteReserve
+  return quoteBalance ≥ required
+
+CexInventoryService.hasAdequateBalance (branch PERP):
+  mesmo divisor por leverage → libera ~50% do USDT em 2x
+
+CexInventoryService.hasAdequateBalance (branch SPOT):
+  leverage IGNORADO → exige saldo físico do quote/base token
 ```
 
 ---

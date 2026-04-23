@@ -33,6 +33,7 @@ class PairConfigPersistenceAdapter(
                 productId        = cfg.productId,
                 tradeType        = cfg.tradeType.name,
                 maxFundingRatePct = cfg.maxFundingRatePct,
+                leverage         = cfg.leverage,
             )
         }.toMutableList()
 

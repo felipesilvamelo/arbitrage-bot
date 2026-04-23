@@ -172,6 +172,54 @@ class OkxTradeClient(
     }
 
     /**
+     * Lê snapshot agregado de equity, margem e PnL não realizado via `/api/v5/account/balance`
+     * (sem filtro de moeda — retorna dados agregados da conta).
+     *
+     * Padronização do `marginRatio` (Onda 2 — leverage 2x):
+     *   Usa a **mesma fórmula da Binance** — `1 - (mmr / equity)` — e ignora o campo
+     *   `mgnRatio` bruto da OKX. Motivação: OKX retorna `mgnRatio` em escala aberta
+     *   (valores > 1.0 em contas saudáveis), enquanto Binance retorna razão normalizada
+     *   0..1. Manter as duas semânticas simultaneamente tornava o threshold único
+     *   (`minFreeMarginRatio=0.30`) inconsistente entre exchanges. Agora ambas reportam
+     *   na mesma escala: `1.0 = 0% utilizado`, `0.0 = liquidação iminente`.
+     *
+     * Fail-closed: retorna `null` em qualquer erro (parse, HTTP, equity inválido).
+     */
+    override fun fetchAccountHealth(): CexAccountHealth? {
+        return try {
+            val response = get("/api/v5/account/balance")
+            val root = objectMapper.readValue(response, OkxBalanceResponse::class.java)
+            if (root.code != "0") {
+                log.warn("[CEX][HEALTH] OKX /account/balance retornou code={}", root.code)
+                return null
+            }
+            val data = root.data?.firstOrNull() ?: return null
+            val equity = data.totalEq?.toBigDecimalOrNull() ?: return null
+            val mmr = data.mmr?.toBigDecimalOrNull() ?: BigDecimal.ZERO
+            val upl = data.upl?.toBigDecimalOrNull() ?: BigDecimal.ZERO
+
+            // Fórmula unificada com Binance: marginRatio = 1 - (mmr / equity).
+            // 1.0 = zero utilização; 0.0 = liquidação iminente.
+            val marginRatio = if (equity <= BigDecimal.ZERO) BigDecimal.ZERO
+            else BigDecimal.ONE
+                .subtract(mmr.divide(equity, 8, RoundingMode.HALF_UP))
+                .max(BigDecimal.ZERO)
+                .min(BigDecimal.ONE)
+
+            CexAccountHealth(
+                exchangeId           = exchangeId(),
+                accountEquityUsd     = equity,
+                maintenanceMarginUsd = mmr,
+                marginRatio          = marginRatio,
+                unrealizedPnlUsd     = upl,
+            )
+        } catch (e: Exception) {
+            log.warn("[CEX][HEALTH] Falha ao ler saúde da conta OKX: {}", e.message)
+            null
+        }
+    }
+
+    /**
      * Consulta status de uma ordem por orderId.
      * [instId] deve ser fornecido — OKX exige o produto para consultar ordens.
      */
@@ -662,7 +710,15 @@ class OkxTradeClient(
     @JsonIgnoreProperties(ignoreUnknown = true)
     private data class OkxBalanceResponse(val code: String = "", val data: List<BalanceData>? = null) {
         @JsonIgnoreProperties(ignoreUnknown = true)
-        data class BalanceData(val details: List<CcyDetail>? = null)
+        data class BalanceData(
+            val details: List<CcyDetail>? = null,
+            /** Equity total da conta em USD (somatório de todas as moedas). */
+            val totalEq: String? = null,
+            /** Margem de manutenção total agregada em USD. */
+            val mmr: String? = null,
+            /** PnL não realizado total em USD (pode ser negativo). */
+            val upl: String? = null,
+        )
         @JsonIgnoreProperties(ignoreUnknown = true)
         data class CcyDetail(val ccy: String = "", val availBal: String? = null)
     }

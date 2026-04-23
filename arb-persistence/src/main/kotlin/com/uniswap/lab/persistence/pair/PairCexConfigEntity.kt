@@ -51,4 +51,17 @@ class PairCexConfigEntity(
      */
     @Column(name = "max_funding_rate_pct", nullable = false, precision = 10, scale = 6)
     val maxFundingRatePct: java.math.BigDecimal = java.math.BigDecimal("0.001"),
+
+    /**
+     * Alavancagem cross margin aplicada a este par na CEX.
+     *
+     * Para PERP, valores > 1 reduzem o requisito de margem local para
+     * (notional / leverage), liberando capital para o lado DEX.
+     * Default 1 mantém comportamento pré-V33 (bot assume 1x).
+     *
+     * Propagado para a exchange por [CexLeverageEnforcerCheck] no startup
+     * via `setLeverage(productId, leverage)`.
+     */
+    @Column(name = "leverage", nullable = false)
+    val leverage: Int = 1,
 )

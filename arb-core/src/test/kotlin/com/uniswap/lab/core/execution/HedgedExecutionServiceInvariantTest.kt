@@ -765,4 +765,87 @@ class HedgedExecutionServiceInvariantTest {
             .`as`("openShadowPerpCount deve refletir apenas posições PERP shadow abertas")
             .isEqualTo(3)
     }
+
+    /**
+     * Invariante 20 — Margem crítica bloqueia entradas novas mas NUNCA bloqueia exits.
+     *
+     * Contrato estrutural do [HedgedExecutionService]:
+     *  - `executePairHedgedTrade` (entrada) é gatado externamente por
+     *    [com.uniswap.lab.core.risk.PerpMarginHealthCheck.canOpenNewPosition] no
+     *    [com.uniswap.lab.engine.PerpArbEngine].
+     *  - `closeHedgePosition` (saída) **não consulta** o health check e sempre tenta
+     *    fechar a posição — a própria constituição delta-neutra exige que o unwind
+     *    aconteça mesmo sob margem crítica, pois interromper o exit agravaria o risco.
+     *
+     * O teste valida o invariante de comportamento: mesmo que a margem esteja
+     * criticamente baixa (simulado via [PerpMarginHealthCheck.canOpenNewPosition] = false),
+     * uma chamada direta a `closeHedgePosition` completa com sucesso e chama tanto DEX
+     * quanto CEX, sem qualquer gate de margem.
+     */
+    @Test
+    fun `inv20 - closeHedgePosition executa exit mesmo com margem critica`() {
+        val healthService = mockk<com.uniswap.lab.cex.CexAccountHealthService>()
+        val criticalHealth = com.uniswap.lab.cex.CexAccountHealth(
+            exchangeId           = "OKX",
+            accountEquityUsd     = java.math.BigDecimal("1000"),
+            maintenanceMarginUsd = java.math.BigDecimal("950"),
+            marginRatio          = java.math.BigDecimal("0.05"), // crítica
+            unrealizedPnlUsd     = java.math.BigDecimal.ZERO,
+            timestamp            = java.time.Instant.now(),
+        )
+        every { healthService.worstHealth() } returns criticalHealth
+        val marginCheck = com.uniswap.lab.core.risk.PerpMarginHealthCheck(
+            healthService        = healthService,
+            minFreeMarginRatio   = BigDecimal("0.30"),
+        )
+        // Invariante prévia: margem crítica realmente bloqueia entradas, mas nunca exits
+        assertThat(marginCheck.canOpenNewPosition())
+            .`as`("margem crítica DEVE bloquear novas entradas")
+            .isFalse()
+        assertThat(marginCheck.isExitAllowed())
+            .`as`("exits SEMPRE permitidos — inv.20")
+            .isTrue()
+
+        // Cenário: posição aberta já em CLOSING (pré-condição de closeHedgePosition)
+        val closingEntry = mockHedgeEntry.copy(
+            status       = HedgeStatus.CLOSING,
+            tradeType    = CexTradeType.PERP,
+            filledSize   = BigDecimal("5.0"),
+            avgFillPrice = BigDecimal("4.50"),
+            direction    = TradeDirection.DEX_SELL,
+            cexOrderId   = "entry-cex-1",
+        )
+
+        // DEX exit ok
+        every { dex.executePairTrade(any(), any(), any(), any(), any(), any()) } returns
+            ExecutionService.PairTradeResult(success = true, txHash = "0xexit", actualOutputAmount = BigDecimal("5.0"))
+
+        // CEX exit ok (taker fallback, já que não há makerExitStrategy configurado)
+        val exitCexClient = mockk<CexTradeClient>(relaxed = true)
+        every { exitCexClient.exchangeId() } returns "OKX"
+        every {
+            exitCexClient.placeMarketOrder(any(), any(), any(), any(), any(), any(), any(), any())
+        } returns mockCexOrderResult
+
+        every { cexRegistry.getBook(any(), any()) } returns null
+        // hedgeRepo é relaxed=true no setup — markClosed retorna null por default, o que
+        // simplesmente pula o save de confirmação sem afetar o fluxo de publishEvent.
+
+        val result = hedgedService.closeHedgePosition(
+            entry                = closingEntry,
+            exitDexPrice         = BigDecimal("4.48"),
+            exitCexExpectedPrice = BigDecimal("4.48"),
+            exitCexClient        = exitCexClient,
+            pair                 = mockPair,
+        )
+
+        assertThat(result.success)
+            .`as`("closeHedgePosition NUNCA é bloqueado por margem crítica — inv.20")
+            .isTrue()
+        // DEX e CEX foram ambos chamados — exit ocorreu de ponta-a-ponta.
+        verify(exactly = 1) { dex.executePairTrade(any(), any(), any(), any(), any(), any()) }
+        verify(exactly = 1) {
+            exitCexClient.placeMarketOrder(any(), any(), any(), any(), any(), any(), any(), any())
+        }
+    }
 }
