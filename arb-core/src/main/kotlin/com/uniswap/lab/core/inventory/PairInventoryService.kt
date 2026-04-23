@@ -45,7 +45,10 @@ class PairInventoryService(
         /** Spread mínimo absoluto — fallback quando tradeSizeUsd ≤ 0. */
         val MIN_SPREAD_PCT: BigDecimal = BigDecimal("0.0015")  // 0.15%
         private val WEI_PER_ETH = BigDecimal("1e18")
-        private const val ETH_BALANCE_TTL_MS = 30_000L  // 30s
+        // 120s: o WalletStateFeed escopado à wallet invalida o cache em tempo
+        // real via onMessage, portanto o TTL maior não gera staleness perceptível
+        // e corta chamadas eth_getBalance em 75% no hot-path.
+        private const val ETH_BALANCE_TTL_MS = 120_000L
     }
 
     /** Cache do saldo ETH com TTL — evita abort por timeout RPC no hot-path. */

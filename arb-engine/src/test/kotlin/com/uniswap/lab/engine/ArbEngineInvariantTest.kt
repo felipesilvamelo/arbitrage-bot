@@ -1295,18 +1295,19 @@ class ArbEngineInvariantTest {
     }
 
     // ─────────────────────────────────────────────────────────────────────────
-    // Invariante 20 — LIQUIDITY_TTL_MS é 30s (otimização de RPC)
+    // Invariante 20 — LIQUIDITY_TTL_MS é 60s (otimização de RPC)
     //
     // Liquidez em-range muda apenas quando LPs adicionam/removem posições,
-    // não a cada swap. 30s é seguro e reduz chamadas RPC em 85%.
+    // não a cada swap. 60s é seguro: o WalletStateFeed escopado invalida
+    // saldos em tempo real, e liquidez não é consumida por ticks curtos.
     // ─────────────────────────────────────────────────────────────────────────
     @Test
-    fun `LIQUIDITY_TTL_MS e 5 segundos`() {
+    fun `LIQUIDITY_TTL_MS e 60 segundos`() {
         // Constante movida para BaseArbEngine após separação PERP/SPOT (PR #54)
         val field = BaseArbEngine::class.java.getDeclaredField("LIQUIDITY_TTL_MS")
         field.isAccessible = true
         val ttl = field.getLong(null)
-        assertThat(ttl).isEqualTo(30_000L)
+        assertThat(ttl).isEqualTo(60_000L)
     }
 
     // ─────────────────────────────────────────────────────────────────────────

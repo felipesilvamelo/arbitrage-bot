@@ -130,13 +130,15 @@ abstract class BaseArbEngine(
         private val WEI_PER_ETH = BigDecimal("1e18")
         private val HUNDRED     = BigDecimal("100")
 
-        private const val LIQUIDITY_TTL_MS      = 30_000L
-        // Tempo máximo de reuso do preço DEX obtido via RPC.
-        // Pools com WebSocket stale (poucos swaps on-chain) fariam um eth_call por tick;
-        // o cache elimina chamadas redundantes em ticks consecutivos.
-        // 30s: modo degradado (sem WebSocket) não precisa de granularidade de 8s —
-        // preço on-chain só muda a cada bloco (~2s), mas o fallback é só para sizing, não execução.
-        private const val RPC_DEX_PRICE_TTL_MS = 30_000L
+        // 60s: liquidez em-range muda apenas em mint/burn de LP (eventos raros e
+        // detectáveis em ~15s via block polling). O cache anterior de 30s deixava
+        // 50% do custo em mesas, sem ganho de precisão para sizing de arbitragem.
+        private const val LIQUIDITY_TTL_MS      = 60_000L
+        // Tempo máximo de reuso do preço DEX obtido via RPC (fallback quando WebSocket
+        // stale). 60s: preço on-chain só muda a cada bloco (~2s), mas o fallback é
+        // usado apenas para sizing/guard — não para execução. O WebSocket DEX continua
+        // sendo a fonte primária em pares V4 ativos.
+        private const val RPC_DEX_PRICE_TTL_MS = 60_000L
 
         val DEFAULT_CEX_BALANCE_BUFFER = BigDecimal("1.005")
 
