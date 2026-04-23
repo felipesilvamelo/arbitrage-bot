@@ -72,7 +72,10 @@ class WalletStateFeed(
 
     private val client = OkHttpClient.Builder()
         .readTimeout(0, TimeUnit.MILLISECONDS)
-        .pingInterval(20, TimeUnit.SECONDS)
+        // 45s: evita timeout de pong observado na Chainstack (~35s) que gerava
+        // ciclos "connect → ping sem pong → reconnect" a cada ~90s, cada um
+        // disparando novo eth_subscribe e consumindo RU desnecessariamente.
+        .pingInterval(45, TimeUnit.SECONDS)
         .build()
 
     @PostConstruct
