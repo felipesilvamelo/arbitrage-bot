@@ -647,36 +647,67 @@ class BinanceTradeClient @JvmOverloads constructor(
 
     private fun signedGet(path: String, params: Map<String, String>, baseUrl: String = BASE_URL): String {
         val futures = baseUrl == FUTURES_BASE_URL
-        syncServerTime(futures)
-        val timestamp = correctedTimestamp(futures)
-        val queryWithTs = buildQueryString(
-            params + mapOf("recvWindow" to RECV_WINDOW_MS.toString(), "timestamp" to timestamp)
-        )
-        val signature = hmacHex(queryWithTs, secretKey)
-        val url = "$baseUrl$path?$queryWithTs&signature=$signature"
-        val request = Request.Builder().url(url)
-            .header("X-MBX-APIKEY", apiKey)
-            .get()
-            .build()
-        return execute(request)
+        return attemptSigned(futures) { ts ->
+            val queryWithTs = buildQueryString(
+                params + mapOf("recvWindow" to RECV_WINDOW_MS.toString(), "timestamp" to ts)
+            )
+            val signature = hmacHex(queryWithTs, secretKey)
+            Request.Builder()
+                .url("$baseUrl$path?$queryWithTs&signature=$signature")
+                .header("X-MBX-APIKEY", apiKey)
+                .get()
+                .build()
+        }
     }
 
     private fun signedPost(path: String, params: Map<String, String>, baseUrl: String = BASE_URL): String {
         val futures = baseUrl == FUTURES_BASE_URL
-        syncServerTime(futures)
-        val timestamp = correctedTimestamp(futures)
-        val queryWithTs = buildQueryString(
-            params + mapOf("recvWindow" to RECV_WINDOW_MS.toString(), "timestamp" to timestamp)
-        )
-        val signature = hmacHex(queryWithTs, secretKey)
-        val body = "$queryWithTs&signature=$signature"
         val isOrderEndpoint = path.contains("/order")
-        val request = Request.Builder()
-            .url("$baseUrl$path")
-            .header("X-MBX-APIKEY", apiKey)
-            .post(body.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
-            .build()
-        return execute(request, retryOnRateLimit = !isOrderEndpoint)
+        return attemptSigned(futures, retryOnRateLimit = !isOrderEndpoint) { ts ->
+            val queryWithTs = buildQueryString(
+                params + mapOf("recvWindow" to RECV_WINDOW_MS.toString(), "timestamp" to ts)
+            )
+            val signature = hmacHex(queryWithTs, secretKey)
+            val body = "$queryWithTs&signature=$signature"
+            Request.Builder()
+                .url("$baseUrl$path")
+                .header("X-MBX-APIKEY", apiKey)
+                .post(body.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
+                .build()
+        }
+    }
+
+    /**
+     * Executa requisição assinada com retry automático ao detectar -1021 (clock drift).
+     *
+     * WSL2 pode derivar vários segundos após suspend/wake do host Windows. Quando o offset
+     * pré-computado não cobre o drift atual, a Binance rejeita com -1021. Forçamos resync
+     * e retentamos uma única vez — se o segundo request também falhar, a exceção propaga.
+     *
+     * Para endpoints de ordem (isOrderEndpoint=true), -1021 significa que a ordem foi
+     * REJEITADA (nunca chegou ao book), portanto retentar é seguro — sem risco de duplicata.
+     */
+    private fun attemptSigned(
+        futures: Boolean,
+        retryOnRateLimit: Boolean = true,
+        buildRequest: (timestamp: String) -> Request,
+    ): String {
+        syncServerTime(futures)
+        return try {
+            execute(buildRequest(correctedTimestamp(futures)), retryOnRateLimit)
+        } catch (e: RuntimeException) {
+            if (e.message?.contains("-1021") == true) {
+                log.warn("[CEX-BINANCE] -1021 (timestamp à frente do servidor) — forçando resync e retentando")
+                forceResync(futures)
+                syncServerTime(futures)
+                execute(buildRequest(correctedTimestamp(futures)), retryOnRateLimit)
+            } else throw e
+        }
+    }
+
+    /** Expira o TTL do cluster indicado para forçar resync na próxima chamada a [syncServerTime]. */
+    private fun forceResync(futures: Boolean) {
+        if (futures) futuresLastSyncMs = 0L else spotLastSyncMs = 0L
     }
 
     private fun get(path: String): String =

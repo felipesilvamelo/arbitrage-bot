@@ -3,11 +3,11 @@ package com.uniswap.lab.cex
 import com.fasterxml.jackson.databind.ObjectMapper
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
-import okhttp3.mockwebserver.RecordedRequest
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.assertThrows
 
 /**
  * Testes invariantes do clock-sync do [BinanceTradeClient].
@@ -129,6 +129,47 @@ class BinanceTradeClientTimestampInvariantTest {
         // A requisição ao /fapi/v2/account deve ocorrer mesmo sem sync bem-sucedido.
         assertThat(health).isNotNull
         assertThat(futures.requestCount).isEqualTo(2)
+    }
+
+    // ── Invariante 5: retry automático em -1021 (timestamp ahead) ───────────
+
+    @Test
+    fun `should_retryWithResync_when_1021ErrorReceived`() {
+        val localNow = System.currentTimeMillis()
+        // sync inicial (spotOffsetMs = localNow − serverTime)
+        spot.enqueue(timeResponse(localNow))
+        // primeira tentativa da conta → -1021 (offset insuficiente após drift WSL2)
+        spot.enqueue(MockResponse().setResponseCode(400)
+            .setBody("""{"code":-1021,"msg":"Timestamp for this request was 1000ms ahead of the server's time."}"""))
+        // resync forçado — servidor 1500ms atrás do local para simular drift severo
+        spot.enqueue(timeResponse(localNow - 1_500L))
+        // segunda tentativa → sucesso
+        spot.enqueue(MockResponse().setBody(
+            """{"takerCommission":10,"balances":[{"asset":"USDT","free":"500.00"}]}"""))
+
+        val balance = client.getAccountBalance("USDT")
+
+        assertThat(balance).isEqualByComparingTo(java.math.BigDecimal("500.00"))
+        // sync + account (falhou -1021) + resync + account (ok) = 4 requests
+        assertThat(spot.requestCount).isEqualTo(4)
+    }
+
+    @Test
+    fun `should_propagateException_when_retryAlsoFails1021`() {
+        val localNow = System.currentTimeMillis()
+        spot.enqueue(timeResponse(localNow))
+        spot.enqueue(MockResponse().setResponseCode(400)
+            .setBody("""{"code":-1021,"msg":"Timestamp for this request was 1000ms ahead of the server's time."}"""))
+        spot.enqueue(timeResponse(localNow - 1_500L))
+        spot.enqueue(MockResponse().setResponseCode(400)
+            .setBody("""{"code":-1021,"msg":"Timestamp for this request was 1000ms ahead of the server's time."}"""))
+
+        org.junit.jupiter.api.assertThrows<RuntimeException> {
+            client.getAccountBalance("USDT")
+        }.also { ex ->
+            assertThat(ex.message).contains("-1021")
+        }
+        assertThat(spot.requestCount).isEqualTo(4)
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────

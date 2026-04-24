@@ -63,6 +63,12 @@ class ExitEngineService(
     private val gasPriceGwei: Double = 0.1,
     /** Kill-switch global de P&L — quando dispara, força close de PERPs. Nullable para compatibilidade. */
     private val globalKillSwitch: com.uniswap.lab.core.risk.GlobalKillSwitch? = null,
+    /**
+     * Fonte de tempo para TTL de caches internos. Injetável para permitir testes
+     * determinísticos do cache de preço DEX sem dependência de `mockkStatic(System::class)`.
+     * Em produção, delegado a [System.currentTimeMillis].
+     */
+    private val nowMillis: () -> Long = System::currentTimeMillis,
 ) {
     private val log = LoggerFactory.getLogger(ExitEngineService::class.java)
 
@@ -77,7 +83,19 @@ class ExitEngineService(
     companion object {
         private val WEI_PER_ETH = BigDecimal("1e18")
         private val GAS_UNITS   = BigDecimal("200000")
+
+        /**
+         * TTL do preço DEX cacheado por par. Alinha-se ao TTL do BaseArbEngine
+         * (RPC_DEX_PRICE_TTL_MS) e é muito maior que o tick de 5s do scheduler —
+         * sem esse cache, cada posição aberta gera 2+ eth_call por tick, o que
+         * domina o custo RPC conforme o número de posições cresce.
+         */
+        private const val DEX_PRICE_TTL_MS = 30_000L
     }
+
+    /** Cache TTL de preço DEX por pair.id — invalidado via timestamp. */
+    private val dexPriceCache =
+        java.util.concurrent.ConcurrentHashMap<String, Pair<BigDecimal, Long>>()
 
     /** Gas price em wei — prioriza leitura dinâmica do GasPriceOracle, fallback para config YAML. */
     private fun currentGasPriceWei(): BigDecimal {
@@ -491,8 +509,25 @@ class ExitEngineService(
         }
     }
 
-    /** Roteia busca de preço DEX pelo protocolo configurado no par. */
-    private fun fetchDexPrice(pair: PairConfig): BigDecimal? =
+    /**
+     * Preço DEX cacheado por [DEX_PRICE_TTL_MS] para o par informado. Entradas nulas
+     * (falhas da fonte de preço) não são cacheadas — o próximo tick tenta novamente.
+     * Visibilidade \`internal\` para permitir testes diretos do TTL sem precisar
+     * acionar o \`evaluate\` scheduler inteiro.
+     */
+    internal fun fetchDexPrice(pair: PairConfig): BigDecimal? {
+        val now    = nowMillis()
+        val cached = dexPriceCache[pair.id]
+        if (cached != null && (now - cached.second) < DEX_PRICE_TTL_MS) {
+            return cached.first
+        }
+        val fresh = fetchDexPriceUncached(pair) ?: return null
+        dexPriceCache[pair.id] = fresh to now
+        return fresh
+    }
+
+    /** Roteia busca de preço DEX pelo protocolo configurado no par — sempre on-chain. */
+    private fun fetchDexPriceUncached(pair: PairConfig): BigDecimal? =
         if (pair.dexProtocol == DexProtocol.UNISWAP_V4) poolReader.fetchDexPrice(pair)
         else dexRegistry.forPair(pair).fetchPrice(pair)
 }

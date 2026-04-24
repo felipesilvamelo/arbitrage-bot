@@ -23,6 +23,7 @@ import org.web3j.utils.Numeric
 import java.math.BigDecimal
 import java.math.BigInteger
 import java.math.RoundingMode
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Adapter DEX para o protocolo Uniswap V3 na rede Base.
@@ -64,6 +65,17 @@ class UniswapV3DexAdapter(
     private val log = LoggerFactory.getLogger(UniswapV3DexAdapter::class.java)
 
     override val protocol: DexProtocol = DexProtocol.UNISWAP_V3
+
+    /**
+     * Cache determinístico de pool addresses. A tupla (tokenA, tokenB, fee) mapeia para um
+     * endereço imutável — a factory V3 nunca substitui pools existentes. Popula-se lazy a
+     * cada primeira resolução bem-sucedida, evitando N eth_call por par em cada tick do
+     * hot-path (\`fetchPrice\` + \`fetchLiquidity\`).
+     *
+     * Chave normalizada: endereços em lowercase + ordem natural (menor token primeiro)
+     * para garantir que (USDC,LINK,3000) e (LINK,USDC,3000) compartilhem a mesma entrada.
+     */
+    private val poolAddressCache = ConcurrentHashMap<Triple<String, String, Int>, String>()
 
     companion object {
         private const val BASE_CHAIN_ID    = 8453L
@@ -214,10 +226,19 @@ class UniswapV3DexAdapter(
 
         // Polling de recibo
         val receipt = pollReceipt(txHash)
-            ?: return DexSwapResult(
-                success = false, txHash = txHash,
-                revertReason = "Timeout aguardando recibo (${receiptMaxAttempts * RECEIPT_POLL_MS / 1000}s)"
-            )
+            ?: run {
+                // Tx despachada mas não confirmou em tempo — pode ter sido minerada em paralelo.
+                // Invalida cache de ETH para releitura do saldo real no próximo ciclo.
+                wallet.invalidateEthBalanceCache(wallet.walletAddress)
+                return DexSwapResult(
+                    success = false, txHash = txHash,
+                    revertReason = "Timeout aguardando recibo (${receiptMaxAttempts * RECEIPT_POLL_MS / 1000}s)"
+                )
+            }
+
+        // Recibo obtido (sucesso ou revert) — gás foi consumido em ambos os casos.
+        // Invalida o cache de ETH para alimentar a releitura do saldo real no próximo read.
+        wallet.invalidateEthBalanceCache(wallet.walletAddress)
 
         if (receipt.status == "0x0") {
             log.error("[V3][{}] Transação reverteu on-chain. txHash={}", pair.id, txHash)
@@ -381,8 +402,15 @@ class UniswapV3DexAdapter(
     /**
      * Descobre o endereço da pool V3 via factory.getPool(tokenA, tokenB, fee).
      * Retorna null se a pool não existir (factory retorna zero address).
+     *
+     * Resultados positivos são memoizados em [poolAddressCache] — a factory V3 é
+     * determinística e imutável, portanto uma resolução bem-sucedida pode ser reusada
+     * indefinidamente. Endereços zero NÃO são cacheados, para que pools criadas
+     * futuramente sejam descobertas no próximo ciclo.
      */
     internal fun resolvePoolAddress(tokenA: String, tokenB: String, fee: Int): String? {
+        val key = cacheKey(tokenA, tokenB, fee)
+        poolAddressCache[key]?.let { return it }
         return try {
             val calldata = buildGetPoolCalldata(tokenA, tokenB, fee)
             val tx       = Transaction.createEthCallTransaction(null, factoryAddress, calldata)
@@ -392,9 +420,24 @@ class UniswapV3DexAdapter(
             if (hex.length < 64) return null
             val addrHex = hex.substring(24, 64)  // últimos 20 bytes (address = 40 hex chars)
             val address = "0x$addrHex"
-            // Endereço zero = pool não existe
-            if (address == "0x0000000000000000000000000000000000000000") null else address
+            // Endereço zero = pool não existe; NÃO cacheia para permitir redescoberta.
+            if (address == "0x0000000000000000000000000000000000000000") {
+                null
+            } else {
+                poolAddressCache[key] = address
+                address
+            }
         } catch (_: Exception) { null }
+    }
+
+    /**
+     * Normaliza a chave do cache de pool: lowercase + ordem natural dos endereços para
+     * garantir que (tokenA,tokenB,fee) e (tokenB,tokenA,fee) compartilhem a mesma entrada.
+     */
+    private fun cacheKey(tokenA: String, tokenB: String, fee: Int): Triple<String, String, Int> {
+        val a = tokenA.lowercase()
+        val b = tokenB.lowercase()
+        return if (a <= b) Triple(a, b, fee) else Triple(b, a, fee)
     }
 
     /**

@@ -63,14 +63,20 @@ class WalletManager(
         private val MIN_USDC_RESCUE_WEI = BigInteger.valueOf(1_000_000L)
 
         // ── Cache de saldo ETH por endereço ────────────────────────────────────
-        // Saldo ETH só muda após confirmação de tx on-chain (~2s/bloco na Base).
-        // 30s reduz 6× as chamadas eth_getBalance sem impactar segurança —
-        // o guard definitivo de saldo pré-trade usa o valor cacheado e é suficiente
-        // para detectar insuficiência dentro do mesmo ciclo de execução.
-        private const val ETH_BALANCE_CACHE_TTL_MS = 30_000L
-        
-        /** TTL extensivo para ERC20 (90s). Em 90s, no pior dos casos, recarrega via REST se WSS falhar. */
-        private const val ERC20_BALANCE_CACHE_TTL_MS = 90_000L
+        // 120s: ETH nativo NÃO emite eventos Transfer (WalletStateFeed só cobre ERC-20),
+        // portanto a invalidação em tempo real é feita nos recibos de tx despachadas
+        // pela própria engine — ExecutionService e UniswapV3DexAdapter chamam
+        // invalidateEthBalanceCache logo após pollReceipt (gás consumido = saldo mudou).
+        // O TTL serve apenas como teto para cenários fora do hot-path (startup checks,
+        // jobs periódicos); no hot-path, o cache é invalidado por tx.
+        private const val ETH_BALANCE_CACHE_TTL_MS = 120_000L
+
+        /**
+         * TTL estendido para ERC20 (180s). O WalletStateFeed invalida o cache
+         * via [invalidateErc20BalanceCache] a cada Transfer recebido. Em 180s,
+         * no pior caso (WSS desconectado), recarrega via REST.
+         */
+        private const val ERC20_BALANCE_CACHE_TTL_MS = 180_000L
 
         // ── Cache de allowance ─────────────────────────────────────────────────
         /**
@@ -100,8 +106,14 @@ class WalletManager(
      * Saldo ETH nativo de [address] em wei (unidade mínima).
      * Aceita qualquer endereço — útil para verificar o Router além da EOA.
      *
-     * Resultado cacheado por [ETH_BALANCE_CACHE_TTL_MS] (5 s) para reduzir chamadas RPC.
-     * Use [invalidateEthBalanceCache] para forçar refresh imediato após uma transação confirmada.
+     * Cache com TTL de [ETH_BALANCE_CACHE_TTL_MS] reduz chamadas `eth_getBalance`; a
+     * invalidação precisa (definitiva) é feita nos pontos canônicos de mudança de saldo
+     * (cada recibo de tx em [com.uniswap.lab.core.execution.ExecutionService] e no
+     * `UniswapV3DexAdapter`) via [invalidateEthBalanceCache].
+     *
+     * Em caso de falha RPC após o cache expirar, retornamos o último valor conhecido (com
+     * warn) em vez de lançar exceção — preserva o hot-path em cenários de degradação
+     * transitória do endpoint. Se não houver cache (primeiro fetch), a exceção propaga.
      */
     fun getEthBalanceRaw(address: String): BigInteger {
         val key = address.lowercase()
@@ -110,9 +122,19 @@ class WalletManager(
         if (cached != null && now - cached.timestamp < ETH_BALANCE_CACHE_TTL_MS) {
             return cached.balance
         }
-        val balance = web3j.ethGetBalance(address, DefaultBlockParameterName.LATEST).send().balance
-        ethBalanceCache[key] = BalanceCacheEntry(balance, now)
-        return balance
+        return try {
+            val balance = web3j.ethGetBalance(address, DefaultBlockParameterName.LATEST).send().balance
+            ethBalanceCache[key] = BalanceCacheEntry(balance, now)
+            balance
+        } catch (ex: Exception) {
+            if (cached != null) {
+                log.warn("[WALLET] Falha ao ler saldo ETH de {} (servindo cache stale): {}",
+                    address, ex.message)
+                cached.balance
+            } else {
+                throw ex
+            }
+        }
     }
 
     /**

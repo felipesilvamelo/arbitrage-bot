@@ -72,7 +72,10 @@ class WalletStateFeed(
 
     private val client = OkHttpClient.Builder()
         .readTimeout(0, TimeUnit.MILLISECONDS)
-        .pingInterval(20, TimeUnit.SECONDS)
+        // 45s: evita timeout de pong observado na Chainstack (~35s) que gerava
+        // ciclos "connect → ping sem pong → reconnect" a cada ~90s, cada um
+        // disparando novo eth_subscribe e consumindo RU desnecessariamente.
+        .pingInterval(45, TimeUnit.SECONDS)
         .build()
 
     @PostConstruct
@@ -109,60 +112,17 @@ class WalletStateFeed(
 
             override fun onOpen(ws: WebSocket, response: Response) {
                 reconnectAttempt.set(0)
-                // Assina todos os eventos Transfer dos tokens monitorados.
-                // O filtro por from/to = wallet é feito no handler abaixo, pois
-                // eth_subscribe não suporta filtro OR em topics de forma nativa.
-                val msg = mapper.writeValueAsString(mapOf(
-                    "id"      to 1,
-                    "jsonrpc" to "2.0",
-                    "method"  to "eth_subscribe",
-                    "params"  to listOf(
-                        "logs",
-                        mapOf(
-                            "address" to tokensToWatch.toList(),
-                            "topics"  to listOf(TRANSFER_EVENT_HASH),
-                        )
-                    )
-                ))
-                ws.send(msg)
+                val (outboundMsg, inboundMsg) = buildSubscribeMessages(paddedWallet, tokensToWatch)
+                ws.send(outboundMsg)
+                ws.send(inboundMsg)
                 log.info(
-                    "[WALLET-FEED] Conectado — assinando Transfer de {} token(s).",
-                    tokensToWatch.size,
+                    "[WALLET-FEED] Conectado — Transfer escopado à wallet={} em {} token(s).",
+                    walletManager.walletAddress, tokensToWatch.size,
                 )
             }
 
             override fun onMessage(ws: WebSocket, text: String) {
-                try {
-                    val node = mapper.readTree(text)
-
-                    // Confirmação do eth_subscribe (id=1)
-                    if (node["id"]?.asInt() == 1 && node["result"] != null) {
-                        log.info(
-                            "[WALLET-FEED] Assinado com sucesso (subscriptionId={}).",
-                            node["result"].asText(),
-                        )
-                        return
-                    }
-
-                    // Notificação de log (eth_subscription)
-                    val result = node["params"]?.get("result") ?: return
-                    val topics = result["topics"] ?: return
-                    if (topics.size() < 3) return
-
-                    val from = topics[1].asText().lowercase()
-                    val to   = topics[2].asText().lowercase()
-
-                    if (from == paddedWallet || to == paddedWallet) {
-                        val tokenAddr = result["address"]?.asText()?.lowercase() ?: return
-                        log.info(
-                            "[WALLET-FEED] Transfer detectado → invalidando cache ERC-20: {}",
-                            tokenAddr,
-                        )
-                        walletManager.invalidateErc20BalanceCache(tokenAddr, walletManager.walletAddress)
-                    }
-                } catch (ex: Exception) {
-                    log.debug("[WALLET-FEED] Frame ignorado: {}", ex.message)
-                }
+                handleFrame(text, paddedWallet)
             }
 
             override fun onClosing(ws: WebSocket, code: Int, reason: String) {
@@ -195,6 +155,83 @@ class WalletStateFeed(
             tokens.add(it.quoteToken.address.lowercase())
         }
         return tokens
+    }
+
+    /**
+     * Constrói o par de mensagens JSON-RPC (outbound/inbound) para escopar o
+     * \`eth_subscribe\` à wallet. Duas subscrições são necessárias porque o
+     * eth_subscribe não suporta filtro OR em topics. Visível para testes.
+     */
+    internal fun buildSubscribeMessages(
+        paddedWallet: String,
+        tokensToWatch: Set<String>,
+    ): Pair<String, String> {
+        val outboundMsg = mapper.writeValueAsString(mapOf(
+            "id"      to 1,
+            "jsonrpc" to "2.0",
+            "method"  to "eth_subscribe",
+            "params"  to listOf(
+                "logs",
+                mapOf(
+                    "address" to tokensToWatch.toList(),
+                    "topics"  to listOf<Any?>(TRANSFER_EVENT_HASH, paddedWallet, null),
+                )
+            )
+        ))
+        val inboundMsg = mapper.writeValueAsString(mapOf(
+            "id"      to 2,
+            "jsonrpc" to "2.0",
+            "method"  to "eth_subscribe",
+            "params"  to listOf(
+                "logs",
+                mapOf(
+                    "address" to tokensToWatch.toList(),
+                    "topics"  to listOf<Any?>(TRANSFER_EVENT_HASH, null, paddedWallet),
+                )
+            )
+        ))
+        return outboundMsg to inboundMsg
+    }
+
+    /**
+     * Processa um frame JSON-RPC recebido do WebSocket, invalidando o cache ERC-20
+     * apenas quando a Transfer envolve o [paddedWallet]. Visível para testes.
+     * Preserva o guard client-side como defesa em profundidade contra
+     * reconfiguração futura do filtro server-side.
+     */
+    internal fun handleFrame(text: String, paddedWallet: String) {
+        try {
+            val node = mapper.readTree(text)
+
+            // Confirmação das subscrições escopadas (id=1 outbound, id=2 inbound).
+            val msgId = node["id"]?.asInt()
+            if ((msgId == 1 || msgId == 2) && node["result"] != null) {
+                log.info(
+                    "[WALLET-FEED] Assinado com sucesso (id={}, subscriptionId={}).",
+                    msgId, node["result"].asText(),
+                )
+                return
+            }
+
+            // Notificação de log (eth_subscription)
+            val result = node["params"]?.get("result") ?: return
+            val topics = result["topics"] ?: return
+            if (topics.size() < 3) return
+
+            val from = topics[1].asText().lowercase()
+            val to   = topics[2].asText().lowercase()
+
+            if (from == paddedWallet || to == paddedWallet) {
+                val tokenAddr = result["address"]?.asText()?.lowercase() ?: return
+                log.info(
+                    "[WALLET-FEED] Transfer detectado → invalidando cache ERC-20: {}",
+                    tokenAddr,
+                )
+                walletManager.invalidateErc20BalanceCache(tokenAddr, walletManager.walletAddress)
+            }
+        } catch (ex: Exception) {
+            log.debug("[WALLET-FEED] Frame ignorado: {}", ex.message)
+        }
     }
 
     @PreDestroy
