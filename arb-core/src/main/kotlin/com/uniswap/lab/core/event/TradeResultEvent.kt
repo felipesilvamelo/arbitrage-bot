@@ -9,7 +9,7 @@ import java.math.BigDecimal
  * ao final de cada ciclo de hedge (sucesso, split fill ou falha).
  *
  * Carrega todas as métricas, dados de P&L e flags de alerta necessários para que
- * ouvintes assíncronos ([TradeRecorder], [ArbitrageMetrics], [TelegramNotifier],
+ * ouvintes assíncronos ([TradeRecorder], [ArbitrageMetrics], [AlertNotifier],
  * [RebalanceService]) processem os resultados sem bloquear o hot-path de execução.
  */
 enum class TradeStatus { SUCCESS, SPLIT_FILL, FAILED }

@@ -23,7 +23,7 @@ import com.uniswap.lab.domain.models.DexProtocol
 import com.uniswap.lab.core.inventory.PairInventoryService
 import com.uniswap.lab.core.inventory.SharedUsdcReserve
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
-import com.uniswap.lab.core.service.TelegramNotifier
+import com.uniswap.lab.core.service.AlertNotifier
 import com.uniswap.lab.core.service.TradingModeToggleService
 import com.uniswap.lab.core.service.TradingStateManager
 import com.uniswap.lab.domain.models.PairConfig
@@ -91,7 +91,7 @@ class PairEngineConfig(
     private val dexFeed:        UniswapDexPriceFeed,
     private val orderBookFeed:  OkxOrderBookFeed,
     private val metrics:        ArbitrageMetrics,
-    private val telegram:       TelegramNotifier,
+    private val alertNotifier: AlertNotifier,
     private val objectMapper:   ObjectMapper,
     private val wallet:         WalletManager,
     private val defaults:       ArbitrageDefaults,
@@ -349,7 +349,7 @@ class PairEngineConfig(
                         priceFeed                  = priceFeed,
                         dexFeed                    = dexFeed,
                         metrics                    = metrics,
-                        telegram                   = telegram,
+                        alertNotifier = alertNotifier,
                         objectMapper               = objectMapper,
                         maxReverts                 = maxReverts,
                         cooldownMin                = cooldownMin,
@@ -381,7 +381,7 @@ class PairEngineConfig(
                     priceFeed                  = priceFeed,
                     dexFeed                    = dexFeed,
                     metrics                    = metrics,
-                    telegram                   = telegram,
+                    alertNotifier = alertNotifier,
                     objectMapper               = objectMapper,
                     maxReverts                 = maxReverts,
                     cooldownMin                = cooldownMin,
@@ -409,7 +409,7 @@ class PairEngineConfig(
                     priceFeed                  = priceFeed,
                     dexFeed                    = dexFeed,
                     metrics                    = metrics,
-                    telegram                   = telegram,
+                    alertNotifier = alertNotifier,
                     objectMapper               = objectMapper,
                     maxReverts                 = maxReverts,
                     cooldownMin                = cooldownMin,

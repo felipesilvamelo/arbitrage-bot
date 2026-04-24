@@ -22,9 +22,14 @@ blockchain:
     router-address:  "0x2626664c2603336E57B271c5C0b26F421741e481"  # SwapRouter02 Base
     factory-address: "0x33128a8fC17869897dcE68Ed026d694621f6FDfD"  # UniswapV3Factory Base
 
-telegram:
-  bot-token: ${TELEGRAM_BOT_TOKEN:}
-  chat-id:   ${TELEGRAM_CHAT_ID:}
+alerts:
+  telegram:
+    enabled: true
+    bot-token: ${TELEGRAM_BOT_TOKEN:}
+    chat-id:   ${TELEGRAM_CHAT_ID:}
+  discord:
+    enabled: true
+    webhook-url: ${DISCORD_WEBHOOK_URL:}
 
 okx:
   api-key:    ${OKX_API_KEY:}

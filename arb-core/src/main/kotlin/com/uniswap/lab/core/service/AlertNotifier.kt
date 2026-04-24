@@ -2,7 +2,7 @@ package com.uniswap.lab.core.service
 
 import java.math.BigDecimal
 
-interface TelegramNotifier {
+interface AlertNotifier {
     fun sendTradeNotification(
         side: String,
         amount: BigDecimal,

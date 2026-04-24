@@ -84,7 +84,7 @@ flowchart TD
 
     PMH -->|blockReason| PAE[PerpArbEngine.evaluateRiskGuards\nSKIP MARGIN_HEALTH]
     MCL --> GKS[GlobalKillSwitch.trip\nclose-all PERPs]
-    MAL --> TG[TelegramNotifier.sendOperationalAlert]
+    MAL --> TG[AlertNotifier.sendOperationalAlert]
     CAHM --> PROM[Prometheus / Grafana]
 
     subgraph "Startup (CexLeverageEnforcerCheck)"

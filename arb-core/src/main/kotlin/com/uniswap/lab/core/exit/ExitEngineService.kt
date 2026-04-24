@@ -11,7 +11,7 @@ import com.uniswap.lab.core.execution.HedgeCloseResult
 import com.uniswap.lab.core.execution.HedgedExecutionService
 import com.uniswap.lab.core.execution.PoolStateReader
 import com.uniswap.lab.core.monitor.PriceFeed
-import com.uniswap.lab.core.service.TelegramNotifier
+import com.uniswap.lab.core.service.AlertNotifier
 import com.uniswap.lab.domain.hedge.HedgeEntry
 import com.uniswap.lab.domain.hedge.HedgeRepository
 import com.uniswap.lab.domain.hedge.HedgeStatus
@@ -56,7 +56,7 @@ class ExitEngineService(
     private val cexFeeProvider:     CexFeeProvider,
     private val hedgedExecution:    HedgedExecutionService,
     private val props:              ExitEngineProperties,
-    private val telegram:           TelegramNotifier,
+    private val alertNotifier: AlertNotifier,
     private val gasPriceOracle:     GasPriceOracle,
     private val priceFeed:          PriceFeed,
     @Value("\${blockchain.gas-price-gwei:0.1}")
@@ -161,7 +161,7 @@ class ExitEngineService(
                     stale.pair, stale.id.value, reverts,
                 )
                 hedgeRepo.save(stale.copy(status = HedgeStatus.ORPHAN))
-                telegram.sendTradeNotification(
+                alertNotifier.sendTradeNotification(
                     side     = "STALE_CLOSING_ORPHAN[${stale.pair}]",
                     amount   = stale.sizeBase,
                     deltaUsd = BigDecimal.ZERO,
@@ -430,6 +430,15 @@ class ExitEngineService(
                 // Evita drift permanente do contador que pausaria engines indefinidamente.
                 hedgedExecution.decrementShadowPerpCount()
                 hedgeRepo.save(closed.copy(exitCexFeeUsd = exitCexFeeEst))
+                
+                // Notifica simulação de fechamento no canal de alertas
+                alertNotifier.sendTradeNotification(
+                    side     = "POSITION_CLOSED_SHADOW[${entry.pair}]",
+                    amount   = entry.sizeBase,
+                    deltaUsd = shadowPnl,
+                    totalUsd = BigDecimal.ZERO, // Opcional no fechamento
+                    txHash   = "SHADOW_MODE",
+                )
             } else {
                 log.warn(
                     "[SHADOW-EXIT][{}] markClosed retornou null para id={} — posição já fechada " +
@@ -498,7 +507,7 @@ class ExitEngineService(
                 netPnlUsd      = finalNetPnl,
             )
 
-            telegram.sendTradeNotification(
+            alertNotifier.sendTradeNotification(
                 side     = "POSITION_CLOSED[${entry.pair}/$reason]",
                 amount   = (entry.filledSize ?: entry.sizeBase)
                     .multiply(exitDexPrice).setScale(2, RoundingMode.HALF_UP),

@@ -19,7 +19,7 @@ import com.uniswap.lab.core.inventory.PairInventoryService
 import com.uniswap.lab.cex.CexInventoryService
 import com.uniswap.lab.cex.CexRouter
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
-import com.uniswap.lab.core.service.TelegramNotifier
+import com.uniswap.lab.core.service.AlertNotifier
 import com.uniswap.lab.domain.models.CexTradeType
 import com.uniswap.lab.domain.models.PairConfig
 import com.uniswap.lab.domain.models.TradeContext
@@ -69,7 +69,7 @@ abstract class BaseArbEngine(
     protected val priceFeed:     OkxPriceFeed,
     private val dexFeed:         UniswapDexPriceFeed,
     private val metrics:         ArbitrageMetrics,
-    private val telegram:        TelegramNotifier,
+    private val alertNotifier: AlertNotifier,
     private val objectMapper:    ObjectMapper,
     private val maxReverts:              Int        = 5,
     private val cooldownMin:             Long       = 5L,
@@ -732,6 +732,16 @@ abstract class BaseArbEngine(
             )
             metrics.recordShadowOpportunity(pair.id)
             lastTradeTime = System.currentTimeMillis()
+            
+            // Notificação do simulador (Shadow Mode)
+            alertNotifier.sendTradeNotification(
+                side     = "SHADOW_HEDGE_SUCCESS[${pair.id}/${side}]",
+                amount   = effectiveTradeSizeBase,
+                deltaUsd = expectedMetrics.netProfitUsd.toBigDecimal(),
+                totalUsd = BigDecimal.ZERO,
+                txHash   = "SHADOW_MODE",
+            )
+            
             return
         }
 
@@ -865,7 +875,7 @@ abstract class BaseArbEngine(
                     val gainPct = if (totalUsd > BigDecimal.ZERO)
                         equityDelta.divide(totalUsd, 6, RoundingMode.HALF_UP).multiply(HUNDRED)
                     else BigDecimal.ZERO
-                    telegram.sendTradeNotification(
+                    alertNotifier.sendTradeNotification(
                         side     = "${side}[${pair.id}]",
                         amount   = effectiveTradeSizeBase,
                         deltaUsd = equityDelta,
@@ -876,7 +886,7 @@ abstract class BaseArbEngine(
                 hedgeResult.splitFill -> {
                     log.warn("[{}] Split fill — posição marcada ORPHAN. Intervenção manual necessária.",
                         pair.id)
-                    telegram.sendTradeNotification(
+                    alertNotifier.sendTradeNotification(
                         side     = "SPLIT_FILL[${pair.id}]",
                         amount   = effectiveTradeSizeBase,
                         deltaUsd = BigDecimal.ZERO,

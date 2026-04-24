@@ -15,7 +15,7 @@ import com.uniswap.lab.core.inventory.PairInventoryService
 import com.uniswap.lab.core.inventory.SharedUsdcReserve
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
 import com.uniswap.lab.core.monitor.PriceFeed
-import com.uniswap.lab.core.service.TelegramNotifier
+import com.uniswap.lab.core.service.AlertNotifier
 import com.uniswap.lab.cex.CexFundingRateService
 import com.uniswap.lab.domain.models.CexExchangeConfig
 import com.uniswap.lab.domain.models.CexTradeType
@@ -43,7 +43,7 @@ class ArbEngineInvariantTest {
     private val dexFeed        = mockk<UniswapDexPriceFeed>(relaxed = true)
     private val cexRegistry    = mockk<CexClientRegistry>(relaxed = true)
     private val metrics        = mockk<ArbitrageMetrics>(relaxed = true)
-    private val telegram       = mockk<TelegramNotifier>(relaxed = true)
+    private val alertNotifier = mockk<AlertNotifier>(relaxed = true)
     private val objectMapper   = ObjectMapper()
     private val cex            = mockk<CexTradeClient>(relaxed = true)
     private val cexFeeProvider = mockk<CexFeeProvider>(relaxed = true)
@@ -102,7 +102,7 @@ class ArbEngineInvariantTest {
             priceFeed               = priceFeed,
             dexFeed                 = dexFeed,
             metrics                 = metrics,
-            telegram                = telegram,
+            alertNotifier = alertNotifier,
             objectMapper            = objectMapper,
             cexFeeProvider          = cexFeeProvider,
             cexRegistry             = cexRegistry,
@@ -598,7 +598,7 @@ class ArbEngineInvariantTest {
             priceFeed               = priceFeed,
             dexFeed                 = dexFeed,
             metrics                 = metrics,
-            telegram                = telegram,
+            alertNotifier = alertNotifier,
             objectMapper            = objectMapper,
             cexFeeProvider          = cexFeeProvider,
             cexRegistry             = cexRegistry,
@@ -689,7 +689,7 @@ class ArbEngineInvariantTest {
                 priceFeed               = priceFeed,
                 dexFeed                 = dexFeed,
                 metrics                 = metrics,
-                telegram                = telegram,
+                alertNotifier = alertNotifier,
                 objectMapper            = objectMapper,
                 cexFeeProvider          = cexFeeProvider,
                 cexRegistry             = cexRegistry,
@@ -770,7 +770,7 @@ class ArbEngineInvariantTest {
             priceFeed               = priceFeed,
             dexFeed                 = dexFeed,
             metrics                 = metrics,
-            telegram                = telegram,
+            alertNotifier = alertNotifier,
             objectMapper            = objectMapper,
             cexFeeProvider          = cexFeeProvider,
             cexRegistry             = cexRegistry,
@@ -948,7 +948,7 @@ class ArbEngineInvariantTest {
             priceFeed                  = priceFeed,
             dexFeed                    = dexFeed,
             metrics                    = metrics,
-            telegram                   = telegram,
+            alertNotifier = alertNotifier,
             objectMapper               = objectMapper,
             cexFeeProvider             = cexFeeProvider,
             cexRegistry                = cexRegistry,
@@ -1025,7 +1025,7 @@ class ArbEngineInvariantTest {
             priceFeed                  = priceFeed,
             dexFeed                    = dexFeed,
             metrics                    = metrics,
-            telegram                   = telegram,
+            alertNotifier = alertNotifier,
             objectMapper               = objectMapper,
             cexFeeProvider             = cexFeeProvider,
             cexRegistry                = cexRegistry,
@@ -1127,7 +1127,7 @@ class ArbEngineInvariantTest {
             priceFeed               = priceFeed,
             dexFeed                 = dexFeed,
             metrics                 = metrics,
-            telegram                = telegram,
+            alertNotifier = alertNotifier,
             objectMapper            = objectMapper,
             cexFeeProvider          = cexFeeProvider,
             cexRegistry             = cexRegistry,
@@ -1188,7 +1188,7 @@ class ArbEngineInvariantTest {
             priceFeed                  = priceFeed,
             dexFeed                    = dexFeed,
             metrics                    = metrics,
-            telegram                   = telegram,
+            alertNotifier = alertNotifier,
             objectMapper               = objectMapper,
             cexFeeProvider             = cexFeeProvider,
             cexRegistry                = cexRegistry,
@@ -1258,7 +1258,7 @@ class ArbEngineInvariantTest {
             priceFeed                  = priceFeed,
             dexFeed                    = dexFeed,
             metrics                    = metrics,
-            telegram                   = telegram,
+            alertNotifier = alertNotifier,
             objectMapper               = objectMapper,
             cexFeeProvider             = cexFeeProvider,
             cexRegistry                = cexRegistry,

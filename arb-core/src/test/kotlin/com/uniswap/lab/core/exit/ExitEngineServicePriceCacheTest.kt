@@ -9,7 +9,7 @@ import com.uniswap.lab.core.execution.DexAdapterRegistry
 import com.uniswap.lab.core.execution.HedgedExecutionService
 import com.uniswap.lab.core.execution.PoolStateReader
 import com.uniswap.lab.core.monitor.PriceFeed
-import com.uniswap.lab.core.service.TelegramNotifier
+import com.uniswap.lab.core.service.AlertNotifier
 import com.uniswap.lab.domain.dex.DexSwapPort
 import com.uniswap.lab.domain.hedge.HedgeRepository
 import com.uniswap.lab.domain.models.DexProtocol
@@ -42,7 +42,7 @@ class ExitEngineServicePriceCacheTest {
     private val cexRegistry    = mockk<CexClientRegistry>(relaxed = true)
     private val cexFeeProvider = mockk<CexFeeProvider>(relaxed = true)
     private val hedgedExec     = mockk<HedgedExecutionService>(relaxed = true)
-    private val telegram       = mockk<TelegramNotifier>(relaxed = true)
+    private val alertNotifier = mockk<AlertNotifier>(relaxed = true)
     private val gasPriceOracle = mockk<GasPriceOracle>(relaxed = true)
     private val priceFeed      = mockk<PriceFeed>(relaxed = true)
 
@@ -84,7 +84,7 @@ class ExitEngineServicePriceCacheTest {
             cexFeeProvider     = cexFeeProvider,
             hedgedExecution    = hedgedExec,
             props              = props,
-            telegram           = telegram,
+            alertNotifier = alertNotifier,
             gasPriceOracle     = gasPriceOracle,
             priceFeed          = priceFeed,
             nowMillis          = clock,
