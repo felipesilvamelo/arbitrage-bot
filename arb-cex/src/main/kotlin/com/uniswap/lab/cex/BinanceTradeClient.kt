@@ -274,24 +274,25 @@ class BinanceTradeClient @JvmOverloads constructor(
             val root = objectMapper.readValue(response, Array<BinancePositionRiskResponse>::class.java)
             val now = System.currentTimeMillis()
             
-            root.filter { it.positionAmt != null && it.positionAmt.toBigDecimal().compareTo(BigDecimal.ZERO) != 0 }
-                .map {
-                    val sym = it.symbol ?: ""
-                    com.uniswap.lab.domain.models.CexPositionRisk(
-                        id = "${exchangeId()}_$sym",
-                        exchangeId = exchangeId(),
-                        symbol = sym,
-                        positionAmt = it.positionAmt?.toBigDecimalOrNull() ?: BigDecimal.ZERO,
-                        entryPrice = it.entryPrice?.toBigDecimalOrNull() ?: BigDecimal.ZERO,
-                        markPrice = it.markPrice?.toBigDecimalOrNull() ?: BigDecimal.ZERO,
-                        liquidationPrice = it.liquidationPrice?.toBigDecimalOrNull() ?: BigDecimal.ZERO,
-                        unRealizedProfit = it.unRealizedProfit?.toBigDecimalOrNull() ?: BigDecimal.ZERO,
-                        leverage = it.leverage?.toIntOrNull() ?: 1,
-                        isolatedMargin = it.isolatedMargin?.toBigDecimalOrNull() ?: BigDecimal.ZERO,
-                        marginType = it.marginType ?: "cross",
-                        updateTime = it.updateTime ?: now
-                    )
-                }
+            root.mapNotNull { row ->
+                val sym = row.symbol ?: return@mapNotNull null
+                val amt = row.positionAmt?.toBigDecimalOrNull() ?: return@mapNotNull null
+                if (amt.signum() == 0) return@mapNotNull null
+                com.uniswap.lab.domain.models.CexPositionRisk(
+                    id               = "${exchangeId()}_$sym",
+                    exchangeId       = exchangeId(),
+                    symbol           = sym,
+                    positionAmt      = amt,
+                    entryPrice       = row.entryPrice?.toBigDecimalOrNull()       ?: BigDecimal.ZERO,
+                    markPrice        = row.markPrice?.toBigDecimalOrNull()        ?: BigDecimal.ZERO,
+                    liquidationPrice = row.liquidationPrice?.toBigDecimalOrNull() ?: BigDecimal.ZERO,
+                    unRealizedProfit = row.unRealizedProfit?.toBigDecimalOrNull() ?: BigDecimal.ZERO,
+                    leverage         = row.leverage?.toIntOrNull() ?: 1,
+                    isolatedMargin   = row.isolatedMargin?.toBigDecimalOrNull()   ?: BigDecimal.ZERO,
+                    marginType       = row.marginType ?: "cross",
+                    updateTime       = row.updateTime ?: now,
+                )
+            }
         } catch (e: Exception) {
             log.warn("[CEX-BINANCE] Falha ao ler positionRisk da Binance: {}", e.message)
             emptyList()

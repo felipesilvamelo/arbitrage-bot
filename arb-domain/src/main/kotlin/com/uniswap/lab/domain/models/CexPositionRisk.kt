@@ -3,10 +3,13 @@ package com.uniswap.lab.domain.models
 import java.math.BigDecimal
 
 /**
- * Representa o risco de uma posição em aberto na CEX (ex: Binance Futures).
+ * Representa o risco de uma posição em aberto na CEX (ex: Binance Futures, OKX Swap).
+ *
+ * Value object imutável — seguindo CLAUDE.md §3, data classes de domínio usam
+ * apenas `val`. Enriquecimento (ex: matchedHedgeId) deve ser feito via [copy].
  */
 data class CexPositionRisk(
-    val id: String, // format: exchangeId_symbol
+    val id: String, // formato: exchangeId_symbol
     val exchangeId: String,
     val symbol: String,
     val positionAmt: BigDecimal,
@@ -18,5 +21,5 @@ data class CexPositionRisk(
     val isolatedMargin: BigDecimal,
     val marginType: String,
     val updateTime: Long,
-    var matchedHedgeId: String? = null
+    val matchedHedgeId: String? = null,
 )
