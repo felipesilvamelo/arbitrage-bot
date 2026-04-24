@@ -23,21 +23,34 @@ import javax.crypto.spec.SecretKeySpec
  * Usado como CEX alternativa para pares com [PairConfig.cexSecondaryExchange] = "BINANCE".
  * Exemplo: UNI/USDC → UNIUSDT na Binance (book mais profundo que OKX).
  */
-class BinanceTradeClient(
+class BinanceTradeClient @JvmOverloads constructor(
     private val apiKey:    String,
     private val secretKey: String,
     private val objectMapper: ObjectMapper,
+    private val spotBaseUrl:    String = "https://api.binance.com",
+    private val futuresBaseUrl: String = "https://fapi.binance.com",
 ) : CexTradeClient {
+
+    /** Alias interno para preservar semântica original do código. */
+    private val BASE_URL get() = spotBaseUrl
+    private val FUTURES_BASE_URL get() = futuresBaseUrl
 
     override fun exchangeId(): String = "BINANCE"
 
     private val log = LoggerFactory.getLogger(BinanceTradeClient::class.java)
 
     companion object {
-        private const val BASE_URL       = "https://api.binance.com"
-        private const val FUTURES_BASE_URL = "https://fapi.binance.com"
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         private val TERMINAL_STATUSES = setOf("FILLED", "CANCELED", "REJECTED", "EXPIRED")
+
+        /**
+         * TTL de resync do clock. WSL2 pode derivar ~1s em poucos minutos após suspend/wake,
+         * e TTL longo amplia a janela para cair no -1021 ("Timestamp ahead of server time").
+         */
+        private const val TIME_SYNC_TTL_MS = 60_000L
+
+        /** recvWindow (ms) enviado em toda requisição assinada — colchão sobre o offset. */
+        private const val RECV_WINDOW_MS = 5_000L
     }
 
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
@@ -47,35 +60,64 @@ class BinanceTradeClient(
         .build()
 
     /**
-     * Delta entre o clock local e o servidor da Binance (em ms).
-     * Calculado uma vez no startup e re-sincronizado a cada 10 minutos.
-     * Resolve o erro -1021 ("Timestamp ahead of server time") comum no WSL2.
+     * Delta entre o clock local e os servidores da Binance, em ms.
+     *
+     * SPOT (`api.binance.com`) e FUTURES (`fapi.binance.com`) rodam em clusters distintos
+     * com clocks independentes — diferenças de 500–1500ms são comuns. Mantemos um offset
+     * por cluster para evitar -1021 em endpoints `/fapi/...` quando o sync foi feito contra SPOT.
+     *
+     * Resync controlado por [TIME_SYNC_TTL_MS] para limitar o drift acumulado.
      */
-    @Volatile private var serverTimeOffsetMs: Long = 0L
-    @Volatile private var lastTimeSyncMs: Long = 0L
+    @Volatile private var spotOffsetMs: Long = 0L
+    @Volatile private var spotLastSyncMs: Long = 0L
+    @Volatile private var futuresOffsetMs: Long = 0L
+    @Volatile private var futuresLastSyncMs: Long = 0L
 
     /**
-     * Sincroniza o offset de tempo com o servidor da Binance.
-     * Consulta /api/v3/time e calcula delta = serverTime - localTime.
-     * Idempotente — re-sincroniza apenas se o TTL de 10 minutos expirou.
+     * Sincroniza o offset de tempo com o servidor da Binance do cluster indicado.
+     *
+     * Usa medição NTP-style: considera o RTT para estimar o instante local simétrico
+     * em que o servidor mediu o tempo, evitando atribuir o RTT inteiro ao offset.
+     *
+     * Idempotente — re-sincroniza apenas se o TTL expirou.
+     *
+     * @param futures true para consultar `/fapi/v1/time`; false para `/api/v3/time` (SPOT).
      */
-    fun syncServerTime() {
+    fun syncServerTime(futures: Boolean = false) {
         val now = System.currentTimeMillis()
-        if (now - lastTimeSyncMs < 600_000L) return
+        val lastSync = if (futures) futuresLastSyncMs else spotLastSyncMs
+        if (now - lastSync < TIME_SYNC_TTL_MS) return
+        val url = if (futures) "$FUTURES_BASE_URL/fapi/v1/time" else "$BASE_URL/api/v3/time"
         try {
-            val response = execute(Request.Builder().url("$BASE_URL/api/v3/time").get().build())
-            val root = objectMapper.readTree(response)
-            val serverTime = root.get("serverTime")?.asLong() ?: return
-            serverTimeOffsetMs = serverTime - System.currentTimeMillis()
-            lastTimeSyncMs = System.currentTimeMillis()
-            log.info("[CEX-BINANCE] Clock sincronizado — offset={}ms (local vs. Binance)", serverTimeOffsetMs)
+            val t0 = System.currentTimeMillis()
+            val response = execute(Request.Builder().url(url).get().build())
+            val t1 = System.currentTimeMillis()
+            val serverTime = objectMapper.readTree(response).get("serverTime")?.asLong() ?: return
+            val rtt = t1 - t0
+            val localMid = t0 + rtt / 2
+            val offset = serverTime - localMid
+            if (futures) {
+                futuresOffsetMs = offset
+                futuresLastSyncMs = t1
+            } else {
+                spotOffsetMs = offset
+                spotLastSyncMs = t1
+            }
+            log.info(
+                "[CEX-BINANCE] Clock {} sincronizado — offset={}ms rtt={}ms",
+                if (futures) "FUTURES" else "SPOT", offset, rtt,
+            )
         } catch (e: Exception) {
-            log.warn("[CEX-BINANCE] Falha ao sincronizar clock com Binance: {}", e.message)
+            log.warn(
+                "[CEX-BINANCE] Falha ao sincronizar clock {} com Binance: {}",
+                if (futures) "FUTURES" else "SPOT", e.message,
+            )
         }
     }
 
-    /** Retorna o timestamp corrigido pelo offset do servidor Binance. */
-    private fun correctedTimestamp(): String = (System.currentTimeMillis() + serverTimeOffsetMs).toString()
+    /** Retorna o timestamp corrigido pelo offset do cluster (SPOT ou FUTURES). */
+    private fun correctedTimestamp(futures: Boolean = false): String =
+        (System.currentTimeMillis() + if (futures) futuresOffsetMs else spotOffsetMs).toString()
 
     // ─── Public API ───────────────────────────────────────────────────────────
 
@@ -354,13 +396,15 @@ class BinanceTradeClient(
      */
     override fun cancelOrderWithSymbol(orderId: String, productId: String): Boolean {
         return try {
-            syncServerTime()
             val isFutures = futuresSymbols.contains(productId.uppercase())
+            syncServerTime(isFutures)
             val baseUrl = if (isFutures) FUTURES_BASE_URL else BASE_URL
             val path = if (isFutures) "/fapi/v1/order" else "/api/v3/order"
             val params = mapOf("symbol" to productId, "orderId" to orderId)
-            val timestamp = correctedTimestamp()
-            val queryWithTs = buildQueryString(params + mapOf("timestamp" to timestamp))
+            val timestamp = correctedTimestamp(isFutures)
+            val queryWithTs = buildQueryString(
+                params + mapOf("recvWindow" to RECV_WINDOW_MS.toString(), "timestamp" to timestamp)
+            )
             val signature = hmacHex(queryWithTs, secretKey)
             val url = "$baseUrl$path?$queryWithTs&signature=$signature"
             val request = Request.Builder().url(url)
@@ -484,7 +528,6 @@ class BinanceTradeClient(
      * Idempotente: retorna true se já configurado ou se configuração teve sucesso.
      */
     fun ensureHedgeMode(): Boolean {
-        syncServerTime()
         return try {
             val response = signedPost("/fapi/v1/positionSide/dual", mapOf("dualSidePosition" to "true"), baseUrl = FUTURES_BASE_URL)
             log.info("[CEX-BINANCE] Hedge mode (dualSidePosition=true) configurado: {}", response)
@@ -603,9 +646,12 @@ class BinanceTradeClient(
     }
 
     private fun signedGet(path: String, params: Map<String, String>, baseUrl: String = BASE_URL): String {
-        syncServerTime()
-        val timestamp = correctedTimestamp()
-        val queryWithTs = buildQueryString(params + mapOf("timestamp" to timestamp))
+        val futures = baseUrl == FUTURES_BASE_URL
+        syncServerTime(futures)
+        val timestamp = correctedTimestamp(futures)
+        val queryWithTs = buildQueryString(
+            params + mapOf("recvWindow" to RECV_WINDOW_MS.toString(), "timestamp" to timestamp)
+        )
         val signature = hmacHex(queryWithTs, secretKey)
         val url = "$baseUrl$path?$queryWithTs&signature=$signature"
         val request = Request.Builder().url(url)
@@ -616,9 +662,12 @@ class BinanceTradeClient(
     }
 
     private fun signedPost(path: String, params: Map<String, String>, baseUrl: String = BASE_URL): String {
-        syncServerTime()
-        val timestamp = correctedTimestamp()
-        val queryWithTs = buildQueryString(params + mapOf("timestamp" to timestamp))
+        val futures = baseUrl == FUTURES_BASE_URL
+        syncServerTime(futures)
+        val timestamp = correctedTimestamp(futures)
+        val queryWithTs = buildQueryString(
+            params + mapOf("recvWindow" to RECV_WINDOW_MS.toString(), "timestamp" to timestamp)
+        )
         val signature = hmacHex(queryWithTs, secretKey)
         val body = "$queryWithTs&signature=$signature"
         val isOrderEndpoint = path.contains("/order")
