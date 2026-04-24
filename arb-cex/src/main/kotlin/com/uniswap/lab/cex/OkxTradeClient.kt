@@ -220,6 +220,56 @@ class OkxTradeClient(
     }
 
     /**
+     * Busca posições abertas em contratos SWAP (perps) via `/api/v5/account/positions`.
+     *
+     * Retorna apenas linhas com `pos != 0` (OKX inclui linhas zeradas no response).
+     * `pos` é quantidade de contratos — convertida para quantidade base multiplicando
+     * por `ctVal` (contract value). [leverage] vem como string; default 1.
+     *
+     * Fail-closed: qualquer erro retorna lista vazia (chamador usa circuit breaker).
+     */
+    override fun fetchOpenPositions(): List<com.uniswap.lab.domain.models.CexPositionRisk> {
+        return try {
+            val response = get("/api/v5/account/positions?instType=SWAP")
+            val root = objectMapper.readValue(response, OkxPositionsResponse::class.java)
+            if (root.code != "0") {
+                log.warn("[CEX][OKX] /account/positions retornou code={} msg={}", root.code, root.msg)
+                return emptyList()
+            }
+            val now = System.currentTimeMillis()
+            val data = root.data ?: return emptyList()
+
+            data.mapNotNull { row ->
+                val instId = row.instId ?: return@mapNotNull null
+                val contracts = row.pos?.toBigDecimalOrNull() ?: return@mapNotNull null
+                if (contracts.signum() == 0) return@mapNotNull null
+
+                // Converte contratos → quantidade base (ETH, BTC, etc) usando ctVal.
+                val ctVal = try { getOrRefreshCtVal(instId) } catch (_: Exception) { BigDecimal.ONE }
+                val positionAmtBase = contracts.multiply(ctVal)
+
+                com.uniswap.lab.domain.models.CexPositionRisk(
+                    id               = "${exchangeId()}_$instId",
+                    exchangeId       = exchangeId(),
+                    symbol           = instId,
+                    positionAmt      = positionAmtBase,
+                    entryPrice       = row.avgPx?.toBigDecimalOrNull()  ?: BigDecimal.ZERO,
+                    markPrice        = row.markPx?.toBigDecimalOrNull() ?: BigDecimal.ZERO,
+                    liquidationPrice = row.liqPx?.toBigDecimalOrNull()  ?: BigDecimal.ZERO,
+                    unRealizedProfit = row.upl?.toBigDecimalOrNull()    ?: BigDecimal.ZERO,
+                    leverage         = row.lever?.toBigDecimalOrNull()?.toInt() ?: 1,
+                    isolatedMargin   = row.imr?.toBigDecimalOrNull()    ?: BigDecimal.ZERO,
+                    marginType       = row.mgnMode ?: "cross",
+                    updateTime       = row.uTime?.toLongOrNull() ?: now,
+                )
+            }
+        } catch (e: Exception) {
+            log.warn("[CEX][OKX] Falha ao ler posições abertas: {}", e.message)
+            emptyList()
+        }
+    }
+
+    /**
      * Consulta status de uma ordem por orderId.
      * [instId] deve ser fornecido — OKX exige o produto para consultar ordens.
      */
@@ -770,6 +820,37 @@ class OkxTradeClient(
             val ctMult:  String? = null,
             val lotSz:   String? = null,
             val minSz:   String? = null,
+        )
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private data class OkxPositionsResponse(
+        val code: String = "",
+        val msg:  String = "",
+        val data: List<PositionData>? = null,
+    ) {
+        @JsonIgnoreProperties(ignoreUnknown = true)
+        data class PositionData(
+            /** Produto (ex: ETH-USDT-SWAP). */
+            val instId:  String? = null,
+            /** Modo de margem: "cross" ou "isolated". */
+            val mgnMode: String? = null,
+            /** Quantidade de contratos (pode ser negativa para short). */
+            val pos:     String? = null,
+            /** Preço médio de entrada. */
+            val avgPx:   String? = null,
+            /** Preço de marcação (mark). */
+            val markPx:  String? = null,
+            /** Preço estimado de liquidação. */
+            val liqPx:   String? = null,
+            /** PnL não realizado (em quote, geralmente USDT). */
+            val upl:     String? = null,
+            /** Alavancagem. */
+            val lever:   String? = null,
+            /** Margem isolada requerida. */
+            val imr:     String? = null,
+            /** Last update time em ms (string). */
+            val uTime:   String? = null,
         )
     }
 
