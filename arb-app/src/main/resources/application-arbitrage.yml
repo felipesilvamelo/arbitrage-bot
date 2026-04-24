@@ -46,6 +46,15 @@ arbitrage:
 
   cex-position-sync:
     enabled: true
+    interval-ms: 5000
+
+  perp-position-monitor:
+    enabled: true
+    interval-ms: 15000
+    min-liq-buffer-warning-pct: 0.20
+    min-liq-buffer-critical-pct: 0.10
+    alert-throttle-ms: 900000
+    snapshot-retention-days: 14
 
   exit:
     enabled: true
