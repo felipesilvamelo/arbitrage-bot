@@ -268,6 +268,37 @@ class BinanceTradeClient @JvmOverloads constructor(
         }
     }
 
+    override fun fetchOpenPositions(): List<com.uniswap.lab.domain.models.CexPositionRisk> {
+        return try {
+            val response = signedGet("/fapi/v2/positionRisk", emptyMap(), baseUrl = FUTURES_BASE_URL)
+            val root = objectMapper.readValue(response, Array<BinancePositionRiskResponse>::class.java)
+            val now = System.currentTimeMillis()
+            
+            root.filter { it.positionAmt != null && it.positionAmt.toBigDecimal().compareTo(BigDecimal.ZERO) != 0 }
+                .map {
+                    val sym = it.symbol ?: ""
+                    com.uniswap.lab.domain.models.CexPositionRisk(
+                        id = "${exchangeId()}_$sym",
+                        exchangeId = exchangeId(),
+                        symbol = sym,
+                        positionAmt = it.positionAmt?.toBigDecimalOrNull() ?: BigDecimal.ZERO,
+                        entryPrice = it.entryPrice?.toBigDecimalOrNull() ?: BigDecimal.ZERO,
+                        markPrice = it.markPrice?.toBigDecimalOrNull() ?: BigDecimal.ZERO,
+                        liquidationPrice = it.liquidationPrice?.toBigDecimalOrNull() ?: BigDecimal.ZERO,
+                        unRealizedProfit = it.unRealizedProfit?.toBigDecimalOrNull() ?: BigDecimal.ZERO,
+                        leverage = it.leverage?.toIntOrNull() ?: 1,
+                        isolatedMargin = it.isolatedMargin?.toBigDecimalOrNull() ?: BigDecimal.ZERO,
+                        marginType = it.marginType ?: "cross",
+                        updateTime = it.updateTime ?: now
+                    )
+                }
+        } catch (e: Exception) {
+            log.warn("[CEX-BINANCE] Falha ao ler positionRisk da Binance: {}", e.message)
+            emptyList()
+        }
+    }
+
+
     override fun getOrder(orderId: String, instId: String): CexOrderStatus {
         val params = mapOf("symbol" to instId, "orderId" to orderId)
         val response = signedGet("/api/v3/order", params)
@@ -852,5 +883,19 @@ class BinanceTradeClient @JvmOverloads constructor(
     private data class BinanceFundingRateEntry(
         /** Taxa de financiamento por período de 8h (ex: "0.00015000"). */
         val fundingRate: String? = null,
+    )
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private data class BinancePositionRiskResponse(
+        val symbol: String? = null,
+        val positionAmt: String? = null,
+        val entryPrice: String? = null,
+        val markPrice: String? = null,
+        val unRealizedProfit: String? = null,
+        val liquidationPrice: String? = null,
+        val leverage: String? = null,
+        val isolatedMargin: String? = null,
+        val marginType: String? = null,
+        val updateTime: Long? = null
     )
 }

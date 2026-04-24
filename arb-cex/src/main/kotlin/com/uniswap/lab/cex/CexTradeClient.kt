@@ -129,4 +129,10 @@ interface CexTradeClient {
      * NUNCA chamar no hot-path — apenas em background via @Scheduled.
      */
     fun fetchAccountHealth(): CexAccountHealth? = null
+
+    /**
+     * Busca todas as posições em aberto na exchange (com PnL não realizado, preços de liquidação, etc).
+     * Opcionalmente pode ser filtrado por produto (se a exchange exigir), senão retorna de todos.
+     */
+    fun fetchOpenPositions(): List<com.uniswap.lab.domain.models.CexPositionRisk> = emptyList()
 }

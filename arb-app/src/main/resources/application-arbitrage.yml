@@ -44,6 +44,9 @@ arbitrage:
       spot_enabled: false
       perp_enabled: true
 
+  cex-position-sync:
+    enabled: true
+
   exit:
     enabled: true
     time-based-timeouts-enabled: false
