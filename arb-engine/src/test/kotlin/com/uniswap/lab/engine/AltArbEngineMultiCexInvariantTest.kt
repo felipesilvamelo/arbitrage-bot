@@ -14,7 +14,7 @@ import com.uniswap.lab.core.inventory.PairInventoryService
 import com.uniswap.lab.core.inventory.SharedUsdcReserve
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
 import com.uniswap.lab.core.monitor.PriceFeed
-import com.uniswap.lab.core.service.TelegramNotifier
+import com.uniswap.lab.core.service.AlertNotifier
 import com.uniswap.lab.domain.models.CexExchangeConfig
 import com.uniswap.lab.domain.models.PairConfig
 import com.uniswap.lab.domain.models.TokenDescriptor
@@ -47,7 +47,7 @@ class AltArbEngineMultiCexInvariantTest {
     private val dexFeed           = mockk<UniswapDexPriceFeed>(relaxed = true)
     private val cexRegistry       = mockk<CexClientRegistry>(relaxed = true)
     private val metrics           = mockk<ArbitrageMetrics>(relaxed = true)
-    private val telegram          = mockk<TelegramNotifier>(relaxed = true)
+    private val alertNotifier = mockk<AlertNotifier>(relaxed = true)
     private val objectMapper      = ObjectMapper()
     private val okxClient         = mockk<CexTradeClient>(relaxed = true)
     private val binanceClient     = mockk<CexTradeClient>(relaxed = true)
@@ -110,7 +110,7 @@ class AltArbEngineMultiCexInvariantTest {
             priceFeed               = priceFeed,
             dexFeed                 = dexFeed,
             metrics                 = metrics,
-            telegram                = telegram,
+            alertNotifier = alertNotifier,
             objectMapper            = objectMapper,
             cexFeeProvider          = cexFeeProvider,
             cexRegistry             = cexRegistry,
@@ -309,7 +309,7 @@ class AltArbEngineMultiCexInvariantTest {
             priceFeed               = priceFeed,
             dexFeed                 = dexFeed,
             metrics                 = metrics,
-            telegram                = telegram,
+            alertNotifier = alertNotifier,
             objectMapper            = objectMapper,
             cexFeeProvider          = cexFeeProvider,
             cexRegistry             = cexRegistry,

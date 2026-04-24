@@ -6,7 +6,7 @@ import com.uniswap.lab.cex.CexTradeClient
 import com.uniswap.lab.core.config.PairArbitrageProperties
 import com.uniswap.lab.core.event.TradeResultEvent
 import com.uniswap.lab.core.event.TradeStatus
-import com.uniswap.lab.core.service.TelegramNotifier
+import com.uniswap.lab.core.service.AlertNotifier
 import com.uniswap.lab.domain.models.PairConfig
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
@@ -25,7 +25,7 @@ class RebalanceService(
     private val cex:          CexTradeClient,
     private val cexRegistry:  CexClientRegistry,
     private val cexInventory: CexInventoryService,
-    private val telegram:     TelegramNotifier,
+    private val alertNotifier: AlertNotifier,
     @Value("\${arbitrage.rebalance.trade-cooldown-ms:600000}")
     private val tradeCooldownMs: Long = 600_000L,
 ) {
@@ -132,7 +132,7 @@ class RebalanceService(
                 String.format("%.1f", currentBasePct * 100),
                 String.format("%.0f", cfg.targetBasePct * 100),
             )
-            telegram.sendTradeNotification(
+            alertNotifier.sendTradeNotification(
                 side     = "REBALANCE_SELL[${pair.id}]",
                 amount   = deltaValue.abs().setScale(2, RoundingMode.HALF_UP),
                 deltaUsd = BigDecimal.ZERO,
@@ -154,7 +154,7 @@ class RebalanceService(
                 String.format("%.1f", currentBasePct * 100),
                 String.format("%.0f", cfg.targetBasePct * 100),
             )
-            telegram.sendTradeNotification(
+            alertNotifier.sendTradeNotification(
                 side     = "REBALANCE_BUY[${pair.id}]",
                 amount   = usdcToBuy,
                 deltaUsd = BigDecimal.ZERO,

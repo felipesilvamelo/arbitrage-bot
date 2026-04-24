@@ -5,7 +5,7 @@ import com.uniswap.lab.cex.CexInventoryService
 import com.uniswap.lab.cex.CexOrderResult
 import com.uniswap.lab.cex.CexTradeClient
 import com.uniswap.lab.core.config.PairArbitrageProperties
-import com.uniswap.lab.core.service.TelegramNotifier
+import com.uniswap.lab.core.service.AlertNotifier
 import com.uniswap.lab.domain.hedge.HedgeEntry
 import com.uniswap.lab.domain.hedge.HedgeRepository
 import com.uniswap.lab.domain.models.CexTradeType
@@ -31,7 +31,7 @@ class HedgeReconciliationService(
     private val cexInventory: CexInventoryService,
     private val hedgeRepo:    HedgeRepository,
     private val pairProps:    PairArbitrageProperties,
-    private val telegram:     TelegramNotifier,
+    private val alertNotifier: AlertNotifier,
 ) {
     private val log = LoggerFactory.getLogger(HedgeReconciliationService::class.java)
 
@@ -145,7 +145,7 @@ class HedgeReconciliationService(
         val productId    = pairConfig?.cexTradingProductId ?: entry.pair.replace("/", "-")
         val decimals     = pairConfig?.cexBaseDecimals ?: 6
 
-        telegram.sendTradeNotification(
+        alertNotifier.sendTradeNotification(
             side     = "HEDGE_ORPHAN_DETECTED[${entry.pair}/$originalSide]",
             amount   = filledOrder.filledSize.setScale(6, RoundingMode.HALF_UP),
             deltaUsd = BigDecimal.ZERO,
@@ -175,7 +175,7 @@ class HedgeReconciliationService(
                 tradeType     = entry.tradeType,  // FIX V15: era SPOT implícito para PERP
             )
             log.info("[HEDGE] Posição órfã revertida com sucesso.")
-            telegram.sendTradeNotification(
+            alertNotifier.sendTradeNotification(
                 side     = "HEDGE_ORPHAN_REVERSED[${entry.pair}/$reverseSide]",
                 amount   = sizeForReverse.setScale(6, RoundingMode.HALF_UP),
                 deltaUsd = BigDecimal.ZERO,
@@ -184,7 +184,7 @@ class HedgeReconciliationService(
             )
         } catch (e: Exception) {
             log.error("[HEDGE] CRÍTICO — falha ao reverter órfã: {}", e.message, e)
-            telegram.sendTradeNotification(
+            alertNotifier.sendTradeNotification(
                 side     = "HEDGE_ORPHAN_REVERSE_FAILED[${entry.pair}]",
                 amount   = filledOrder.filledSize.setScale(6, RoundingMode.HALF_UP),
                 deltaUsd = BigDecimal.ZERO,

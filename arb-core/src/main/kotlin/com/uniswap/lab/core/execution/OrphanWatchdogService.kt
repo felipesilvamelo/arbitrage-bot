@@ -2,7 +2,7 @@ package com.uniswap.lab.core.execution
 
 import com.uniswap.lab.cex.CexClientRegistry
 import com.uniswap.lab.cex.CexTradeClient
-import com.uniswap.lab.core.service.TelegramNotifier
+import com.uniswap.lab.core.service.AlertNotifier
 import com.uniswap.lab.domain.hedge.HedgeEntry
 import com.uniswap.lab.domain.hedge.HedgeRepository
 import com.uniswap.lab.domain.hedge.HedgeStatus
@@ -35,7 +35,7 @@ import java.time.Instant
 class OrphanWatchdogService(
     private val hedgeRepo:   HedgeRepository,
     private val cexRegistry: CexClientRegistry,
-    private val telegram:    TelegramNotifier,
+    private val alertNotifier: AlertNotifier,
     @Value("\${arbitrage.orphan-watchdog.auto-recovery-enabled:true}")
     private val autoRecoveryEnabled: Boolean = true,
     @Value("\${arbitrage.orphan-watchdog.max-orphan-age-for-recovery-ms:300000}")
@@ -100,7 +100,7 @@ class OrphanWatchdogService(
             }
 
             log.error("[ORPHAN-WATCHDOG] {}", message)
-            telegram.sendTradeNotification(
+            alertNotifier.sendTradeNotification(
                 side     = "ORPHAN_WATCHDOG[$severity]",
                 amount   = entry.sizeBase.setScale(6, RoundingMode.HALF_UP),
                 deltaUsd = BigDecimal.ZERO,
@@ -157,7 +157,7 @@ class OrphanWatchdogService(
                         cexResult.filledSize.divide(entry.sizeBase, 4, RoundingMode.HALF_UP)
                             .multiply(BigDecimal("100")).setScale(1, RoundingMode.HALF_UP),
                     )
-                    telegram.sendTradeNotification(
+                    alertNotifier.sendTradeNotification(
                         side     = "ORPHAN_PARTIAL_FILL[${entry.pair}]",
                         amount   = cexResult.filledSize.setScale(6, RoundingMode.HALF_UP),
                         deltaUsd = BigDecimal.ZERO,
@@ -180,7 +180,7 @@ class OrphanWatchdogService(
                     cexResult.filledSize.setScale(6, RoundingMode.HALF_UP),
                     cexResult.avgFillPrice.setScale(4, RoundingMode.HALF_UP),
                 )
-                telegram.sendTradeNotification(
+                alertNotifier.sendTradeNotification(
                     side     = "ORPHAN_RECOVERED",
                     amount   = cexResult.filledSize.setScale(6, RoundingMode.HALF_UP),
                     deltaUsd = BigDecimal.ZERO,

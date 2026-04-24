@@ -2,7 +2,7 @@ package com.uniswap.lab.core.risk
 
 import com.uniswap.lab.cex.CexAccountHealth
 import com.uniswap.lab.cex.CexAccountHealthUpdated
-import com.uniswap.lab.core.service.TelegramNotifier
+import com.uniswap.lab.core.service.AlertNotifier
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.context.event.EventListener
@@ -28,7 +28,7 @@ import java.util.concurrent.ConcurrentHashMap
  */
 @Component
 class MarginAlertListener(
-    private val telegram: TelegramNotifier,
+    private val alertNotifier: AlertNotifier,
     @Value("\${arbitrage.risk.warning_margin_ratio:0.30}")
     private val warningMarginRatio: BigDecimal = BigDecimal("0.30"),
     @Value("\${arbitrage.risk.critical_margin_ratio:0.15}")
@@ -69,7 +69,7 @@ class MarginAlertListener(
         val title = "Margem CEX $severity em $exchange"
         val body = buildBody(health)
         log.warn("[MARGIN-ALERT][{}] {} — {}", severity, exchange, body.replace("\n", " | "))
-        telegram.sendOperationalAlert(severity, title, body)
+        alertNotifier.sendOperationalAlert(severity, title, body)
     }
 
     private fun buildBody(h: CexAccountHealth): String =

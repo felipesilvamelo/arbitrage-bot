@@ -13,7 +13,7 @@ import com.uniswap.lab.core.execution.HedgedExecutionService
 import com.uniswap.lab.core.execution.PoolStateReader
 import com.uniswap.lab.core.inventory.PairInventoryService
 import com.uniswap.lab.core.metrics.ArbitrageMetrics
-import com.uniswap.lab.core.service.TelegramNotifier
+import com.uniswap.lab.core.service.AlertNotifier
 import com.uniswap.lab.core.service.TradingModeToggleService
 import com.uniswap.lab.core.service.TradingStateManager
 import com.uniswap.lab.domain.models.PairConfig
@@ -50,7 +50,7 @@ class AltArbEngine(
     priceFeed:               OkxPriceFeed,
     dexFeed:                 UniswapDexPriceFeed,
     metrics:                 ArbitrageMetrics,
-    telegram:                TelegramNotifier,
+    alertNotifier: AlertNotifier,
     objectMapper:            ObjectMapper,
     maxReverts:              Int        = 5,
     cooldownMin:             Long       = 5L,
@@ -77,7 +77,7 @@ class AltArbEngine(
     priceFeed                  = priceFeed,
     dexFeed                    = dexFeed,
     metrics                    = metrics,
-    telegram                   = telegram,
+    alertNotifier = alertNotifier,
     objectMapper               = objectMapper,
     maxReverts                 = maxReverts,
     cooldownMin                = cooldownMin,

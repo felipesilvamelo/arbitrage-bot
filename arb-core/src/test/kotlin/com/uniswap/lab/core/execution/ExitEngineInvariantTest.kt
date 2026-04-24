@@ -10,7 +10,7 @@ import com.uniswap.lab.core.config.ExitEngineProperties
 import com.uniswap.lab.core.config.PairConfigProvider
 import com.uniswap.lab.core.exit.ExitEngineService
 import com.uniswap.lab.core.monitor.PriceFeed
-import com.uniswap.lab.core.service.TelegramNotifier
+import com.uniswap.lab.core.service.AlertNotifier
 import com.uniswap.lab.domain.hedge.HedgeEntry
 import com.uniswap.lab.domain.hedge.HedgeEntryId
 import com.uniswap.lab.domain.hedge.HedgeRepository
@@ -119,7 +119,7 @@ class ExitEngineInvariantTest {
     private val cexRegistryProvider = mockk<ObjectProvider<CexClientRegistry>>()
     private val cexFeeProvider       = mockk<com.uniswap.lab.cex.CexFeeProvider>(relaxed = true)
     private val pairProvider = mockk<PairConfigProvider>(relaxed = true)
-    private val telegram     = mockk<TelegramNotifier>(relaxed = true)
+    private val alertNotifier = mockk<AlertNotifier>(relaxed = true)
     private val gasPriceOracle = mockk<GasPriceOracle>(relaxed = true)
 
     private val fakeRepo = FakeHedgeRepository()
@@ -212,7 +212,7 @@ class ExitEngineInvariantTest {
             cexFeeProvider     = cexFeeProvider,
             hedgedExecution    = hedgedService,
             props              = props,
-            telegram           = telegram,
+            alertNotifier = alertNotifier,
             gasPriceOracle     = gasPriceOracle,
             priceFeed          = priceFeed,
         )
