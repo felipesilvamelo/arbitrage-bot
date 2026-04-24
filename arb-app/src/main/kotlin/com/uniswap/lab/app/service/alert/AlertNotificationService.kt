@@ -10,6 +10,14 @@ import org.springframework.stereotype.Service
 import java.math.BigDecimal
 import java.math.RoundingMode
 
+/**
+ * Serviço central de notificações — implementa o contrato [AlertNotifier] do
+ * `arb-core` e faz fan-out assíncrono para todos os [AlertChannel] habilitados.
+ *
+ * Isola falha de canal: uma exceção em um transporte não impede os demais.
+ * Escuta [TradeResultEvent] para disparar alertas operacionais (split-fill,
+ * self-arb, CEX esgotada) sem acoplamento ao hot-path de execução.
+ */
 @Service
 class AlertNotificationService(
     private val builder: AlertMessageBuilder,

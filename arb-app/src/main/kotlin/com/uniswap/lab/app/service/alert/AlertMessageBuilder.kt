@@ -23,8 +23,8 @@ class AlertMessageBuilder {
     ): String {
         val timestamp = LocalDateTime.now().format(timestampFmt)
         return when {
-            side.startsWith("HEDGE_SUCCESS")  || side.startsWith("SHADOW_HEDGE_SUCCESS") ->
-                buildSuccessMessage(side, amount, deltaUsd, totalUsd, txHash, gainPct, timestamp, dexUsd, cexUsd)
+            side.startsWith("HEDGE_SUCCESS") ||
+            side.startsWith("SHADOW_HEDGE_SUCCESS") ||
             side.startsWith("POSITION_CLOSED") ->
                 buildSuccessMessage(side, amount, deltaUsd, totalUsd, txHash, gainPct, timestamp, dexUsd, cexUsd)
             side.startsWith("REBALANCE") ->

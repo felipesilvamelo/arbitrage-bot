@@ -6,6 +6,13 @@ import org.springframework.http.client.SimpleClientHttpRequestFactory
 import org.springframework.stereotype.Component
 import org.springframework.web.client.RestTemplate
 
+/**
+ * Canal de alerta que envia mensagens HTML via Bot API do Telegram.
+ *
+ * Consome diretamente o output do [AlertMessageBuilder] (HTML é o formato nativo
+ * do `parse_mode=HTML` do Telegram). Credenciais ausentes suprimem o envio
+ * sem derrubar o fan-out dos demais canais.
+ */
 @Component
 class TelegramChannel(
     @Value("\${alerts.telegram.enabled:true}") override val isEnabled: Boolean,

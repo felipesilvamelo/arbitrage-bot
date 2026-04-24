@@ -73,7 +73,7 @@ O projeto é dividido em módulos Gradle para garantir separação de responsabi
 | `arb-engine` | [README](arb-engine/README.md) | Motor de execução, `dynamicFloor`, Exit Engine e Auto-tuning. |
 | `arb-core` | [README](arb-core/README.md) | Infra, DEX Adapters (V4/V3), Nonce/Gas management e Shadow Mode. |
 | `arb-cex` | [README](arb-cex/README.md) | Integração com OKX/Binance, Sizing PERP e Rebalanceamento. |
-| `arb-monitor` | [README](arb-monitor/README.md) | Marketfeeds (WebSocket), Heartbeat e Telegram. |
+| `arb-monitor` | [README](arb-monitor/README.md) | Marketfeeds (WebSocket), Heartbeat e notificações multi-canal (Telegram/Discord). |
 | `arb-persistence` | [README](arb-persistence/README.md) | PostgreSQL, Flyway e gerenciamento manual de pares (SQL). |
 | `arb-domain` | [README](arb-domain/README.md) | Modelos de domínio puros, DexSwapPort e interfaces (Ports). |
 
@@ -135,7 +135,29 @@ DB_URL=jdbc:postgresql://localhost:5432/arbbot
 
 # Habilita o adapter Uniswap V3 (desativado por padrão)
 UNISWAP_V3_ENABLED=false
+
+# Alertas multi-canal (opcionais)
+TELEGRAM_BOT_TOKEN=...
+TELEGRAM_CHAT_ID=...
+DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/ID/TOKEN
 ```
+
+#### Alertas Multi-Canal (Telegram / Discord)
+
+A camada de notificação segue o padrão _port & adapter_: `AlertNotifier` (core) → `AlertChannel` (app). Cada canal é ativado independentemente em `application-arbitrage.yml`:
+
+```yaml
+alerts:
+  telegram:
+    enabled: true
+    bot-token: ${TELEGRAM_BOT_TOKEN:}
+    chat-id:   ${TELEGRAM_CHAT_ID:}
+  discord:
+    enabled: true
+    webhook-url: ${DISCORD_WEBHOOK_URL:}
+```
+
+É seguro manter ambos ativos — o `AlertNotificationService` faz fan-out assíncrono, isola falhas por canal e traduz HTML→Markdown no canal do Discord.
 
 #### Ativando pools Uniswap V3
 

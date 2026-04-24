@@ -9,6 +9,13 @@ import org.springframework.http.client.SimpleClientHttpRequestFactory
 import org.springframework.stereotype.Component
 import org.springframework.web.client.RestTemplate
 
+/**
+ * Canal de alerta que envia mensagens via Webhook do Discord.
+ *
+ * Recebe mensagens já formatadas em HTML pelo [AlertMessageBuilder]
+ * (SSOT de templates, originalmente voltado ao Telegram) e as traduz
+ * para o Markdown nativo suportado pelo Discord.
+ */
 @Component
 class DiscordChannel(
     @Value("\${alerts.discord.enabled:true}") override val isEnabled: Boolean,
@@ -46,20 +53,26 @@ class DiscordChannel(
     }
 
     /**
-     * Converte HTML básico (usado no AlertMessageBuilder para o Telegram)
-     * para o Markdown nativo do Discord.
+     * Converte o HTML gerado pelo [AlertMessageBuilder] para Markdown nativo do Discord.
+     *
+     * Tags inline (`<b>`, `<i>`, `<code>`, `<a>`) usam regex sem DOT_MATCHES_ALL
+     * para evitar que uma tag não-fechada colapse a mensagem inteira em bold/italic.
+     * Apenas `<pre>` aceita quebras de linha.
+     *
+     * Entidades HTML (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&#39;`) são decodificadas
+     * por último para que o texto final esteja em Unicode literal.
      */
     internal fun translateHtmlToMarkdown(html: String): String {
         return html
-            // Negrito
-            .replace(Regex("<b>(.*?)</b>", RegexOption.DOT_MATCHES_ALL), "**$1**")
-            // Itálico
-            .replace(Regex("<i>(.*?)</i>", RegexOption.DOT_MATCHES_ALL), "*$1*")
-            // Code block inline
-            .replace(Regex("<code>(.*?)</code>", RegexOption.DOT_MATCHES_ALL), "`$1`")
-            // Pre block
-            .replace(Regex("<pre>(.*?)</pre>", RegexOption.DOT_MATCHES_ALL), "```\n$1\n```")
-            // Links <a href="url">texto</a> -> [texto](url)
-            .replace(Regex("<a href=[\"'](.*?)[\"']>(.*?)</a>", RegexOption.DOT_MATCHES_ALL), "[$2]($1)")
+            .replace(Regex("<b>(.+?)</b>"), "**$1**")
+            .replace(Regex("<i>(.+?)</i>"), "*$1*")
+            .replace(Regex("<code>(.+?)</code>"), "`$1`")
+            .replace(Regex("<pre>(.+?)</pre>", RegexOption.DOT_MATCHES_ALL), "```\n$1\n```")
+            .replace(Regex("<a href=[\"'](.+?)[\"']>(.+?)</a>"), "[$2]($1)")
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
     }
 }

@@ -53,6 +53,13 @@ class DiscordChannelTest {
     }
 
     @Test
+    fun `should decode html entities`() {
+        val html = "<b>P&amp;L:</b> 1 &lt; 2 &gt; 0 &quot;ok&quot; &#39;x&#39;"
+        val expected = "**P&L:** 1 < 2 > 0 \"ok\" 'x'"
+        assertEquals(expected, discordChannel.translateHtmlToMarkdown(html))
+    }
+
+    @Test
     fun `should translate complex messages`() {
         val html = """
             ✅ <b>TRADE CONFIRMADO</b>
@@ -74,7 +81,7 @@ class DiscordChannelTest {
             🔹 **Par/Direção:** ETH-USDC
             🔹 **Volume:** $1000.00
 
-            ✅ **P&amp;L:** GANHO +$5.00
+            ✅ **P&L:** GANHO +$5.00
 
             [Ver no Basescan](https://basescan.org/tx/0xabc)
             `info`
