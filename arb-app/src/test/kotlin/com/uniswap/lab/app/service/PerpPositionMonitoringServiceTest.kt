@@ -208,6 +208,19 @@ class PerpPositionMonitoringServiceTest {
     }
 
     @Test
+    fun `should_ignoreShadowHedges_when_filteringForPerpMonitoring`() {
+        val shadow = openHedge().copy(status = com.uniswap.lab.domain.hedge.HedgeStatus.SHADOW_OPEN)
+        every { hedgeRepo.findAllOpen() } returns listOf(shadow)
+        every { snapRepo.deleteOlderThan(any()) } returns 0
+
+        newService().snapshot()
+
+        verify(exactly = 0) { cexRepo.findAll() }
+        verify(exactly = 0) { snapRepo.save(any()) }
+        verify(exactly = 0) { alertNotifier.sendOperationalAlert(any(), any(), any()) }
+    }
+
+    @Test
     fun `should_pruneOldSnapshots_onEachTick`() {
         every { hedgeRepo.findAllOpen() } returns listOf(openHedge())
         every { cexRepo.findAll() } returns listOf(cexPos(mark = BigDecimal("3000"), liq = BigDecimal("2000")))

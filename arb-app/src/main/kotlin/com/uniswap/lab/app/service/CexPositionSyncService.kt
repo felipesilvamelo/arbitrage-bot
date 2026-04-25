@@ -48,7 +48,7 @@ class CexPositionSyncService(
             val exchangeId = client.exchangeId()
             try {
                 val openPositions = client.fetchOpenPositions()
-                val openHedgesForExchange = openHedges.count { it.exchangeId == exchangeId }
+                val openHedgesForExchange = openHedges.count { it.exchangeId == exchangeId && !it.isShadow }
 
                 // Circuit breaker anti-wipe: vazio + journal tem hedges abertos =
                 // suspeita de falha transitória — skip reconcile para não apagar tabela.
@@ -87,9 +87,10 @@ class CexPositionSyncService(
      *    de teste); resolve quote assets idênticos (USDT↔USDT).
      */
     private fun CexPositionRisk.enrichWithHedgeId(openHedges: List<HedgeEntry>): CexPositionRisk {
+        val realHedges = openHedges.filter { !it.isShadow }
         val resolvedPairId = symbolResolver.resolvePairId(exchangeId, symbol)
         if (resolvedPairId != null) {
-            val matched = openHedges.firstOrNull { hedge ->
+            val matched = realHedges.firstOrNull { hedge ->
                 hedge.exchangeId == exchangeId && hedge.pair == resolvedPairId
             }
             if (matched != null) return copy(matchedHedgeId = matched.id.value.toString())
@@ -100,7 +101,7 @@ class CexPositionSyncService(
             .replace("-", "")
             .replace("/", "")
             .uppercase()
-        val matched = openHedges.firstOrNull { hedge ->
+        val matched = realHedges.firstOrNull { hedge ->
             val hNorm = hedge.pair.replace("-", "").replace("/", "").uppercase()
             hedge.exchangeId == exchangeId && hNorm == normalized
         }

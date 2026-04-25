@@ -66,7 +66,7 @@ class PerpPositionMonitoringService(
     @Scheduled(fixedDelayString = "\${arbitrage.perp-position-monitor.interval-ms:15000}")
     fun snapshot() {
         val openPerps = try {
-            hedgeRepository.findAllOpen().filter { it.tradeType == CexTradeType.PERP }
+            hedgeRepository.findAllOpen().filter { it.tradeType == CexTradeType.PERP && !it.isShadow }
         } catch (e: Exception) {
             log.warn("[PERP-MON] Falha ao listar hedges abertos: {}", e.message)
             return
