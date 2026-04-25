@@ -7,6 +7,7 @@ import com.uniswap.lab.domain.models.CexPositionRisk
 import com.uniswap.lab.domain.models.CexTradeType
 import com.uniswap.lab.domain.models.PerpPositionSnapshot
 import com.uniswap.lab.domain.trade.CexPositionRepository
+import com.uniswap.lab.domain.trade.CexSymbolResolver
 import com.uniswap.lab.domain.trade.PerpPositionSnapshotRepository
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
@@ -47,6 +48,7 @@ class PerpPositionMonitoringService(
     private val cexPositionRepository: CexPositionRepository,
     private val snapshotRepository: PerpPositionSnapshotRepository,
     private val alertNotifier: AlertNotifier,
+    private val symbolResolver: CexSymbolResolver,
     @Value("\${arbitrage.perp-position-monitor.min-liq-buffer-warning-pct:0.20}")
     private val warnThreshold: BigDecimal,
     @Value("\${arbitrage.perp-position-monitor.min-liq-buffer-critical-pct:0.10}")
@@ -112,7 +114,12 @@ class PerpPositionMonitoringService(
         // 1) matchedHedgeId (preenchido pelo CexPositionSyncService)
         val hedgeIdStr = hedge.id.value.toString()
         cexByKey.values.firstOrNull { it.matchedHedgeId == hedgeIdStr }?.let { return it }
-        // 2) fallback por símbolo normalizado
+        // 2) resolve via pair_cex_configs.product_id → pairId
+        cexByKey.values.firstOrNull {
+            it.exchangeId == hedge.exchangeId &&
+                symbolResolver.resolvePairId(it.exchangeId, it.symbol) == hedge.pair
+        }?.let { return it }
+        // 3) fallback por símbolo normalizado (ambiente legado/test)
         val norm = hedge.pair.normalizeSymbol()
         return cexByKey[hedge.exchangeId to norm]
     }

@@ -5,6 +5,7 @@ import com.uniswap.lab.domain.hedge.HedgeEntry
 import com.uniswap.lab.domain.hedge.HedgeRepository
 import com.uniswap.lab.domain.models.CexPositionRisk
 import com.uniswap.lab.domain.trade.CexPositionRepository
+import com.uniswap.lab.domain.trade.CexSymbolResolver
 import org.slf4j.LoggerFactory
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.scheduling.annotation.Scheduled
@@ -30,6 +31,7 @@ class CexPositionSyncService(
     private val tradeClients: List<CexTradeClient>,
     private val positionRepository: CexPositionRepository,
     private val hedgeRepository: HedgeRepository,
+    private val symbolResolver: CexSymbolResolver,
 ) {
     private val log = LoggerFactory.getLogger(CexPositionSyncService::class.java)
 
@@ -75,15 +77,24 @@ class CexPositionSyncService(
     }
 
     /**
-     * Enriquecimento best-effort: casa posição CEX com hedge local por símbolo
-     * normalizado (ignora separadores e sufixo -SWAP).
+     * Enriquecimento determinístico: casa posição CEX com hedge local via
+     * [CexSymbolResolver] (lookup em `pair_cex_configs.product_id`).
      *
-     * Limitação conhecida: Binance Futures USDT-M usa `ETHUSDT` enquanto hedge
-     * local é `ETH/USDC` — quote assets diferentes nunca casarão aqui. Um
-     * mapper próximo do adaptador CEX (por par_cex_configs.product_id) é o
-     * caminho correto; aqui marcamos apenas o que for literalmente igual.
+     * 1) Resolve `(exchangeId, symbol) → pairId` na fonte de verdade configurada.
+     * 2) Se houver pairId, casa pelo `hedge.pair == pairId && hedge.exchangeId == exchangeId`.
+     * 3) Fallback de normalização textual permanece para hedges legados que
+     *    eventualmente não tenham entrada em `pair_cex_configs` (ex: ambiente
+     *    de teste); resolve quote assets idênticos (USDT↔USDT).
      */
     private fun CexPositionRisk.enrichWithHedgeId(openHedges: List<HedgeEntry>): CexPositionRisk {
+        val resolvedPairId = symbolResolver.resolvePairId(exchangeId, symbol)
+        if (resolvedPairId != null) {
+            val matched = openHedges.firstOrNull { hedge ->
+                hedge.exchangeId == exchangeId && hedge.pair == resolvedPairId
+            }
+            if (matched != null) return copy(matchedHedgeId = matched.id.value.toString())
+        }
+
         val normalized = symbol
             .replace("-SWAP", "")
             .replace("-", "")
