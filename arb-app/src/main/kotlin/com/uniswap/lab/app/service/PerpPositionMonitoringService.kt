@@ -95,6 +95,11 @@ class PerpPositionMonitoringService(
         }
 
         pruneOldSnapshots(now)
+        // Evita crescimento indefinido dos mapas in-memory: ao final do tick,
+        // descartamos amostras/throttles de hedges que já não estão mais abertos.
+        val liveIds = openPerps.map { it.id.value }.toSet()
+        lastSample.keys.retainAll(liveIds)
+        lastAlertMs.keys.retainAll(liveIds)
     }
 
     private fun buildCexIndex(): Map<Pair<String, String>, CexPositionRisk> {

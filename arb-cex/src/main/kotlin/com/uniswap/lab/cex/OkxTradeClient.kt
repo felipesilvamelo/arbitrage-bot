@@ -246,10 +246,18 @@ class OkxTradeClient(
 
                 // Converte contratos → quantidade base (ETH, BTC, etc) usando ctVal.
                 val ctVal = try { getOrRefreshCtVal(instId) } catch (_: Exception) { BigDecimal.ONE }
-                val positionAmtBase = contracts.multiply(ctVal)
+                // Em hedge mode (long_short_mode), `pos` é sempre positivo e `posSide` indica
+                // direção. Normalizamos para a mesma semântica da Binance — short = negativo —
+                // para que consumidores (monitor, view) possam derivar lado pelo sinal.
+                val posSide = row.posSide?.lowercase() ?: "net"
+                val signed = if (posSide == "short") contracts.negate() else contracts
+                val positionAmtBase = signed.multiply(ctVal)
 
+                // ID inclui posSide para evitar colisão em hedge mode (long + short
+                // simultâneos no mesmo instId retornam linhas distintas).
+                val sideTag = posSide.uppercase()
                 com.uniswap.lab.domain.models.CexPositionRisk(
-                    id               = "${exchangeId()}_$instId",
+                    id               = "${exchangeId()}_${instId}_$sideTag",
                     exchangeId       = exchangeId(),
                     symbol           = instId,
                     positionAmt      = positionAmtBase,
@@ -499,28 +507,43 @@ class OkxTradeClient(
     // ─── Leverage & Margin Configuration ─────────────────────────────────────
 
     /**
-     * Configura leverage para 1x em um instrumento SWAP na OKX.
+     * Configura leverage em um instrumento SWAP na OKX.
      * Obrigatório para delta-neutra — leverage > 1x expõe a liquidação.
-     * Aplica tanto para posições LONG quanto SHORT (mgnMode=cross).
+     *
+     * Em hedge mode (`long_short_mode`), a OKX exige `posSide` por chamada e aplica
+     * o leverage individualmente a cada lado. Sem `posSide` em hedge mode o request
+     * falha (code=51000) e a posição abre com leverage default da conta — risco
+     * de liquidação prematura. Por isso, fazemos duas chamadas (long + short) e
+     * só retornamos sucesso se ambas confirmarem.
      */
     fun setLeverage(instId: String, leverage: Int = 1): Boolean {
+        val sides = listOf("long", "short")
+        val results = sides.map { posSide -> setLeverageForSide(instId, leverage, posSide) }
+        return results.all { it }
+    }
+
+    private fun setLeverageForSide(instId: String, leverage: Int, posSide: String): Boolean {
         return try {
             val body = objectMapper.writeValueAsString(mapOf(
-                "instId" to instId,
-                "lever" to leverage.toString(),
+                "instId"  to instId,
+                "lever"   to leverage.toString(),
                 "mgnMode" to "cross",
+                "posSide" to posSide,
             ))
             val response = post("/api/v5/account/set-leverage", body)
             val root = objectMapper.readValue(response, OkxBaseResponse::class.java)
             if (root.code == "0") {
-                log.info("[CEX-OKX] Leverage {}x configurado para {}", leverage, instId)
+                log.info("[CEX-OKX] Leverage {}x configurado para {} ({})", leverage, instId, posSide)
                 true
             } else {
-                log.error("[CEX-OKX] Falha ao configurar leverage para {}: code={} msg={}", instId, root.code, root.msg)
+                log.error(
+                    "[CEX-OKX] Falha ao configurar leverage para {} ({}): code={} msg={}",
+                    instId, posSide, root.code, root.msg,
+                )
                 false
             }
         } catch (e: Exception) {
-            log.error("[CEX-OKX] Exceção ao configurar leverage para {}: {}", instId, e.message)
+            log.error("[CEX-OKX] Exceção ao configurar leverage para {} ({}): {}", instId, posSide, e.message)
             false
         }
     }
@@ -835,7 +858,9 @@ class OkxTradeClient(
             val instId:  String? = null,
             /** Modo de margem: "cross" ou "isolated". */
             val mgnMode: String? = null,
-            /** Quantidade de contratos (pode ser negativa para short). */
+            /** Lado da posição em hedge mode: "long", "short" ou "net". */
+            val posSide: String? = null,
+            /** Quantidade de contratos (sempre positiva em hedge mode; sinal vem de posSide). */
             val pos:     String? = null,
             /** Preço médio de entrada. */
             val avgPx:   String? = null,

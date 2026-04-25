@@ -278,8 +278,13 @@ class BinanceTradeClient @JvmOverloads constructor(
                 val sym = row.symbol ?: return@mapNotNull null
                 val amt = row.positionAmt?.toBigDecimalOrNull() ?: return@mapNotNull null
                 if (amt.signum() == 0) return@mapNotNull null
+                // Em hedge mode (dualSidePosition=true), `/fapi/v2/positionRisk` retorna
+                // até duas linhas por symbol (LONG + SHORT). O id precisa incluir
+                // `positionSide` para evitar colisão no upsert (perderia uma das pernas).
+                // BOTH = one-way mode (default histórico).
+                val sideTag = (row.positionSide ?: "BOTH").uppercase()
                 com.uniswap.lab.domain.models.CexPositionRisk(
-                    id               = "${exchangeId()}_$sym",
+                    id               = "${exchangeId()}_${sym}_$sideTag",
                     exchangeId       = exchangeId(),
                     symbol           = sym,
                     positionAmt      = amt,
@@ -889,6 +894,8 @@ class BinanceTradeClient @JvmOverloads constructor(
     @JsonIgnoreProperties(ignoreUnknown = true)
     private data class BinancePositionRiskResponse(
         val symbol: String? = null,
+        /** Lado da posição em hedge mode: "LONG", "SHORT" ou "BOTH" (one-way mode). */
+        val positionSide: String? = null,
         val positionAmt: String? = null,
         val entryPrice: String? = null,
         val markPrice: String? = null,
