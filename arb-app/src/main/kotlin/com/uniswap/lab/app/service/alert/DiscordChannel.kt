@@ -30,10 +30,24 @@ class DiscordChannel(
         setReadTimeout(10_000)
     })
 
+    /**
+     * Formato canônico de webhook do Discord. URLs de UI (`/channels/...`)
+     * retornam HTTP 200 com HTML da SPA e descartam o payload silenciosamente,
+     * por isso a validação acontece antes do POST e não apenas em catch de exceção.
+     */
+    private val webhookUrlRegex = Regex("^https://(?:discord|discordapp)\\.com/api/webhooks/\\d+/.+$")
+
     override fun send(formattedMessage: String) {
         if (!isEnabled) return
         if (webhookUrl.isBlank()) {
             log.warn("[DISCORD] Webhook URL não encontrada. Verifique se a chave está no application.yml")
+            return
+        }
+        if (!webhookUrlRegex.matches(webhookUrl)) {
+            log.error(
+                "[DISCORD] DISCORD_WEBHOOK_URL inválida — esperado formato " +
+                    "https://discord.com/api/webhooks/<ID>/<TOKEN>. Alerta não será enviado."
+            )
             return
         }
 
