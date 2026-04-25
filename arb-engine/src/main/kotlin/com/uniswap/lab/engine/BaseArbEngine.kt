@@ -735,7 +735,7 @@ abstract class BaseArbEngine(
             
             // Notificação do simulador (Shadow Mode)
             alertNotifier.sendTradeNotification(
-                side     = "SHADOW_HEDGE_SUCCESS[${pair.id}/${side}]",
+                side     = "HEDGE_OPEN_SHADOW[${pair.id}/${side}]",
                 amount   = effectiveTradeSizeBase,
                 deltaUsd = expectedMetrics.netProfitUsd.toBigDecimal(),
                 totalUsd = BigDecimal.ZERO,
@@ -876,9 +876,10 @@ abstract class BaseArbEngine(
                         equityDelta.divide(totalUsd, 6, RoundingMode.HALF_UP).multiply(HUNDRED)
                     else BigDecimal.ZERO
                     alertNotifier.sendTradeNotification(
-                        side     = "${side}[${pair.id}]",
+                        side     = "HEDGE_OPEN[${pair.id}/${side}]",
                         amount   = effectiveTradeSizeBase,
-                        deltaUsd = equityDelta,
+                        // Lucro travado pelo spread na entrada — NÃO equityDelta (MTM ruidoso).
+                        deltaUsd = hedgeResult.netProfitUsd ?: BigDecimal.ZERO,
                         totalUsd = totalUsd,
                         txHash   = hedgeResult.dexTxHash ?: "N/A",
                     )

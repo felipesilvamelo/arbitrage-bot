@@ -23,10 +23,13 @@ class AlertMessageBuilder {
     ): String {
         val timestamp = LocalDateTime.now().format(timestampFmt)
         return when {
-            side.startsWith("HEDGE_SUCCESS") ||
-            side.startsWith("SHADOW_HEDGE_SUCCESS") ||
+            // Aberturas — `deltaUsd` representa o lucro travado/esperado, NÃO realizado.
+            side.startsWith("HEDGE_OPEN_SHADOW") ||
+            side.startsWith("HEDGE_OPEN") ->
+                buildOpenMessage(side, amount, deltaUsd, totalUsd, txHash, timestamp, dexUsd, cexUsd)
+            // Fechamentos — P&L já realizado.
             side.startsWith("POSITION_CLOSED") ->
-                buildSuccessMessage(side, amount, deltaUsd, totalUsd, txHash, gainPct, timestamp, dexUsd, cexUsd)
+                buildCloseMessage(side, amount, deltaUsd, totalUsd, txHash, gainPct, timestamp, dexUsd, cexUsd)
             side.startsWith("REBALANCE") ->
                 buildRebalanceMessage(side, amount, totalUsd, txHash, timestamp)
             else ->
@@ -53,7 +56,56 @@ class AlertMessageBuilder {
     // Templates
     // ──────────────────────────────────────────────────────────────────────────
 
-    private fun buildSuccessMessage(
+    /**
+     * Template de **abertura** (hedge entrou em posição delta-neutra).
+     *
+     * Importante: o valor [expectedNetUsd] representa o lucro travado pelo
+     * spread no momento da entrada — NÃO um P&L realizado. A posição segue
+     * aberta até o `POSITION_CLOSED`.
+     */
+    private fun buildOpenMessage(
+        side:           String,
+        amount:         BigDecimal,
+        expectedNetUsd: BigDecimal,
+        totalUsd:       BigDecimal,
+        txHash:         String,
+        timestamp:      String,
+        dexUsd:         BigDecimal,
+        cexUsd:         BigDecimal,
+    ): String {
+        val isShadow   = side.contains("SHADOW")
+        val headerIcon = if (isShadow) "👻📂" else "📂"
+        val headerText = if (isShadow) "ABERTURA SHADOW" else "POSIÇÃO ABERTA"
+        val expSign    = if (expectedNetUsd >= BigDecimal.ZERO) "+" else "-"
+
+        val breakdownLine = if (dexUsd > BigDecimal.ZERO || cexUsd > BigDecimal.ZERO) {
+            "\n\n💎 <b>DEX:</b>   \$${dexUsd.fmt(2)}" +
+            "\n🏦 <b>CEX:</b>   \$${cexUsd.fmt(2)}" +
+            "\n💰 <b>Total:</b> \$${totalUsd.fmt(2)}"
+        } else if (totalUsd > BigDecimal.ZERO) {
+            "\n💰 <b>Patrimônio Total:</b> \$${totalUsd.fmt(2)}"
+        } else ""
+
+        val txLine = txHashLine(txHash)
+
+        return """
+            $headerIcon <b>$headerText</b>
+            🕐 <i>$timestamp</i>
+
+            🔹 <b>Par/Direção:</b> ${formatSide(side)}
+            🔹 <b>Volume:</b> $${amount.fmt(2)}
+
+            🔒 <b>Lucro travado (esperado):</b> $expSign$${expectedNetUsd.abs().fmt(4)}
+            <i>Posição aberta — P&amp;L só realiza no fechamento.</i>$breakdownLine
+
+            $txLine
+        """.trimIndent()
+    }
+
+    /**
+     * Template de **fechamento** — P&L já realizado.
+     */
+    private fun buildCloseMessage(
         side:      String,
         amount:    BigDecimal,
         deltaUsd:  BigDecimal,
@@ -79,15 +131,15 @@ class AlertMessageBuilder {
             "\n\n💎 <b>DEX:</b>   \$${dexUsd.fmt(2)}" +
             "\n🏦 <b>CEX:</b>   \$${cexUsd.fmt(2)}" +
             "\n💰 <b>Total:</b> \$${totalUsd.fmt(2)}  <i>($varSign\$${deltaUsd.fmt(4)} vs ant. \$${prevTotal.fmt(2)})</i>"
-        } else {
+        } else if (totalUsd > BigDecimal.ZERO) {
             "\n💰 <b>Patrimônio Total:</b> \$${totalUsd.fmt(2)}"
-        }
+        } else ""
 
         val txLine = txHashLine(txHash)
-        
+
         val isShadow = side.contains("SHADOW")
-        val headerIcon = if (isShadow) "👻" else "✅"
-        val headerText = if (isShadow) "TRADE SIMULADO (SHADOW)" else "TRADE CONFIRMADO"
+        val headerIcon = if (isShadow) "👻📕" else "📕"
+        val headerText = if (isShadow) "FECHAMENTO SHADOW" else "POSIÇÃO FECHADA"
 
         return """
             $headerIcon <b>$headerText</b>
@@ -96,7 +148,7 @@ class AlertMessageBuilder {
             🔹 <b>Par/Direção:</b> ${formatSide(side)}
             🔹 <b>Volume:</b> $${amount.fmt(2)}
 
-            $emoji <b>P&amp;L:</b> $trend $sign$${deltaUsd.abs().fmt(4)}$breakdownLine$pctLine
+            $emoji <b>P&amp;L realizado:</b> $trend $sign$${deltaUsd.abs().fmt(4)}$breakdownLine$pctLine
 
             $txLine
         """.trimIndent()
